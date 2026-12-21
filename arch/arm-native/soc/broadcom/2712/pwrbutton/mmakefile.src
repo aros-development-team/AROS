@@ -1,7 +1,7 @@
 #   AROS metamakefile for the Raspberry Pi 5/500 power button
 include $(SRCDIR)/config/aros.cfg
 
-#MM kernel-pwrbutton-bcm2712 : kernel-openfirmware-includes
+#MM kernel-pwrbutton-bcm2712 : kernel-openfirmware-includes kernel-gpio-bcm2708-includes
 
 %build_module mmake=kernel-pwrbutton-bcm2712 \
     modname=pwrbutton modtype=resource \

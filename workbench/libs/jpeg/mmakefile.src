@@ -2,6 +2,9 @@
 include $(SRCDIR)/config/aros.cfg
 
 JPEGVERSION=9f
+# JPEG_LIB_VERSION_MAJOR/MINOR as jpeglib.h defines them for this release.
+JPEGLIBVERSION_MAJOR=9
+JPEGLIBVERSION_MINOR=6
 REPOSITORIES :=  \
     cache:// \
     https://ijg.org/files
@@ -45,6 +48,7 @@ USER_CFLAGS := -noposixc $(NOWARN_FLAGS)
 USER_CPPFLAGS := -DNO_GETENV
 
 #MM- core-linklibs : linklibs-jpeg
+#MM- linklibs-jpeg : workbench-libs-jpeg-pkgconfig
 
 %build_module mmake=workbench-libs-jpeg \
   modname=jfif modtype=library \
@@ -52,5 +56,19 @@ USER_CPPFLAGS := -DNO_GETENV
 
 INCLUDE_FILES := jerror.h jmorecfg.h jpeglib.h jconfig.h
 %copy_includes mmake=workbench-libs-jpeg-includes-copy dir=$(ARCHSRCDIR)
+
+#MM
+workbench-libs-jpeg-pkgconfig : $(AROS_LIB)/pkgconfig/libjpeg.pc
+
+$(AROS_LIB)/pkgconfig/libjpeg.pc : $(ARCHSRCDIR)/libjpeg.pc.in $(SRCDIR)/$(CURDIR)/mmakefile.src
+	@$(ECHO) "Generating /Developer/lib/pkgconfig/libjpeg.pc ..."
+	%mkdir_q dir=$(AROS_LIB)/pkgconfig
+	@$(SED) -e 's|@exec_prefix@|$${prefix}|' \
+	       -e 's|@libdir@|$${prefix}/lib|' \
+	       -e 's|@includedir@|$${prefix}/include|' \
+	       -e 's|@prefix@|/Developer|' \
+	       -e 's|@JPEG_LIB_VERSION_MAJOR@|$(JPEGLIBVERSION_MAJOR)|' \
+	       -e 's|@JPEG_LIB_VERSION_MINOR@|$(JPEGLIBVERSION_MINOR)|' \
+	       $< >$@
 
 %common

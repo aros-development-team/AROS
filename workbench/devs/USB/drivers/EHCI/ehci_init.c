@@ -58,6 +58,15 @@ AROS_UFH3(void, Enumerator,
 	struct MsgPort *port;
 	struct timerequest *tr;
 
+    /* This driver only quiesces the controller and does not keep it, so the
+       device is claimed for the handoff and released again below. Skipping a
+       controller somebody else owns stops us resetting live hardware. */
+    if (HIDD_PCIDevice_Obtain(pciDevice, "ehci.hidd") != NULL)
+    {
+        D(bug("[EHCI]  device is already owned, skipping\n"));
+        return;
+    }
+
 	port = CreateMsgPort();
 	tr = CreateIORequest(port, sizeof(struct timerequest));
 
@@ -189,6 +198,8 @@ AROS_UFH3(void, Enumerator,
     CloseDevice((struct IORequest *)tr);
     DeleteIORequest(tr);
     DeleteMsgPort(port);
+
+    HIDD_PCIDevice_Release(pciDevice);
 
     AROS_USERFUNC_EXIT
 }

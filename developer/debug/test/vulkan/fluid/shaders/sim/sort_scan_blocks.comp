@@ -1,0 +1,65 @@
+#version 450
+#define USE_SIM_SET0
+#define USE_SORT_SET1
+#include "sort_common.glsl"
+
+// Pass 2 of 2-pass hierarchical scan:
+// Dispatched (num_blocks, 1, 1) where each block covers SORT_BLOCK_SIZE = 1,024 bins.
+// 256 threads x 4 contiguous bins/thread = 1,024 bins/WG, 1 KiB LDS.
+// Overwrites sort_counts[] in-place with block-relative exclusive offsets (scatter cursors)
+// and writes each block's total count into sort_block_base[gl_WorkGroupID.x].
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+shared uint sh_sums[256];
+
+void main() {
+    uint wg   = gl_WorkGroupID.x;
+    uint lid  = gl_LocalInvocationID.x;
+    uint base = wg * SORT_BLOCK_SIZE + lid * 4u;
+
+    uint c0 = sort_counts[base + 0u];
+    uint c1 = sort_counts[base + 1u];
+    uint c2 = sort_counts[base + 2u];
+    uint c3 = sort_counts[base + 3u];
+
+    sh_sums[lid] = c0 + c1 + c2 + c3;
+    barrier();
+
+    // Blelloch up-sweep (reduction) over 256 4-bin sums
+    uint offset = 1u;
+    for (uint d = 128u; d > 0u; d >>= 1u) {
+        if (lid < d) {
+            uint ai = offset * (2u * lid + 1u) - 1u;
+            uint bi = offset * (2u * lid + 2u) - 1u;
+            sh_sums[bi] += sh_sums[ai];
+        }
+        offset <<= 1u;
+        barrier();
+    }
+
+    if (lid == 0u) {
+        sort_block_base[wg] = sh_sums[255u];
+        sh_sums[255u] = 0u;
+    }
+    barrier();
+
+    // Blelloch down-sweep (exclusive prefix sum)
+    for (uint d = 1u; d < 256u; d <<= 1u) {
+        offset >>= 1u;
+        if (lid < d) {
+            uint ai = offset * (2u * lid + 1u) - 1u;
+            uint bi = offset * (2u * lid + 2u) - 1u;
+            uint t  = sh_sums[ai];
+            sh_sums[ai] = sh_sums[bi];
+            sh_sums[bi] += t;
+        }
+        barrier();
+    }
+
+    // Write block-relative exclusive offsets back in-place into sort_counts[]
+    uint off = sh_sums[lid];
+    sort_counts[base + 0u] = off; off += c0;
+    sort_counts[base + 1u] = off; off += c1;
+    sort_counts[base + 2u] = off; off += c2;
+    sort_counts[base + 3u] = off;
+}

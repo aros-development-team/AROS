@@ -83,8 +83,12 @@ IPTR GTString__OM_NEW(Class *cl, Object *o, struct opSet *msg)
             */
             case GTIN_MaxChars:
             case GTST_MaxChars:
-                tags[2].ti_Tag = STRINGA_MaxChars;
-                tags[2].ti_Data = ((WORD)tidata) + 1;
+                /* Only at creation: the buffers are allocated for it */
+                if (msg->MethodID == OM_NEW)
+                {
+                    tags[2].ti_Tag = STRINGA_MaxChars;
+                    tags[2].ti_Data = ((WORD)tidata) + 1;
+                }
                 break;
                 
 /*          case GTIN_EditHook:  Duplicate case value */

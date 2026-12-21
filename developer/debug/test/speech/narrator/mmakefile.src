@@ -1,0 +1,20 @@
+#
+#   Makefile for the translator.library and narrator.device test, run
+#   inside AROS (the speechcore host tests are one directory up)
+
+include $(SRCDIR)/config/aros.cfg
+
+FILES := \
+    narrator
+
+EXEDIR := $(AROS_TESTS)/speech
+
+#MM test-speech-narrator : includes workbench-libs-translator-includes linklibs
+
+#MM- test : test-speech-narrator
+#MM- test-quick : test-speech-narrator-quick
+
+%build_progs mmake=test-speech-narrator \
+    files=$(FILES) targetdir=$(EXEDIR)
+
+%common

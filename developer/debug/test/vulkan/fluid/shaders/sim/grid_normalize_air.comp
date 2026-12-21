@@ -1,0 +1,253 @@
+#version 450
+#define USE_SIM_SET0
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inGrid(c)) return;
+
+    uint idx = gridIdx(c);
+    uint off = 4u * idx;
+
+    // Fused P2G read + conditional in-place zeroing (skips ~65% empty air cell DRAM writes!)
+    // Tests all 4 ints (not im alone) and runs BEFORE solid early-return to guarantee zero leftovers.
+    int im  = p2g_accum[off + 0u];
+    int ipx = p2g_accum[off + 1u];
+    int ipy = p2g_accum[off + 2u];
+    int ipz = p2g_accum[off + 3u];
+
+    if ((im | ipx | ipy | ipz) != 0) {
+        p2g_accum[off + 0u] = 0;
+        p2g_accum[off + 1u] = 0;
+        p2g_accum[off + 2u] = 0;
+        p2g_accum[off + 3u] = 0;
+    }
+
+    if (idx == 0u && ((sim.flags & SIM_FLAG_STATS) != 0u)) {
+        resetSimStats();
+    }
+
+    if (isSolidCell(c, sim.scenario_id)) {
+        grid_fluid_vel[idx] = f16vec4(0.0);
+        grid_air_curr[idx]  = f16vec4(0.0);
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Normalize fluid velocity & raw volume fraction from P2G sums
+    // -------------------------------------------------------------------------
+    // p2g.comp scales mass & momentum by sim.mass_scale = 8e6 / N_active,
+    // so accumulated mass is always normalized to the 8M reference -> resolution-invariant raw_phi!
+    float mass = float(max(im, 0)) / P2G_MASS_SCALE;
+    float rest_mass = scenarioRestMass(sim.scenario_id, 8000000u);
+    // Keep raw_phi up to 4.0 so pressure_divergence can gently prevent over-compression
+    // without re-reading p2g_accum (clamped to [0,1] in grid_project_couple for pack_volume)
+    float raw_phi = clamp(mass / rest_mass, 0.0, 4.0);
+
+    vec3 pos = cellCenter(c);
+
+    // Uniform fast check: builds Aperture nozzle+hose SDF rig ONLY when HOSE/PUMP is active
+    ApertureBodyRig ap_rig;
+    bool has_aperture = buildApertureBodyRig(ap_rig);
+
+    vec3 u_fluid = vec3(0.0);
+    if (mass > 1e-4) {
+        float inv_denom = 1.0 / (P2G_MOM_SCALE * mass);
+        u_fluid = vec3(float(ipx), float(ipy), float(ipz)) * inv_denom;
+        u_fluid.y += sim.gravity * sim.dt;
+        // Apply interactive 3D fluid tool impulse consistently on Eulerian grid before pressure projection
+        if (sim.tool_params.y != 0u) {
+            u_fluid += computeInteractiveFluidImpulse(pos, u_fluid, sim.dt);
+            // v11.3 Moving-body solid displacement for Aperture nozzle housing + submerged elastic hose
+            if (has_aperture && aperturePointInBounds(ap_rig, pos, CELL_SIZE * 2.0)) {
+                vec3 n_sdf, v_body;
+                float d_sdf = evalApertureBodySDF(ap_rig, pos, n_sdf, v_body);
+                if (d_sdf < CELL_SIZE * 1.5) {
+                    float w_col  = smoothstep(CELL_SIZE * 1.5, -CELL_SIZE * 0.5, d_sdf);
+                    float rel_vn = dot(u_fluid - v_body, n_sdf);
+                    if (rel_vn < 0.0) {
+                        u_fluid -= n_sdf * (rel_vn * (0.85 + 0.25 * w_col));
+                    }
+                    if (d_sdf < 0.0) {
+                        u_fluid += n_sdf * min(-d_sdf * 12.0, 4.5);
+                    }
+                    u_fluid = mix(u_fluid, v_body, clamp(w_col * 0.22, 0.0, 0.28));
+                }
+            }
+        }
+        u_fluid = clampSpeed(u_fluid, MAX_PARTICLE_SPEED);
+    }
+
+    f16vec4 fv = f16vec4(u_fluid, raw_phi);
+    grid_fluid_vel[idx] = fv;
+
+    // Bit-exact dead-work skip: fluid cells (phi > 0.08) never read grid_air_curr before
+    // grid_project_couple unconditionally overwrites it -> skips 16-tap RK2 air advection on ~35-45% of grid!
+    // Exception (v11.5, uniform-guarded -> 0 cost when inactive): seed transitional bubbly cells
+    // around a submerged AIR BLOWER mouth so rising air bubbles feed cleanly into air_raymarch!
+    if (float(fv.w) > 0.08) {
+        if (has_aperture && ap_rig.eff_tool == TOOL_AIRJET && raw_phi < 0.65) {
+            float R_b  = ap_rig.R;
+            vec3  jdir = -ap_rig.ax_u;
+            vec3  mpos = ap_rig.tpos + jdir * (0.22 * R_b);
+            vec3  mrel = pos - mpos;
+            float mr2  = dot(mrel, mrel);
+            float r_b  = R_b * 1.35;
+            if (mr2 < r_b * r_b) {
+                float mr   = sqrt(mr2);
+                float str  = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+                float w    = smoothstep(r_b, 0.0, mr) * (1.0 - raw_phi / 0.65);
+                vec3  rad  = (mr > 1e-4) ? (mrel / mr) : jdir;
+                vec3  u_b  = clampSpeed((rad * 0.55 + jdir * 0.45 + vec3(0.0, 0.75, 0.0)) * (11.0 * sqrt(max(str, 0.1))), MAX_AIR_SPEED);
+                float dp_b = clamp(8.5 * str * w, 0.0, 26.0);
+                grid_air_curr[idx] = f16vec4(u_b, dp_b);
+            }
+        }
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Semi-Lagrangian air advection (exact-zero skip + calm-air RK1 + energetic RK2)
+    // -------------------------------------------------------------------------
+    vec4 air0 = vec4(grid_air_prev[idx]);
+    float air_spd2 = dot(air0.xyz, air0.xyz);
+    vec4 adv;
+    if (air_spd2 == 0.0) {
+        // 100% bit-exact: stationary air skips all 16 trilinear fetches
+        adv = air0;
+    } else if (air_spd2 < 0.25) {
+        // |u_air| < 0.5 m/s (CFL < 0.13 cells): 1st-order Euler skips 8 of 16 fetches
+        vec3 back_pos = clamp(pos - sim.dt * air0.xyz,
+                              DOMAIN_MIN + vec3(CELL_SIZE),
+                              DOMAIN_MAX - vec3(CELL_SIZE));
+        adv = isScenarioSolid(back_pos, sim.scenario_id) ? air0 : sampleAirPrev(back_pos);
+    } else {
+        vec3 mid_pos = clamp(pos - 0.5 * sim.dt * air0.xyz,
+                             DOMAIN_MIN + vec3(CELL_SIZE),
+                             DOMAIN_MAX - vec3(CELL_SIZE));
+        vec3 u_mid = sampleAirPrev(mid_pos).xyz;
+        vec3 back_pos = clamp(pos - sim.dt * u_mid,
+                              DOMAIN_MIN + vec3(CELL_SIZE),
+                              DOMAIN_MAX - vec3(CELL_SIZE));
+        adv = isScenarioSolid(back_pos, sim.scenario_id) ? air0 : sampleAirPrev(back_pos);
+    }
+
+    // Physical air viscosity & thermal-acoustic attenuation so sealed chambers settle cleanly
+    // while keeping initial pressure waves and chamber compression spikes dramatic
+    vec3  u_air = adv.xyz * exp(-0.45 * sim.dt);
+    float dp    = adv.w   * exp(-0.65 * sim.dt);
+
+    // -------------------------------------------------------------------------
+    // 3. Scenario-specific physical air pressure / velocity drivers
+    // -------------------------------------------------------------------------
+    if (sim.scenario_id == SCENARIO_DAM_CHAMBER) {
+        // Open atmospheric top on left side of baffle; right chamber stays sealed!
+        if (pos.x < DAM_BAFFLE_MIN.x - 0.10 && pos.y > DOMAIN_MAX.y - 0.18) {
+            dp *= 0.6;
+        }
+    } else if (sim.scenario_id == SCENARIO_AIR_CANNON) {
+        vec3 rel = pos - CANNON_NOZZLE_POS;
+        float along = dot(rel, CANNON_NOZZLE_DIR);
+        vec3 perp = rel - along * CANNON_NOZZLE_DIR;
+        float r_perp = length(perp);
+        float r_cone = CANNON_NOZZLE_RADIUS * (1.0 + 0.28 * max(along, 0.0));
+
+        if (along > -0.18 && along < 0.72 && r_perp < r_cone) {
+            float w_rad = smoothstep(r_cone, 0.0, r_perp);
+            float w_len = smoothstep(-0.18, 0.06, along) * smoothstep(0.72, 0.22, along);
+            float w = w_rad * w_len;
+
+            float pulse = 0.72 + 0.28 * sin(sim.sim_time * 4.5);
+            vec3 swirl = cross(CANNON_NOZZLE_DIR, perp) * 4.5;
+            vec3 v_target = CANNON_NOZZLE_DIR * (28.0 * pulse) + swirl;
+            float p_target = 6.8 * pulse;
+
+            u_air = mix(u_air, v_target, clamp(w * 0.85, 0.0, 1.0));
+            dp    = mix(dp,    p_target, clamp(w * 0.75, 0.0, 1.0));
+        }
+
+        if (pos.y > DOMAIN_MAX.y - 0.14 && length(pos.xz - CANNON_NOZZLE_POS.xz) > 1.75) {
+            dp *= 0.65;
+        }
+    } else if (sim.scenario_id == SCENARIO_PRESSURE_DROP) {
+        // Brief initial expansion pulse for submerged pressurized air cavity
+        if (sim.sim_time < 0.22 && raw_phi < 0.25 && pos.y < 1.90) {
+            float r_xz = length(pos.xz - DROP_CAVITY_CENTER.xz);
+            if (r_xz < DROP_CAVITY_RADIUS * 1.40) {
+                float fade = 1.0 - (sim.sim_time / 0.22);
+                float w_cav = smoothstep(DROP_CAVITY_RADIUS * 1.40, 0.2, r_xz) * fade;
+                dp = max(dp, 12.5 * w_cav);
+                u_air.y += 12.0 * w_cav * sim.dt;
+            }
+        }
+
+        // Oscillating atmospheric pressure wave across upper dome
+        if (pos.y > DOMAIN_MAX.y - 0.48) {
+            float w_top = smoothstep(DOMAIN_MAX.y - 0.48, DOMAIN_MAX.y - 0.10, pos.y);
+            float phase = sim.sim_time * 5.2 - pos.x * 1.35;
+            float z_mod = 0.85 + 0.15 * cos((pos.z - 2.0) * 0.6);
+            float p_wave = 4.2 * sin(phase) * z_mod;
+            float vy_wave = -5.2 * cos(phase) * z_mod;
+            float vx_wave =  3.0 * sin(phase) * z_mod;
+
+            dp      = mix(dp,      p_wave,  w_top * 0.65);
+            u_air.x = mix(u_air.x, vx_wave, w_top * 0.35);
+            u_air.y = mix(u_air.y, vy_wave, w_top * 0.45);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Interactive Air Blast (Space / mouse click)
+    // -------------------------------------------------------------------------
+    if (sim.blast_pos_strength.w > 0.001) {
+        vec3 bpos = sim.blast_pos_strength.xyz;
+        float bstr = sim.blast_pos_strength.w;
+        vec3 bdir = sim.blast_dir_radius.xyz;
+        float bdir_len = length(bdir);
+        bdir = (bdir_len > 1e-4) ? (bdir / bdir_len) : vec3(0.0, -1.0, 0.0);
+        float brad = max(sim.blast_dir_radius.w, 0.30);
+
+        vec3 rel = pos - bpos;
+        float dist = length(rel);
+        if (dist < brad * 1.6) {
+            float w = smoothstep(brad * 1.6, 0.0, dist);
+            vec3 radial = (dist > 1e-4) ? (rel / dist) : bdir;
+            vec3 v_blast = mix(bdir, radial, 0.25) * (30.0 * bstr);
+            u_air = mix(u_air, v_blast, clamp(w * 0.85, 0.0, 1.0));
+            dp    = mix(dp,    9.0 * bstr, clamp(w * 0.80, 0.0, 1.0));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Interactive 3D Tool (Stir / AirJet / Vortex / PressureBlast-Suction)
+    // -------------------------------------------------------------------------
+    if (sim.tool_params.y != 0u) {
+        applyInteractiveToolAir(pos, u_air, dp, sim.dt);
+
+        // v11.3 Physical air parting + bow-wave (+dP) / wake (-dP) dipole around Aperture body & swinging hose
+        if (has_aperture && aperturePointInBounds(ap_rig, pos, CELL_SIZE * 3.5)) {
+            vec3 n_sdf, v_body;
+            float d_sdf    = evalApertureBodySDF(ap_rig, pos, n_sdf, v_body);
+            float air_band = CELL_SIZE * 3.0;
+            if (d_sdf < air_band) {
+                float w_air  = smoothstep(air_band, -CELL_SIZE * 0.5, d_sdf);
+                float rel_vn = dot(u_air - v_body, n_sdf);
+                if (rel_vn < 0.0) {
+                    u_air -= n_sdf * (rel_vn * w_air);
+                }
+                u_air = mix(u_air, v_body, clamp(w_air * 0.72, 0.0, 0.85));
+                // Leading face (+dP amber bow wave), trailing face (-dP cyan wake)
+                float vn_body   = dot(n_sdf, v_body);
+                float dipole_dp = clamp(vn_body * 1.35, -12.0, 12.0);
+                dp = mix(dp, dipole_dp, clamp(w_air * 0.78, 0.0, 0.88));
+            }
+        }
+    }
+
+    grid_air_curr[idx] = f16vec4(
+        clampSpeed(u_air, MAX_AIR_SPEED),
+        clamp(dp, -MAX_PRESSURE, MAX_PRESSURE)
+    );
+}

@@ -10,15 +10,14 @@
     aros/riscv/xlen.h includes the one for the register width. On a
     non-SMP build FindTask(NULL) simply returns SysBase->ThisTask, so
     ThisTask is read directly; on SMP builds the running task is per
-    hart, in the native TLS (riscv-native tls.h). The TLS offsets there
-    are LP64 ones, so the SMP path is rv64-only for now.
+    hart, in the native TLS (riscv-native tls.h), which selects its
+    offsets by __riscv_xlen.
 */
 
 	#include <aros/config.h>
 	#include "aros/riscv/xlen.h"
 #if defined(__AROSEXEC_SMP__)
-	/* The running task is per hart, in the TLS tp points to
-	   (rv64-only for now: TLS_THISTASK_OFFSET is the LP64 offset) */
+	/* The running task is per hart, in the TLS tp points to */
 	#include "tls.h"
 #endif
 

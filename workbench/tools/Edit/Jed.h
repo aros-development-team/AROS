@@ -43,6 +43,8 @@ void scroll_ydelta  (Project, LONG ystep);               /* Ditto for vertical s
 void scroll_xy      (Project, LONG,LONG,BYTE adj);       /* Jump display to absolute pos */
 void scroll_up      (Project, LINE *,WORD yc,LONG lp);
 void redraw_content (Project, LINE *,WORD y,WORD nb);
+BOOL sync_line_number_geometry(Project);
+void draw_line_numbers(Project, WORD y, WORD nb);
 void unmark_all     (Project, BYTE);                     /* Deselect all marked region */
 
 /** Possible values for flags in new_size() **/

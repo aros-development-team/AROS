@@ -102,17 +102,32 @@
 #include <net/if_protos.h>
 #include <net/if_loop_protos.h>
 
-#define	LOMTU	(1024+512)
+/*
+ * The loopback MTU follows the memory the machine has when the stack
+ * starts. A segment of LOMTU fits one mbuf cluster, which is what a small
+ * machine gets. With LOMTU_MINFREE of memory free - the amount TCP's buffer
+ * autosizing asks for before it grows anything (TCP_AUTOBUF_MINFREE) - it
+ * is LOMTU_LARGE, as on the BSDs: a loopback segment is then a chain of
+ * clusters, and far fewer of them cross the stack for the same data.
+ * lo_maxmtu is the larger of the two this machine may have, and the most
+ * SIOCSIFMTU accepts.
+ */
+#define	LOMTU		(1024+512)
+#define	LOMTU_LARGE	16384
+#define	LOMTU_MIN	1280		/* IPv6's minimum link MTU */
+#define	LOMTU_MINFREE	(16UL * 1024 * 1024)
 
 struct	ifnet loif = {0};
+static u_long lo_maxmtu = LOMTU;
 
 void
 loattach()
 {
     register struct ifnet *ifp = &loif;
 
+    lo_maxmtu = AvailMem(MEMF_ANY) >= LOMTU_MINFREE ? LOMTU_LARGE : LOMTU;
     ifp->if_name = "lo";
-    ifp->if_mtu = LOMTU;
+    ifp->if_mtu = lo_maxmtu;
     ifp->if_flags = IFF_LOOPBACK;
     ifp->if_ioctl = loioctl;
     ifp->if_output = looutput;
@@ -204,7 +219,7 @@ void lortrequest(int cmd,
                  struct sockaddr *sa)
 {
     if(rt)
-        rt->rt_rmx.rmx_mtu = LOMTU;
+        rt->rt_rmx.rmx_mtu = loif.if_mtu;
 }
 
 /*
@@ -227,6 +242,18 @@ loioctl(register struct ifnet *ifp, int cmd, caddr_t data)
          * Everything else is done at a higher level.
          */
         break;
+
+    case SIOCSIFMTU:
+        /* from IPv6's minimum to what this machine's memory allows */
+    {
+        struct ifreq *ifr = (struct ifreq *)data;
+
+        if(ifr->ifr_mtu < LOMTU_MIN || (u_long)ifr->ifr_mtu > lo_maxmtu)
+            error = EINVAL;
+        else
+            ifp->if_mtu = ifr->ifr_mtu;
+        break;
+    }
 
     default:
         error = EINVAL;

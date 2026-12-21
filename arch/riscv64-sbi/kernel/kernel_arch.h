@@ -12,7 +12,7 @@
 #ifndef KERNEL_ARCH_H
 #define KERNEL_ARCH_H
 
-#include "kernel_cpu.h"
+#include <kernel_cpu.h>        /* lives in riscv-native, found through the arch include path */
 
 #include <kernel_irqtypes.h>   /* irqid_t - this header may be reached without kernel_base.h */
 

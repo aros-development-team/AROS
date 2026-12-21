@@ -1,5 +1,5 @@
 /*
-   Copyright (C) 2003-2019, The AROS Development Team. All rights reserved.
+   Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
  */
 
 #include <aros/debug.h>
@@ -24,8 +24,7 @@
 
 /*** Instance Data **********************************************************/
 
-struct Language_DATA
-{
+struct Language_DATA {
     int nr_languages;
     int nr_preferred;
 
@@ -61,25 +60,21 @@ STATIC VOID init_language_lists(struct Language_DATA *data)
     LONG i = 0, p = 0, a = 0;
 
     data->nr_languages = 0;
-    ForeachNode(&language_list, entry)
-    {
+    ForeachNode(&language_list, entry) {
         data->nr_languages++;
     }
-    D(bug("[LocalePrefs-LanguageClass]: nr of languages: %d\n",data->nr_languages));
+    D(bug("[LocalePrefs-LanguageClass]: nr of languages: %d\n", data->nr_languages));
 
-    data->strings_available = AllocVec(sizeof(char *) * (data->nr_languages+1), MEMF_CLEAR);
-    data->strings_preferred = AllocVec(sizeof(char *) * (data->nr_languages+1), MEMF_CLEAR);
+    data->strings_available = AllocVec(sizeof(char *) * (data->nr_languages + 1), MEMF_CLEAR);
+    data->strings_preferred = AllocVec(sizeof(char *) * (data->nr_languages + 1), MEMF_CLEAR);
 
-    ForeachNode(&language_list, entry)
-    {
+    ForeachNode(&language_list, entry) {
         D(bug("[LocalePrefs-LanguageClass]   language '%s' ('%s')\n", entry->lve.node.ln_Name, entry->lve.realname));
         BOOL preferred = FALSE;
 
         /* max 10 preferred langs, see prefs/locale.h */
-        for (i = 0; (i < 10) && (localeprefs.lp_PreferredLanguages[i][0]); i++)
-        {
-            if (Stricmp(localeprefs.lp_PreferredLanguages[i], entry->lve.realname) == 0)
-            {
+        for(i = 0; (i < 10) && (localeprefs.lp_PreferredLanguages[i][0]); i++) {
+            if(Stricmp(localeprefs.lp_PreferredLanguages[i], entry->lve.realname) == 0) {
                 D(bug("[LocalePrefs-LanguageClass]            %s is preferred\n", entry->lve.realname));
                 preferred = TRUE;
                 break;
@@ -110,7 +105,7 @@ STATIC VOID init_language_lists(struct Language_DATA *data)
  *
  ****************************************************************************/
 
-STATIC VOID func_move_to_selected(char* selstr, struct Language_DATA *data)
+STATIC VOID func_move_to_selected(char *selstr, struct Language_DATA *data)
 {
     struct LanguageEntry *entry = NULL;
     unsigned int i = 0;
@@ -119,13 +114,11 @@ STATIC VOID func_move_to_selected(char* selstr, struct Language_DATA *data)
     D(bug("[LocalePrefs-LanguageClass] func_move_to_selected('%s')\n", selstr));
 
     if(selstr) {
-        ForeachNode(&language_list, entry)
-        {
-            if (Stricmp(selstr, entry->lve.realname) == 0)
-            {
+        ForeachNode(&language_list, entry) {
+            if(Stricmp(selstr, entry->lve.realname) == 0) {
                 DoMethod(data->preferred,
-                        MUIM_List_InsertSingle, entry->lve.node.ln_Name,
-                        MUIV_List_Insert_Bottom);
+                         MUIM_List_InsertSingle, entry->lve.node.ln_Name,
+                         MUIV_List_Insert_Bottom);
                 break;
             }
         }
@@ -137,15 +130,12 @@ STATIC VOID func_move_to_selected(char* selstr, struct Language_DATA *data)
      * the Set method.
      */
 
-    if (entry)
-    {
+    if(entry) {
         GET(data->available, MUIA_List_Entries, &i);
-        while(i)
-        {
+        while(i) {
             i--;
             DoMethod(data->available, MUIM_List_GetEntry, i, &test);
-            if (Stricmp(entry->lve.node.ln_Name, test) == 0)
-            {
+            if(Stricmp(entry->lve.node.ln_Name, test) == 0) {
                 DoMethod(data->available, MUIM_List_Remove, i);
                 i = 0;
             }
@@ -169,13 +159,11 @@ AROS_UFH2
 
     D(bug("[LocalePrefs-LanguageClass] hook_func_available\n"));
 
-    DoMethod(obj,MUIM_List_GetEntry,
-            MUIV_List_GetEntry_Active, &selstr);
+    DoMethod(obj, MUIM_List_GetEntry,
+             MUIV_List_GetEntry_Active, &selstr);
 
-    ForeachNode(&language_list, entry)
-    {
-        if (Stricmp(selstr, entry->lve.node.ln_Name) == 0)
-        {
+    ForeachNode(&language_list, entry) {
+        if(Stricmp(selstr, entry->lve.node.ln_Name) == 0) {
             func_move_to_selected(entry->lve.realname, data);
             break;
         }
@@ -193,26 +181,23 @@ AROS_UFH2
 {
     AROS_USERFUNC_INIT
 
-    struct Language_DATA *data= hook->h_Data;
+    struct Language_DATA *data = hook->h_Data;
     char  *selstr;
     struct LanguageEntry *entry;
 
     D(bug("[LocalePrefs-LanguageClass] hook_func_preferred\n"));
 
-    DoMethod(obj,MUIM_List_GetEntry,
-            MUIV_List_GetEntry_Active, &selstr);
+    DoMethod(obj, MUIM_List_GetEntry,
+             MUIV_List_GetEntry_Active, &selstr);
 
-    if(selstr)
-    {
-        D(bug("move: %s\n",selstr));
+    if(selstr) {
+        D(bug("move: %s\n", selstr));
 
-        ForeachNode(&language_list, entry)
-        {
-            if (Stricmp(selstr, entry->lve.node.ln_Name) == 0)
-            {
+        ForeachNode(&language_list, entry) {
+            if(Stricmp(selstr, entry->lve.node.ln_Name) == 0) {
                 DoMethod(data->available,
-                        MUIM_List_InsertSingle, entry->lve.node.ln_Name,
-                        MUIV_List_Insert_Sorted);
+                         MUIM_List_InsertSingle, entry->lve.node.ln_Name,
+                         MUIV_List_Insert_Sorted);
             }
         }
         DoMethod(obj, MUIM_List_Remove, MUIV_List_Remove_Active);
@@ -234,21 +219,20 @@ STATIC VOID func_clear(struct Language_DATA *data)
     set(data->available, MUIA_List_Quiet, TRUE);
     DoMethod(data->available, MUIM_List_Clear);
 
-    ForeachNode(&language_list, entry)
-    {
+    ForeachNode(&language_list, entry) {
         DoMethod(data->available,
-                MUIM_List_InsertSingle, entry->lve.node.ln_Name,
-                MUIV_List_Insert_Sorted);
+                 MUIM_List_InsertSingle, entry->lve.node.ln_Name,
+                 MUIV_List_Insert_Sorted);
     }
 
     set(data->available, MUIA_List_Quiet, FALSE);
 }
 
 AROS_UFH2(
-        void, hook_func_clear,
-        AROS_UFHA(struct Hook *,    hook,   A0),
-        AROS_UFHA(APTR *,           obj,    A2)
-        )
+    void, hook_func_clear,
+    AROS_UFHA(struct Hook *,    hook,   A0),
+    AROS_UFHA(APTR *,           obj,    A2)
+)
 {
     AROS_USERFUNC_INIT
 
@@ -263,7 +247,7 @@ AROS_UFH2(
 AROS_UFH3
 (
     void, charset_popup_to_string,
-    AROS_UFHA(struct Hook*, hook, A0),
+    AROS_UFHA(struct Hook *, hook, A0),
     AROS_UFHA(Object *, list, A2),
     AROS_UFHA(Object *, string, A1)
 )
@@ -275,8 +259,7 @@ AROS_UFH3
 
     GetAttr(MUIA_Text_Contents, string, (IPTR *)&oldentry);
     DoMethod(list, MUIM_List_GetEntry, MUIV_List_GetEntry_Active, (IPTR)&listentry);
-    if (Stricmp(listentry, oldentry))
-    {
+    if(Stricmp(listentry, oldentry)) {
         SetAttrs(string, MUIA_Text_Contents, listentry, TAG_DONE);
         SetAttrs(hook->h_Data, MUIA_PrefsEditor_Changed, TRUE, TAG_DONE);
     }
@@ -287,7 +270,7 @@ AROS_UFH3
 AROS_UFH3
 (
     ULONG, charset_string_to_popup,
-    AROS_UFHA(struct Hook*, hook, A0),
+    AROS_UFHA(struct Hook *, hook, A0),
     AROS_UFHA(Object *, list, A2),
     AROS_UFHA(Object *, str, A1)
 )
@@ -299,18 +282,15 @@ AROS_UFH3
 
     GetAttr(MUIA_Text_Contents, str, (IPTR *)&strtext);
 
-    for(index = 0; ; index++)
-    {
+    for(index = 0; ; index++) {
         DoMethod(list, MUIM_List_GetEntry, index, (IPTR)&listentry);
 
-        if (!listentry)
-        {
+        if(!listentry) {
             SET(list, MUIA_List_Active, MUIV_List_Active_Off);
             break;
         }
 
-        if (Stricmp(strtext, listentry) == 0)
-        {
+        if(Stricmp(strtext, listentry) == 0) {
             SET(list, MUIA_List_Active, index);
             break;
         }
@@ -321,16 +301,14 @@ AROS_UFH3
     AROS_USERFUNC_EXIT
 }
 
-static struct Hook charset_popup_to_string_hook =
-{
+static struct Hook charset_popup_to_string_hook = {
     {NULL, NULL},
     (HOOKFUNC)AROS_ASMSYMNAME(charset_popup_to_string),
     NULL,
     NULL
 };
 
-static struct Hook charset_string_to_popup_hook =
-{
+static struct Hook charset_string_to_popup_hook = {
     {NULL, NULL},
     (HOOKFUNC)AROS_ASMSYMNAME(charset_string_to_popup),
     NULL,
@@ -343,19 +321,16 @@ static struct Hook charset_string_to_popup_hook =
 
 static void free_strings(struct Language_DATA *data)
 {
-    if (data->strings_charsets)
-    {
+    if(data->strings_charsets) {
         CodesetsFreeA(data->strings_charsets, NULL);
         data->strings_charsets = NULL;
     }
-    if(data->strings_available)
-    {
+    if(data->strings_available) {
         FreeVec(data->strings_available);
         data->strings_available = NULL;
     }
 
-    if(data->strings_preferred)
-    {
+    if(data->strings_preferred) {
         FreeVec(data->strings_preferred);
         data->strings_preferred = NULL;
     }
@@ -374,46 +349,42 @@ static Object *handle_New_error(Object *obj, struct IClass *cl, char *error)
 
     data = INST_DATA(cl, obj);
 
-    if(data->clear)
-    {
+    if(data->clear) {
         DisposeObject(data->clear);
-        data->clear=NULL;
+        data->clear = NULL;
     }
 
-    if(data->available)
-    {
+    if(data->available) {
         DisposeObject(data->available);
-        data->available=NULL;
+        data->available = NULL;
     }
 
-    if(data->preferred)
-    {
+    if(data->preferred) {
         DisposeObject(data->preferred);
         data->preferred = NULL;
     }
 
-    if(data->child)
-    {
+    if(data->child) {
         DisposeObject(data->child);
         data->child = NULL;
     }
 
-    if (data->charset) {
+    if(data->charset) {
         DisposeObject(data->charset);
         data->charset = NULL;
     }
 
-    if (data->cslist) {
+    if(data->cslist) {
         DisposeObject(data->cslist);
         data->cslist = NULL;
     }
 
-    if (data->cslistview) {
+    if(data->cslistview) {
         DisposeObject(data->cslistview);
         data->cslist = NULL;
     }
 
-    if (data->popup) {
+    if(data->popup) {
         DisposeObject(data->popup);
         data->popup = NULL;
     }
@@ -438,26 +409,23 @@ Object *Language__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
      */
 
     obj = (Object *) DoSuperNewTags
-    (
-        cl, obj, NULL,
-        TAG_DONE
-    );
+          (
+              cl, obj, NULL,
+              TAG_DONE
+          );
 
-    if (obj == NULL)
-    {
+    if(obj == NULL) {
         return handle_New_error(obj, cl, "ERROR: Unable to create object!\n");
     }
 
     data = INST_DATA(cl, obj);
 
-    tstate=((struct opSet *)msg)->ops_AttrList;
-    while ((tag = (struct TagItem *) NextTagItem((APTR) &tstate)))
-    {
-        switch (tag->ti_Tag)
-        {
-            case MUIA_UserData:
-                data->prefs = (Object *) tag->ti_Data;
-                break;
+    tstate = ((struct opSet *)msg)->ops_AttrList;
+    while((tag = (struct TagItem *) NextTagItem((APTR) &tstate))) {
+        switch(tag->ti_Tag) {
+        case MUIA_UserData:
+            data->prefs = (Object *) tag->ti_Data;
+            break;
         }
     }
 
@@ -516,7 +484,11 @@ Object *Language__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
 
     if(!data->clear || !data->available || !data->preferred || !data->charset || !data->cslist ||
             !data->cslistview || !data->popup)
-        return handle_New_error(obj,cl,"ERROR: MakeObject failed\n");
+        return handle_New_error(obj, cl, "ERROR: MakeObject failed\n");
+
+    /* The character set follows the language (locale.library's
+       loc_CodeSet) and is only shown here */
+    SET(data->popup, MUIA_Disabled, TRUE);
 
     DoMethod(data->cslist, MUIM_List_Sort);
     DoMethod(data->cslist, MUIM_List_InsertSingle, _(MSG_NOT_SPECIFIED), MUIV_List_Insert_Top);
@@ -596,39 +568,35 @@ static IPTR Language__OM_GET(struct IClass *cl, Object *obj, struct opGet *msg)
     IPTR rc;
     IPTR i;
 
-    switch (msg->opg_AttrID)
-    {
-        case MUIA_Language_Preferred: /* return array of preferred language strings */
-            memset(data->langpreferred, 0, sizeof(data->langpreferred));
-            for (i = 0; i < 10; i++)
-            {
-                struct LanguageEntry *entry;
-                char *langNative = NULL;
+    switch(msg->opg_AttrID) {
+    case MUIA_Language_Preferred: /* return array of preferred language strings */
+        memset(data->langpreferred, 0, sizeof(data->langpreferred));
+        for(i = 0; i < 10; i++) {
+            struct LanguageEntry *entry;
+            char *langNative = NULL;
 
-                DoMethod(data->preferred, MUIM_List_GetEntry, i, &langNative);
-                D(bug("[LocalePrefs-LanguageClass] Get: MUIA_Language_Preferred %02d = '%s'\n", i, langNative));
-                ForeachNode(&language_list, entry)
-                {
-                    if(Stricmp(langNative, entry->lve.node.ln_Name) == 0)
-                    {
-                        data->langpreferred[i] = entry->lve.realname;
-                        D(bug("[LocalePrefs-LanguageClass] Get:                   BaseName = '%s'\n", data->langpreferred[i]));
-                        break;
-                    }
-                 }
+            DoMethod(data->preferred, MUIM_List_GetEntry, i, &langNative);
+            D(bug("[LocalePrefs-LanguageClass] Get: MUIA_Language_Preferred %02d = '%s'\n", i, langNative));
+            ForeachNode(&language_list, entry) {
+                if(Stricmp(langNative, entry->lve.node.ln_Name) == 0) {
+                    data->langpreferred[i] = entry->lve.realname;
+                    D(bug("[LocalePrefs-LanguageClass] Get:                   BaseName = '%s'\n", data->langpreferred[i]));
+                    break;
+                }
             }
-            rc = (IPTR) data->langpreferred;
-            break;
-        case MUIA_Language_Characterset:
-            GetAttr(MUIA_List_Active, data->cslist, (IPTR *)&i);
-            D(bug("[LocalePrefs-LanguageClass] Get: MUIA_Language_Characterset = %d\n", i));
-            if ((i == 0) || (i == MUIV_List_Active_Off))
-                *msg->opg_Storage = 0;
-            else
-                GetAttr(MUIA_Text_Contents, data->charset, msg->opg_Storage);
-            return TRUE;
-        default:
-            return DoSuperMethodA(cl, obj, (Msg)msg);
+        }
+        rc = (IPTR) data->langpreferred;
+        break;
+    case MUIA_Language_Characterset:
+        GetAttr(MUIA_List_Active, data->cslist, (IPTR *)&i);
+        D(bug("[LocalePrefs-LanguageClass] Get: MUIA_Language_Characterset = %d\n", i));
+        if((i == 0) || (i == MUIV_List_Active_Off))
+            *msg->opg_Storage = 0;
+        else
+            GetAttr(MUIA_Text_Contents, data->charset, msg->opg_Storage);
+        return TRUE;
+    default:
+        return DoSuperMethodA(cl, obj, (Msg)msg);
     }
 
     *msg->opg_Storage = rc;
@@ -646,43 +614,38 @@ static IPTR Language__OM_SET(struct IClass *cl, Object *obj, struct opSet *msg)
     tstate = msg->ops_AttrList;
     update = FALSE;
 
-    while ((tag = (struct TagItem *) NextTagItem((APTR) &tstate)))
-    {
-        switch (tag->ti_Tag)
-        {
-            case MUIA_Language_Preferred:
-                /* clear preferred */
-                func_clear(data);
-                for (i = 0; i < 10; i++)
-                {
-                    if(localeprefs.lp_PreferredLanguages[i][0] != '\0')
-                    {
-                        D(bug("[LocalePrefs-LanguageClass] OM_SET: MUIA_Language_Preferred %d = '%s'\n", i, localeprefs.lp_PreferredLanguages[i]));
-                        func_move_to_selected(localeprefs.lp_PreferredLanguages[i], data);
-                    }
+    while((tag = (struct TagItem *) NextTagItem((APTR) &tstate))) {
+        switch(tag->ti_Tag) {
+        case MUIA_Language_Preferred:
+            /* clear preferred */
+            func_clear(data);
+            for(i = 0; i < 10; i++) {
+                if(localeprefs.lp_PreferredLanguages[i][0] != '\0') {
+                    D(bug("[LocalePrefs-LanguageClass] OM_SET: MUIA_Language_Preferred %d = '%s'\n", i,
+                          localeprefs.lp_PreferredLanguages[i]));
+                    func_move_to_selected(localeprefs.lp_PreferredLanguages[i], data);
                 }
+            }
 
-                update = TRUE;
-                break;
-            case MUIA_Language_Characterset:
-                {
-                    char *charset = (char *)tag->ti_Data;
+            update = TRUE;
+            break;
+        case MUIA_Language_Characterset: {
+            char *charset = (char *)tag->ti_Data;
 
-                    D(bug("[LocalePrefs-LanguageClass] OM_SET: MUIA_Language_Characterset = '%s'\n", i, charset));
+            D(bug("[LocalePrefs-LanguageClass] OM_SET: MUIA_Language_Characterset = '%s'\n", i, charset));
 
-                    if (!charset || !*charset)
-                        DoMethod(data->cslist, MUIM_List_GetEntry, 0, (IPTR *)&charset);
-                    SetAttrs(data->charset, MUIA_Text_Contents, charset, TAG_DONE);
-                }
-                break;
+            if(!charset || !*charset)
+                DoMethod(data->cslist, MUIM_List_GetEntry, 0, (IPTR *)&charset);
+            SetAttrs(data->charset, MUIA_Text_Contents, charset, TAG_DONE);
+        }
+        break;
 
-            default:
-                return DoSuperMethodA(cl, obj, (Msg)msg);
+        default:
+            return DoSuperMethodA(cl, obj, (Msg)msg);
         }
     }
 
-    if(update)
-    {
+    if(update) {
         MUI_Redraw(obj, MADF_DRAWOBJECT);
     }
 

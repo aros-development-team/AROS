@@ -266,7 +266,6 @@ AROS_LH1(void, btRemHardware,
     btFreeVec(bth->bth_Manufacturer);
     btFreeVec(bth->bth_Description);
     btFreeVec(bth->bth_Copyright);
-    btFreeVec(bth->bth_LocalName);
     btFreeVec(bth);
     btSendEvent(BEHMB_REMHARDWARE, bth, NULL);
     KPRINTF(1, ("FreeHardware(%p) done\n", bth));
@@ -301,29 +300,7 @@ AROS_LH1(APTR, btEnumerateHardware,
                 BluetoothBase->bt_GlobalCfg->bgc_Discoverable ? 1 : 0,
                 BluetoothBase->bt_GlobalCfg->bgc_Connectable ? 1 : 0,
                 NULL, 0, &err);
-    if(BluetoothBase->bt_GlobalCfg->bgc_LocalName[0]) {
-        bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, 0, 0,
-                    BluetoothBase->bt_GlobalCfg->bgc_LocalName,
-                    strlen((char *) BluetoothBase->bt_GlobalCfg->bgc_LocalName), &err);
-    } else {
-        /* No name configured: never leave the controller's firmware default
-           ("RTK_BT_5.0" and the like) on the air - present the machine.
-           The prefs' Options page overrides this (bgc_LocalName above). */
-        char defname[64];
-        defname[0] = 0;
-        if(bHaveDOS(BluetoothBase) &&
-           (FindTask(NULL)->tc_Node.ln_Type == NT_PROCESS)) {
-            if(GetVar((CONST_STRPTR) "HOSTNAME", (STRPTR) defname,
-                      sizeof(defname), 0) <= 0) {
-                defname[0] = 0;
-            }
-        }
-        if(!defname[0]) {
-            strcpy(defname, "AROS");
-        }
-        bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, 0, 0,
-                    (UBYTE *) defname, strlen(defname), &err);
-    }
+    bApplyLocalName(BluetoothBase, bth);
 
     if(count) {
         btAddErrorMsg(RETURN_OK, (STRPTR) GM_UNIQUENAME(libname),
@@ -514,6 +491,8 @@ void bFreeDevice(LIBBASETYPEPTR BluetoothBase, struct BtDevice *bd)
         }
         btFreeVec(bd->bd_OrigName);
         bd->bd_OrigName = NULL;
+        btFreeVec(bd->bd_SDPCache);
+        bd->bd_SDPCache = NULL;
         btFreeVec(bd->bd_IDString);
         bd->bd_IDString = NULL;
         btUnlockDevice(bd);
@@ -1240,6 +1219,27 @@ void bApplyDevConfig(LIBBASETYPEPTR BluetoothBase, struct BtDevice *bd)
                     bd->bd_Flags |= BDFF_BONDED;
                 }
             }
+            if(!bd->bd_SDPCache && (chnk = bFindCfgChunk(BluetoothBase, pic, IFFCHNK_SDPCACHE))) {
+                ULONG len, fmt = 0, skip = 0;
+                CopyMem(&chnk[1], &len, 4);
+                len = AROS_BE2LONG(len);
+                if(len >= 4) {
+                    CopyMem(&chnk[2], &fmt, 4);
+                    fmt = AROS_BE2LONG(fmt);
+                }
+                /* Records of an older attribute list (no format word) still
+                   bind: a link we page enumerates and replaces them. One of
+                   a format we do not know may be laid out otherwise. */
+                if(fmt == BT_SDPCACHE_FORMAT) {
+                    skip = 4;
+                } else if((fmt >> 8) == BT_SDPCACHE_FORMATID) {
+                    len = 0;
+                }
+                if((len > skip) && (bd->bd_SDPCache = btAllocVec(len - skip))) {
+                    CopyMem(((UBYTE *) &chnk[2]) + skip, bd->bd_SDPCache, len - skip);
+                    bd->bd_SDPCacheLen = len - skip;
+                }
+            }
             break;
         }
         pic = btNextCfgForm(pic);
@@ -1302,6 +1302,7 @@ ULONG bRestoreDevices(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth)
                     }
                     bd->bd_Node.ln_Name = bd->bd_Name;
                     btUnlockDevice(bd);
+                    bRestoreSDPCache(BluetoothBase, bd);
                     count++;
                     btSendEvent(BEHMB_ADDDEVICE, bd, NULL);
                     btSendEvent(BEHMB_DEVICEREGISTERED, bd, NULL);
@@ -1314,6 +1315,7 @@ ULONG bRestoreDevices(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth)
                     bd->bd_Flags |= BDFF_REGISTERED;
                     bApplyDevConfig(BluetoothBase, bd);
                     btUnlockDevice(bd);
+                    bRestoreSDPCache(BluetoothBase, bd);
                     count++;
                     btSendEvent(BEHMB_DEVICEREGISTERED, bd, NULL);
                 } else {
@@ -1448,9 +1450,29 @@ void bStoreDevConfig(LIBBASETYPEPTR BluetoothBase, struct BtDevice *bd, BOOL per
             } else {
                 bRemCfgChunk(BluetoothBase, pic, IFFCHNK_KEYS);
             }
+            {
+                /* the hardware task replaces the cache under the device lock;
+                   bAddCfgChunk() copies the length rounded up to even */
+                ULONG *sdpc = NULL;
+                btLockReadDevice(bd);
+                if(bd->bd_SDPCache && (sdpc = btAllocVec(12 + bd->bd_SDPCacheLen + 1))) {
+                    sdpc[0] = AROS_LONG2BE(IFFCHNK_SDPCACHE);
+                    sdpc[1] = AROS_LONG2BE(4 + bd->bd_SDPCacheLen);
+                    sdpc[2] = AROS_LONG2BE(BT_SDPCACHE_FORMAT);
+                    CopyMem(bd->bd_SDPCache, &sdpc[3], bd->bd_SDPCacheLen);
+                }
+                btUnlockDevice(bd);
+                if(sdpc) {
+                    bAddCfgChunk(BluetoothBase, pic, sdpc);
+                    btFreeVec(sdpc);
+                } else {
+                    bRemCfgChunk(BluetoothBase, pic, IFFCHNK_SDPCACHE);
+                }
+            }
         } else {
             bRemCfgChunk(BluetoothBase, pic, IFFCHNK_REGDEVICE);
             bRemCfgChunk(BluetoothBase, pic, IFFCHNK_KEYS);
+            bRemCfgChunk(BluetoothBase, pic, IFFCHNK_SDPCACHE);
         }
     }
     bUnlockSem(BluetoothBase, &BluetoothBase->bt_ConfigLock);
@@ -2098,12 +2120,76 @@ AROS_LH1(LONG, btGetChannelError,
 
 /* *** Control requests (synchronous messages to the hardware task) *** */
 
+/* /// "bInitCtrlPort()" */
+/* The port on the caller's stack that control requests are replied to. */
+static void bInitCtrlPort(struct MsgPort *mp)
+{
+    memset(mp, 0, sizeof(*mp));
+    mp->mp_Flags = PA_SIGNAL;
+    mp->mp_SigBit = SIGB_SINGLE;
+    mp->mp_SigTask = FindTask(NULL);
+    NewList(&mp->mp_MsgList);
+    SetSignal(0, SIGF_SINGLE);
+}
+/* \\\ */
+
+/* /// "bSendCtrl()" */
+/*
+ * Builds a control request in bch and sends it to the hardware task, to be
+ * replied to mp (bInitCtrlPort()). When called from within the hardware
+ * task itself the request is executed directly (the task cannot wait for
+ * itself) and FALSE is returned; TRUE means bWaitCtrl() must collect the
+ * reply. Several requests may share one port.
+ */
+static BOOL bSendCtrl(LIBBASETYPEPTR BluetoothBase, struct BtChannel *bch, struct MsgPort *mp,
+                      struct BtHardware *bth, struct BtDevice *bd,
+                      UWORD request, UWORD val, UWORD idx, APTR data, ULONG len)
+{
+    memset(bch, 0, sizeof(*bch));
+    bch->bch_Device = bd;
+    bch->bch_Hardware = bth;
+    bch->bch_Request = request;
+    bch->bch_Value = val;
+    bch->bch_Index = idx;
+    bch->bch_Data = data;
+    bch->bch_Length = len;
+    bch->bch_Msg.mn_Length = sizeof(struct BtChannel);
+
+    if(FindTask(NULL) == bth->bth_Task) {
+        bHandleChannel(BluetoothBase, bth, bch, TRUE);
+        return(FALSE);
+    }
+    bch->bch_MsgPort = mp;
+    bch->bch_Msg.mn_ReplyPort = mp;
+    bch->bch_Msg.mn_Node.ln_Type = NT_MESSAGE;
+    PutMsg(&bth->bth_TaskMsgPort, &bch->bch_Msg);
+    return(TRUE);
+}
+/* \\\ */
+
+/* /// "bWaitCtrl()" */
+/*
+ * Waits for the reply to a request sent by bSendCtrl() and takes it off the
+ * port. A reply's signal consumed while waiting for another request on the
+ * same port is not lost: the message is already marked as replied.
+ */
+static void bWaitCtrl(struct BtChannel *bch)
+{
+    while(bch->bch_Msg.mn_Node.ln_Type == NT_MESSAGE) {
+        Wait(SIGF_SINGLE);
+    }
+    Forbid();
+    if(bch->bch_Msg.mn_Node.ln_Type == NT_REPLYMSG) {
+        Remove(&bch->bch_Msg.mn_Node);
+    }
+    Permit();
+}
+/* \\\ */
+
 /* /// "bSubmitCtrl()" */
 /*
  * Sends a control request to the hardware task and waits for the reply,
- * using a channel and a message port on the stack. When called from within the
- * hardware task itself the request is executed directly (the task cannot
- * wait for itself).
+ * using a channel and a message port on the stack.
  */
 BOOL bSubmitCtrl(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth, struct BtDevice *bd,
                  UWORD request, UWORD val, UWORD idx, APTR data, ULONG len, LONG *error)
@@ -2117,42 +2203,102 @@ BOOL bSubmitCtrl(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth, struct Bt
         }
         return(FALSE);
     }
-    memset(&bch, 0, sizeof(bch));
-    memset(&mp, 0, sizeof(mp));
-    bch.bch_Device = bd;
-    bch.bch_Hardware = bth;
-    bch.bch_Request = request;
-    bch.bch_Value = val;
-    bch.bch_Index = idx;
-    bch.bch_Data = data;
-    bch.bch_Length = len;
-    bch.bch_Msg.mn_Length = sizeof(struct BtChannel);
-
-    if(FindTask(NULL) == bth->bth_Task) {
-        bHandleChannel(BluetoothBase, bth, &bch, TRUE);
-    } else {
-        mp.mp_Flags = PA_SIGNAL;
-        mp.mp_SigBit = SIGB_SINGLE;
-        mp.mp_SigTask = FindTask(NULL);
-        NewList(&mp.mp_MsgList);
-        bch.bch_MsgPort = &mp;
-        bch.bch_Msg.mn_ReplyPort = &mp;
-        bch.bch_Msg.mn_Node.ln_Type = NT_MESSAGE;
-        SetSignal(0, SIGF_SINGLE);
-        PutMsg(&bth->bth_TaskMsgPort, &bch.bch_Msg);
-        while(bch.bch_Msg.mn_Node.ln_Type == NT_MESSAGE) {
-            Wait(SIGF_SINGLE);
-        }
-        Forbid();
-        if(bch.bch_Msg.mn_Node.ln_Type == NT_REPLYMSG) {
-            Remove(&bch.bch_Msg.mn_Node);
-        }
-        Permit();
+    bInitCtrlPort(&mp);
+    if(bSendCtrl(BluetoothBase, &bch, &mp, bth, bd, request, val, idx, data, len)) {
+        bWaitCtrl(&bch);
     }
     if(error) {
         *error = bch.bch_Error;
     }
     return(bch.bch_Error ? FALSE : TRUE);
+}
+/* \\\ */
+
+/* /// "bStackLocalName()" */
+/*
+ * The stack's local name for a radio: the configured one (BGCA_LocalName),
+ * else the system's host name (HOSTNAME, as it is), else "AROS" - never the
+ * controller's firmware default ("RTK_BT_5.0" and the like). HOSTNAME is the
+ * global variable only, not a Shell's local one, and is read only from a
+ * process.
+ */
+static void bStackLocalName(LIBBASETYPEPTR BluetoothBase, UBYTE *name, ULONG size)
+{
+    snprintf((char *) name, size, "%s", (char *) BluetoothBase->bt_GlobalCfg->bgc_LocalName);
+    if(!name[0] && bHaveDOS(BluetoothBase) &&
+       (FindTask(NULL)->tc_Node.ln_Type == NT_PROCESS)) {
+        if(GetVar((CONST_STRPTR) "HOSTNAME", (STRPTR) name, size, GVF_GLOBAL_ONLY) <= 0) {
+            name[0] = 0;
+        }
+    }
+    if(!name[0]) {
+        snprintf((char *) name, size, "AROS");
+    }
+}
+/* \\\ */
+
+/* /// "bApplyLocalName()" */
+/* A radio being enumerated takes the stack's local name. */
+void bApplyLocalName(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth)
+{
+    UBYTE name[sizeof(BluetoothBase->bt_GlobalCfg->bgc_LocalName)];
+    LONG err = 0;
+
+    bStackLocalName(BluetoothBase, name, sizeof(name));
+    bSubmitCtrl(BluetoothBase, bth, NULL, BTPRI_SETLOCALNAME, BTNAME_ENUMERATE, 0,
+                name, strnlen((char *) name, sizeof(name)), &err);
+}
+/* \\\ */
+
+/* /// "bApplyLocalNameAll()" */
+/*
+ * Check the stack name on each radio when the configuration tree changes.
+ * Each hardware task compares it with the last stack name it applied. The
+ * requests are
+ * sent under the base lock, which keeps a listed radio's task there (it
+ * unlinks itself under the write lock), and their replies are waited for
+ * once the lock is released: a radio's task may want the lock exclusively
+ * (a discovery, its own removal), and one that shuts down still replies to
+ * every request it holds.
+ */
+void bApplyLocalNameAll(LIBBASETYPEPTR BluetoothBase)
+{
+    UBYTE name[sizeof(BluetoothBase->bt_GlobalCfg->bgc_LocalName)];
+    ULONG len;
+    struct BtHardware *bth;
+    struct BtChannel *bch = NULL;
+    struct MsgPort mp;
+    ULONG n = 0;
+    ULONG sent = 0;
+
+    bStackLocalName(BluetoothBase, name, sizeof(name));
+    len = strnlen((char *) name, sizeof(name));
+    bInitCtrlPort(&mp);
+
+    btLockReadBase();
+    for(bth = (struct BtHardware *) BluetoothBase->bt_Hardware.lh_Head;
+        bth->bth_Node.ln_Succ; bth = (struct BtHardware *) bth->bth_Node.ln_Succ) {
+        n++;
+    }
+    if(n) {
+        bch = btAllocVec(n * sizeof(struct BtChannel));
+    }
+    if(bch) {
+        for(bth = (struct BtHardware *) BluetoothBase->bt_Hardware.lh_Head;
+            bth->bth_Node.ln_Succ; bth = (struct BtHardware *) bth->bth_Node.ln_Succ) {
+            if(bth->bth_Task &&
+               bSendCtrl(BluetoothBase, &bch[sent], &mp, bth, NULL,
+                         BTPRI_SETLOCALNAME, BTNAME_CONFIG, 0, name, len)) {
+                sent++;
+            }
+        }
+    }
+    btUnlockBase();
+
+    while(sent) {
+        bWaitCtrl(&bch[--sent]);
+    }
+    btFreeVec(bch);
 }
 /* \\\ */
 

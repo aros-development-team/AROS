@@ -1,0 +1,22 @@
+include $(SRCDIR)/config/aros.cfg
+
+# A small BSP for the headless core. utility.library and the timer are
+# already linked into the core image.
+#MM kernel-package-esp32p4-riscv : kernel-bootloader kernel-expansion
+
+%make_package mmake=kernel-package-esp32p4-riscv \
+    file=$(AROSARCHDIR)/aros-bsp.pkg res="bootloader" arch_libs="expansion" prune=no
+
+%common
+
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+P4_BSP_IMAGE_TOOL := $(SRCDIR)/arch/riscv-esp32p4/tools/bsp_image.py
+P4_BSP_CORE := $(OSGENDIR)/boot/aros-esp32p4.bin
+
+#MM kernel-bsp-image-esp32p4-riscv : kernel-esp32p4-riscv kernel-package-esp32p4-riscv
+kernel-bsp-image-esp32p4-riscv: $(AROSARCHDIR)/aros-bsp.bin
+
+$(AROSARCHDIR)/aros-bsp.bin: $(P4_BSP_IMAGE_TOOL) $(P4_BSP_CORE) $(AROSARCHDIR)/aros-bsp.pkg
+	$(Q)$(PYTHON) "$(P4_BSP_IMAGE_TOOL)" "$(P4_BSP_CORE)" "$(AROSARCHDIR)/aros-bsp.pkg" "$@" \
+	    --core-limit $(P4_BOARD_CORE_LIMIT) --bsp-limit $(P4_BOARD_BSP_LIMIT)

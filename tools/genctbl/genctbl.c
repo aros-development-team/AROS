@@ -1,7 +1,21 @@
 /*
     Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-	Desc: Generates .ctbl files from unicode data.
+    Desc: Generates the C runtime's character data files from the Unicode
+          character database:
+
+    genctbl --emit-unicode <ucd-dir> <out.uctbl>
+        Wide character classes and case mappings for all of Unicode.
+
+    genctbl --emit-charset <ucd-dir> <mapping.txt> <out.ctbl>
+        One 8-bit encoding: its byte <-> Unicode mapping, and the classes
+        and case mappings of its 256 bytes.
+
+    genctbl --emit-prefs <charsets.txt> <out.prefs>
+        The default charsets.prefs (language -> codeset) from a text list.
+
+    The formats are described in workbench/libs/charset/charset_files.h and
+    compiler/include/prefs/charsets.h.
 */
 
 #include <stdio.h>
@@ -10,10 +24,6 @@
 #include <stdint.h>
 #include <ctype.h>
 #include <stdarg.h>
-
-#define CHARSET_TABLE_SIZE 256
-#define CTBL_MAGIC "CTBL"
-#define CTBL_VERSION 1
 
 /* These MUST match the _WCTYPE_* flags in compiler/crt/stdc/include/aros/stdc/wctype.h
    (and the narrow _ctype_* flags they mirror). */
@@ -29,357 +39,511 @@
 #define FLAG_CNTRL   0x0200
 #define FLAG_PUNCT   0x0400
 
-struct CharsetTables {
-    uint16_t classification[CHARSET_TABLE_SIZE];
-    uint8_t to_upper[CHARSET_TABLE_SIZE];
-    uint8_t to_lower[CHARSET_TABLE_SIZE];
-};
+/* These MUST match workbench/libs/charset/charset_files.h */
+#define CTBL_VERSION        2
+#define CTBL_KIND_8BIT      0
+#define CTBL_NAMES_MAX      256
+#define UCTB_VERSION        1
 
-static char *make_path(const char *format, ...) {
+/* These MUST match compiler/include/prefs/charsets.h */
+#define CHARSETPREFS_VERSION    1
+#define CHARSETPREFS_NAMELEN    32
+
+static char *make_path(const char *format, ...)
+{
     va_list args;
     char *path;
     int length;
-    int written;
     size_t size;
 
     va_start(args, format);
     length = vsnprintf(NULL, 0, format, args);
     va_end(args);
-
-    if (length < 0)
+    if(length < 0)
         return NULL;
-
     size = (size_t)length + 1;
-    path = malloc(size);
-    if (!path)
+    if(!(path = malloc(size)))
         return NULL;
-
     va_start(args, format);
-    written = vsnprintf(path, size, format, args);
+    vsnprintf(path, size, format, args);
     va_end(args);
-
-    if (written != length) {
-        free(path);
-        return NULL;
-    }
-
     return path;
 }
 
-static uint16_t classification_flags_from_category(unsigned int cp, const char *cat) {
-    uint16_t flags = 0;
-    int is_space_sep = (strcmp(cat, "Zs") == 0 || strcmp(cat, "Zl") == 0 ||
-                        strcmp(cat, "Zp") == 0);
-    int is_other = (cat[0] == 'C'); /* Cc, Cf, Cs, Co, Cn */
+/* Big-endian output */
+static void put16(FILE *o, unsigned int v)
+{
+    fputc((v >> 8) & 0xFF, o);
+    fputc(v & 0xFF, o);
+}
 
-    /* Letters */
-    if (strcmp(cat, "Lu") == 0)
+static void put32(FILE *o, uint32_t v)
+{
+    put16(o, (v >> 16) & 0xFFFF);
+    put16(o, v & 0xFFFF);
+}
+
+/*
+ * The classes follow ISO C and POSIX rather than raw Unicode categories:
+ *  - digit and xdigit are ASCII only (C11 7.4.1.5, 7.30.2.1.5); other decimal
+ *    digits (Nd) are alpha, so they stay alnum;
+ *  - punct is every graph character that is not alnum (C11 7.30.2.1.9), so
+ *    symbols (S*) are punct as well as P*;
+ *  - space is the Unicode separators except the no-break spaces, plus
+ *    \t \n \v \f \r; blank is space minus the line/paragraph separators and
+ *    \n \v \f \r;
+ *  - cntrl is Cc plus the line and paragraph separators;
+ *  - print is every assigned character except Cc, Cs, Zl and Zp; graph is
+ *    print minus the space separators.
+ */
+#define UNI_MAX 0x110000
+
+static int uni_nobreak(unsigned int cp)
+{
+    return cp == 0x00A0 || cp == 0x2007 || cp == 0x202F;
+}
+
+static uint16_t uni_flags(unsigned int cp, const char *cat)
+{
+    uint16_t flags = 0;
+    int zs = (strcmp(cat, "Zs") == 0);
+    int zlp = (strcmp(cat, "Zl") == 0 || strcmp(cat, "Zp") == 0);
+
+    if(strcmp(cat, "Lu") == 0)
         flags |= FLAG_UPPER | FLAG_ALPHA;
-    else if (strcmp(cat, "Ll") == 0)
+    else if(strcmp(cat, "Ll") == 0)
         flags |= FLAG_LOWER | FLAG_ALPHA;
-    else if (cat[0] == 'L')         /* Lt, Lm, Lo */
+    else if(cat[0] == 'L')
         flags |= FLAG_ALPHA;
 
-    /* Decimal digits */
-    if (strcmp(cat, "Nd") == 0)
+    if(cp >= '0' && cp <= '9')
         flags |= FLAG_DIGIT;
+    else if(strcmp(cat, "Nd") == 0)
+        flags |= FLAG_ALPHA;
 
-    /* Hexadecimal digits (ASCII only) */
-    if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'F') ||
-        (cp >= 'a' && cp <= 'f'))
+    if((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'F') || (cp >= 'a' && cp <= 'f'))
         flags |= FLAG_XDIGIT;
 
-    /* Whitespace: Unicode separators plus the standard C whitespace control
-       characters (which UnicodeData lists as category Cc). */
-    if (is_space_sep || cp == '\t' || cp == '\n' || cp == '\v' ||
-        cp == '\f' || cp == '\r')
+    if(((zs || zlp) && !uni_nobreak(cp)) || (cp >= '\t' && cp <= '\r'))
         flags |= FLAG_SPACE;
-
-    /* Blank: space and horizontal tab */
-    if (cp == ' ' || cp == '\t')
+    if((zs && !uni_nobreak(cp)) || cp == '\t')
         flags |= FLAG_BLANK;
 
-    /* Control characters */
-    if (strcmp(cat, "Cc") == 0)
+    if(strcmp(cat, "Cc") == 0 || zlp)
         flags |= FLAG_CNTRL;
 
-    /* Punctuation */
-    if (cat[0] == 'P')
-        flags |= FLAG_PUNCT;
-
-    /* Printable / graphic. A control or unassigned character is neither.
-       The space character is printable but not graphic; every other visible
-       (non-separator) character is both. */
-    if (!is_other && !is_space_sep && cp != ' ')
-        flags |= FLAG_GRAPH | FLAG_PRINT;
-    else if (cp == ' ' || is_space_sep)
+    if(strcmp(cat, "Cc") != 0 && strcmp(cat, "Cs") != 0 && !zlp) {
         flags |= FLAG_PRINT;
+        if(!zs)
+            flags |= FLAG_GRAPH;
+    }
+
+    if((flags & FLAG_GRAPH) && !(flags & (FLAG_ALPHA | FLAG_DIGIT)))
+        flags |= FLAG_PUNCT;
 
     return flags;
 }
 
-int parse_unicode_data_line(char *line,
-    uint16_t *classification, uint8_t *to_upper, uint8_t *to_lower) {
+/* The classes and simple case mappings of every code point */
+static uint16_t *uni_cls;
+static uint32_t *uni_up;
+static uint32_t *uni_lo;
 
-    char *fields[15] = {0};
-    int field_count = 0;
-
-    char *p = line;
-    while (field_count < 15 && p) {
-        fields[field_count++] = p;
-        char *semi = strchr(p, ';');
-        if (!semi) break;
-        *semi = '\0';
-        p = semi + 1;
-    }
-
-    if (field_count < 3) return -1;
-
-    unsigned int cp = 0;
-    if (sscanf(fields[0], "%x", &cp) != 1) return -1;
-    if (cp >= CHARSET_TABLE_SIZE) return 0;
-
-    const char *category = fields[2];
-
-    classification[cp] = classification_flags_from_category(cp, category);
-
-    if (field_count > 12 && fields[12][0] != '\0') {
-        unsigned int up;
-        if (sscanf(fields[12], "%x", &up) == 1 && up < 256) {
-            to_upper[cp] = (uint8_t)up;
-        } else {
-            to_upper[cp] = (uint8_t)cp;
-        }
-    } else {
-        to_upper[cp] = (uint8_t)cp;
-    }
-
-    if (field_count > 13 && fields[13][0] != '\0') {
-        unsigned int low;
-        if (sscanf(fields[13], "%x", &low) == 1 && low < 256) {
-            to_lower[cp] = (uint8_t)low;
-        } else {
-            to_lower[cp] = (uint8_t)cp;
-        }
-    } else {
-        to_lower[cp] = (uint8_t)cp;
-    }
-
-    return 0;
-}
-
-int write_ctbl_file(const char *path, struct CharsetTables *tables) {
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        perror("fopen");
-        return 1;
-    }
-
-    fwrite(CTBL_MAGIC, 1, 4, f);
-    uint16_t version = CTBL_VERSION;
-    uint16_t flags = 0;
-    fwrite(&version, sizeof(version), 1, f);
-    fwrite(&flags, sizeof(flags), 1, f);
-    fwrite(tables->classification, sizeof(uint16_t), CHARSET_TABLE_SIZE, f);
-    fwrite(tables->to_upper, sizeof(uint8_t), CHARSET_TABLE_SIZE, f);
-    fwrite(tables->to_lower, sizeof(uint8_t), CHARSET_TABLE_SIZE, f);
-
-    fclose(f);
-    return 0;
-}
-
-int write_c_source_file(const char *path, const char *symbol_name, struct CharsetTables *tables) {
-    FILE *f = fopen(path, "w");
-    if (!f) {
-        perror("fopen");
-        return 1;
-    }
-
-    fprintf(f, "/*\n"
-                "    Automatically generated classification and conversion tables for symbol: %s\n"
-                "    Do not edit manually.\n"
-                " */\n\n", symbol_name);
-
-    fprintf(f, "#include <wctype.h>\n\n");
-    fprintf(f, "#if __WCHAR_MAX__ > 255\n"
-                "#define UNICODE_TABLE_SIZE 256\n"
-                "#else\n"
-                "#define UNICODE_TABLE_SIZE 128\n"
-                "#endif\n\n");
-
-    // to_upper table
-    fprintf(f, "static const wchar_t unicode_l2u[UNICODE_TABLE_SIZE] = {\n");
-    for (int i = 0; i < 127; ++i) {
-        if (i % 8 == 0) fprintf(f, "    ");
-        fprintf(f, "0x%02X, ", tables->to_upper[i]);
-        if ((i + 1) % 8 == 0) fprintf(f, "\n");
-    }
-    fprintf(f,
-        "\n#if __WCHAR_MAX__ < 256\n"
-        "    0x%02X\n"
-        "#else\n"
-        "    0x%02X,\n",
-        tables->to_upper[127], tables->to_upper[127]);
-
-    for (int i = 128; i < 256; ++i) {
-        if ((i - 128) % 8 == 0) fprintf(f, "    ");
-        fprintf(f, "0x%02X", tables->to_upper[i]);
-        if (i != 255) fprintf(f, ", ");
-        if ((i + 1) % 8 == 0 || i == 255) fprintf(f, "\n");
-    }
-    fprintf(f, "#endif\n};\n\n");
-
-    // to_lower table
-    fprintf(f, "static const wchar_t unicode_u2l[UNICODE_TABLE_SIZE] = {\n");
-    for (int i = 0; i < 127; ++i) {
-        if (i % 8 == 0) fprintf(f, "    ");
-        fprintf(f, "0x%02X, ", tables->to_lower[i]);
-        if ((i + 1) % 8 == 0) fprintf(f, "\n");
-    }
-    fprintf(f,
-        "\n#if __WCHAR_MAX__ < 256\n"
-        "    0x%02X\n"
-        "#else\n"
-        "    0x%02X,\n",
-        tables->to_lower[127], tables->to_lower[127]);
-
-    for (int i = 128; i < 256; ++i) {
-        if ((i - 128) % 8 == 0) fprintf(f, "    ");
-        fprintf(f, "0x%02X", tables->to_lower[i]);
-        if (i != 255) fprintf(f, ", ");
-        if ((i + 1) % 8 == 0 || i == 255) fprintf(f, "\n");
-    }
-    fprintf(f, "#endif\n};\n\n");
-
-    // classification table
-    fprintf(f, "static const wctype_t unicode_wctype[UNICODE_TABLE_SIZE] = {\n");
-    for (int i = 0; i < 127; ++i) {
-        if (i % 8 == 0) fprintf(f, "    ");
-        fprintf(f, "0x%04X, ", tables->classification[i]);
-        if ((i + 1) % 8 == 0) fprintf(f, "\n");
-    }
-    fprintf(f,
-        "\n#if __WCHAR_MAX__ < 256\n"
-        "    0x%04X\n"
-        "#else\n"
-        "    0x%04X,\n",
-        tables->classification[127], tables->classification[127]);
-
-    for (int i = 128; i < 256; ++i) {
-        if ((i - 128) % 8 == 0) fprintf(f, "    ");
-        fprintf(f, "0x%04X", tables->classification[i]);
-        if (i != 255) fprintf(f, ", ");
-        if ((i + 1) % 8 == 0 || i == 255) fprintf(f, "\n");
-    }
-    fprintf(f, "#endif\n};\n");
-
-    fclose(f);
-    return 0;
-}
-
-int main(int argc, char **argv) {
-    int emit_c_output = 0, verbose = 0;
-    if (argc == 5 && strcmp(argv[4], "--emit-c") == 0) {
-        emit_c_output = 1;
-    } else if (argc != 4) {
-        fprintf(stderr, "Usage: %s <unicode-dir> <target-dir> <iso_locale> [--emit-c]\n", argv[0]);
-        return 1;
-    }
-
-    const char *unicode_dir = argv[1];
-    const char *target_dir = argv[2];
-    const char *iso_locale = argv[3];
-
-    // Build full path to UnicodeData.txt
-    char *unicode_data_path = make_path("%s/UnicodeData.txt", unicode_dir);
-    if (!unicode_data_path) {
-        fprintf(stderr, "Failed to build UnicodeData.txt path\n");
-        return 1;
-    }
-
-    FILE *f = fopen(unicode_data_path, "r");
-    if (!f) {
-        perror("fopen UnicodeData.txt");
-        free(unicode_data_path);
-        return 1;
-    }
-    fclose(f);
-
-    struct CharsetTables tables;
-    for (int i = 0; i < CHARSET_TABLE_SIZE; i++) {
-        tables.classification[i] = 0;
-        tables.to_upper[i] = (uint8_t)i;
-        tables.to_lower[i] = (uint8_t)i;
-    }
-
-    f = fopen(unicode_data_path, "r");
-    if (!f) {
-        perror("fopen UnicodeData.txt");
-        free(unicode_data_path);
-        return 1;
-    }
-
+static int load_unicode(const char *unicode_dir)
+{
+    char *path = make_path("%s/UnicodeData.txt", unicode_dir);
     char line[512];
-    while (fgets(line, sizeof(line), f)) {
-        const char *line_end = memchr(line, '\0', sizeof(line));
-        if (!line_end) {
-            fprintf(stderr, "UnicodeData.txt line is not NUL-terminated\n");
-            fclose(f);
-            free(unicode_data_path);
-            return 1;
+    unsigned int range_first = 0;
+    int in_range = 0;
+    FILE *f;
+
+    uni_cls = calloc(UNI_MAX, sizeof(uint16_t));
+    uni_up = calloc(UNI_MAX, sizeof(uint32_t));
+    uni_lo = calloc(UNI_MAX, sizeof(uint32_t));
+    if(!uni_cls || !uni_up || !uni_lo || !path)
+        return 1;
+    if(!(f = fopen(path, "r"))) {
+        perror(path);
+        return 1;
+    }
+
+    while(fgets(line, sizeof(line), f)) {
+        char *fields[15] = {0};
+        int n = 0;
+        char *p = line;
+        unsigned int cp, v;
+
+        line[strcspn(line, "\r\n")] = '\0';
+        while(n < 15 && p) {
+            char *semi = strchr(p, ';');
+            fields[n++] = p;
+            if(!semi)
+                break;
+            *semi = '\0';
+            p = semi + 1;
         }
-        size_t len = (size_t)(line_end - line);
-        if (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-            line[len - 1] = '\0';
-            if (len > 1 && line[len - 2] == '\r') {
-                line[len - 2] = '\0';
-            }
+        if(n < 3 || sscanf(fields[0], "%x", &cp) != 1 || cp >= UNI_MAX)
+            continue;
+
+        /* "<Name, First>" ... "<Name, Last>" cover a whole block */
+        if(strstr(fields[1], ", First>")) {
+            range_first = cp;
+            in_range = 1;
+            continue;
         }
-        parse_unicode_data_line(line, tables.classification, tables.to_upper, tables.to_lower);
+        if(in_range && strstr(fields[1], ", Last>")) {
+            for(unsigned int c = range_first; c <= cp; c++)
+                uni_cls[c] = uni_flags(c, fields[2]);
+            in_range = 0;
+            continue;
+        }
+
+        uni_cls[cp] = uni_flags(cp, fields[2]);
+        if(n > 12 && fields[12][0] && sscanf(fields[12], "%x", &v) == 1)
+            uni_up[cp] = v;
+        if(n > 13 && fields[13][0] && sscanf(fields[13], "%x", &v) == 1)
+            uni_lo[cp] = v;
     }
     fclose(f);
-
-    // Sanitize locale for use as both filename and symbol
-    char safe_locale[256];
-    snprintf(safe_locale, sizeof(safe_locale), "%s", iso_locale);
-    for (char *p = safe_locale; *p; ++p) {
-        if (*p == '.' || *p == '/' || *p == '\\') *p = '_';
-    }
-
-    char *out_path;
-    if (emit_c_output) {
-        out_path = make_path("%s/%s.c", target_dir, safe_locale);
-        if (!out_path) {
-            fprintf(stderr, "Failed to build output C path\n");
-            free(unicode_data_path);
-            return 1;
-        }
-        if (write_c_source_file(out_path, safe_locale, &tables) != 0) {
-            fprintf(stderr, "Failed to write output C file %s\n", out_path);
-            free(out_path);
-            free(unicode_data_path);
-            return 1;
-        }
-        if (verbose)
-            printf("Generated %s (C source) from %s\n", out_path, unicode_data_path);
-    } else {
-        out_path = make_path("%s/%s.ctbl", target_dir, safe_locale);
-        if (!out_path) {
-            fprintf(stderr, "Failed to build output path\n");
-            free(unicode_data_path);
-            return 1;
-        }
-        if (write_ctbl_file(out_path, &tables) != 0) {
-            fprintf(stderr, "Failed to write output file %s\n", out_path);
-            free(out_path);
-            free(unicode_data_path);
-            return 1;
-        }
-        if (verbose)
-            printf("Generated %s (binary .ctbl) from %s\n", out_path, unicode_data_path);
-    }
-
-    free(out_path);
-    free(unicode_data_path);
+    free(path);
     return 0;
+}
+
+/* Case mappings as runs where from and to advance together by the same
+   delta, with a stride of 1 or 2 (Latin Extended alternates upper and
+   lower case). Writes the runs if o is not NULL; returns their number. */
+static unsigned int casemap_runs(const uint32_t *map, FILE *o)
+{
+    unsigned int count = 0;
+
+    for(unsigned int c = 0; c < UNI_MAX;) {
+        if(!map[c] || map[c] == c) {
+            c++;
+            continue;
+        }
+
+        int32_t delta = (int32_t)map[c] - (int32_t)c;
+        unsigned int stride = 1, s = c, len = 1;
+
+        if(c + 2 < UNI_MAX && map[c + 1] == 0 && map[c + 2] &&
+                (int32_t)map[c + 2] - (int32_t)(c + 2) == delta)
+            stride = 2;
+        while(s + len * stride < UNI_MAX && len < 0xFFFF) {
+            unsigned int n = s + len * stride;
+
+            if(!map[n] || (int32_t)map[n] - (int32_t)n != delta)
+                break;
+            if(stride == 2 && map[n - 1] && map[n - 1] != n - 1)
+                break;
+            len++;
+        }
+        if(o) {
+            put32(o, s);
+            put32(o, (uint32_t)delta);
+            put16(o, len);
+            fputc(stride, o);
+            fputc(0, o);
+        }
+        count++;
+        c = s + (len - 1) * stride + 1;
+    }
+    return count;
+}
+
+/* Class ranges: runs of consecutive code points with identical flags.
+   Unassigned code points (flags 0) are left out. */
+static unsigned int class_ranges(FILE *o)
+{
+    unsigned int count = 0;
+
+    for(unsigned int c = 0; c < UNI_MAX;) {
+        unsigned int s = c;
+        uint16_t fl = uni_cls[c];
+
+        while(c < UNI_MAX && uni_cls[c] == fl)
+            c++;
+        if(fl) {
+            if(o) {
+                put32(o, s);
+                put32(o, c - 1);
+                put16(o, fl);
+                put16(o, 0);
+            }
+            count++;
+        }
+    }
+    return count;
+}
+
+static int emit_unicode(const char *unicode_dir, const char *out_path)
+{
+    FILE *o;
+
+    if(load_unicode(unicode_dir))
+        return 1;
+    if(!(o = fopen(out_path, "wb"))) {
+        perror(out_path);
+        return 1;
+    }
+
+    fwrite("UCTB", 1, 4, o);
+    put16(o, UCTB_VERSION);
+    put16(o, 0);
+    put32(o, class_ranges(NULL));
+    put32(o, casemap_runs(uni_up, NULL));
+    put32(o, casemap_runs(uni_lo, NULL));
+    put32(o, 0);
+    class_ranges(o);
+    casemap_runs(uni_up, o);
+    casemap_runs(uni_lo, o);
+
+    if(fclose(o) != 0) {
+        perror(out_path);
+        return 1;
+    }
+    return 0;
+}
+
+/* Split a line into whitespace separated words, in place */
+static int split_words(char *line, char **words, int max)
+{
+    int n = 0;
+    char *p = line;
+
+    while(n < max) {
+        while(*p && isspace((unsigned char)*p))
+            p++;
+        if(!*p || *p == '#')
+            break;
+        words[n++] = p;
+        while(*p && !isspace((unsigned char)*p))
+            p++;
+        if(*p)
+            *p++ = '\0';
+    }
+    return n;
+}
+
+/*
+ * A mapping file: "Name:", "Aliases:" and "MIBenum:" lines, then one
+ * "0xBB 0xUUUU" line per mapped byte 0x80-0xFF ("#" starts a comment).
+ * Bytes 0x00-0x7F are always ASCII.
+ */
+static int emit_charset(const char *unicode_dir, const char *map_path, const char *out_path)
+{
+    char line[512], names[CTBL_NAMES_MAX];
+    size_t names_len = 0;
+    unsigned long mibenum = 0;
+    uint32_t to_ucs[256];
+    unsigned int cls[256], up[256], lo[256];
+    int have_name = 0, lineno = 0;
+    FILE *f, *o;
+
+    if(load_unicode(unicode_dir))
+        return 1;
+
+    for(int b = 0; b < 256; b++)
+        to_ucs[b] = b < 0x80 ? (uint32_t)b : 0xFFFF;
+
+    if(!(f = fopen(map_path, "r"))) {
+        perror(map_path);
+        return 1;
+    }
+    while(fgets(line, sizeof(line), f)) {
+        char *w[16];
+        int n;
+
+        lineno++;
+        line[strcspn(line, "\r\n")] = '\0';
+        n = split_words(line, w, 16);
+        if(!n)
+            continue;
+
+        if(strcmp(w[0], "Name:") == 0 || strcmp(w[0], "Aliases:") == 0) {
+            int is_name = (w[0][0] == 'N');
+
+            if(is_name ? (n != 2 || have_name) : !have_name) {
+                fprintf(stderr, "%s:%d: Name: must come first, once, with one name\n", map_path, lineno);
+                fclose(f);
+                return 1;
+            }
+            for(int i = 1; i < n; i++) {
+                size_t l = strlen(w[i]) + 1;
+
+                if(names_len + l + 2 > sizeof(names)) {
+                    fprintf(stderr, "%s:%d: too many names\n", map_path, lineno);
+                    fclose(f);
+                    return 1;
+                }
+                memcpy(names + names_len, w[i], l);
+                names_len += l;
+            }
+            have_name = 1;
+        } else if(strcmp(w[0], "MIBenum:") == 0 && n == 2)
+            mibenum = strtoul(w[1], NULL, 0);
+        else if(n == 2 && strncmp(w[0], "0x", 2) == 0) {
+            unsigned long b = strtoul(w[0], NULL, 16), u = strtoul(w[1], NULL, 16);
+
+            if(b > 0xFF || u >= 0xFFFF || (b < 0x80 && u != b)) {
+                fprintf(stderr, "%s:%d: bad mapping (bytes 0x00-0x7F must be ASCII)\n", map_path, lineno);
+                fclose(f);
+                return 1;
+            }
+            to_ucs[b] = (uint32_t)u;
+        } else {
+            fprintf(stderr, "%s:%d: syntax error\n", map_path, lineno);
+            fclose(f);
+            return 1;
+        }
+    }
+    fclose(f);
+    if(!have_name) {
+        fprintf(stderr, "%s: no Name:\n", map_path);
+        return 1;
+    }
+    names[names_len++] = '\0';
+    if(names_len & 1)
+        names[names_len++] = '\0';
+
+    /* No two bytes may stand for the same character */
+    for(int a = 0x80; a < 256; a++)
+        for(int b = 0; b < a; b++)
+            if(to_ucs[a] != 0xFFFF && to_ucs[a] == to_ucs[b]) {
+                fprintf(stderr, "%s: bytes 0x%02X and 0x%02X both map to U+%04X\n",
+                        map_path, b, a, (unsigned int)to_ucs[a]);
+                return 1;
+            }
+
+    for(int b = 0; b < 256; b++) {
+        uint32_t u = to_ucs[b];
+
+        cls[b] = 0;
+        up[b] = lo[b] = b;
+        if(u == 0xFFFF)
+            continue;
+        cls[b] = uni_cls[u];
+        for(int c = 0; c < 256; c++) {
+            if(uni_up[u] && uni_up[u] != u && to_ucs[c] == uni_up[u])
+                up[b] = c;
+            if(uni_lo[u] && uni_lo[u] != u && to_ucs[c] == uni_lo[u])
+                lo[b] = c;
+        }
+    }
+
+    if(!(o = fopen(out_path, "wb"))) {
+        perror(out_path);
+        return 1;
+    }
+    fwrite("CTBL", 1, 4, o);
+    put16(o, CTBL_VERSION);
+    put16(o, CTBL_KIND_8BIT);
+    put32(o, (uint32_t)mibenum);
+    put16(o, (unsigned int)names_len);
+    put16(o, 0);
+    fwrite(names, 1, names_len, o);
+    for(int b = 0x80; b < 256; b++)
+        put16(o, to_ucs[b]);
+    for(int b = 0; b < 256; b++)
+        put16(o, cls[b]);
+    for(int b = 0; b < 256; b++)
+        fputc(up[b], o);
+    for(int b = 0; b < 256; b++)
+        fputc(lo[b], o);
+    if(fclose(o) != 0) {
+        perror(out_path);
+        return 1;
+    }
+    return 0;
+}
+
+/*
+ * The default charsets.prefs: an IFF FORM PREF with a PRHD chunk and one
+ * CHRS chunk (struct CharsetPrefs) per "language codeset mibenum" line of
+ * the source; language "*" is the default.
+ */
+static void put_name(FILE *o, const char *s)
+{
+    char buf[CHARSETPREFS_NAMELEN] = {0};
+
+    strncpy(buf, s, sizeof(buf) - 1);
+    fwrite(buf, 1, sizeof(buf), o);
+}
+
+static int emit_prefs(const char *src_path, const char *out_path)
+{
+    const unsigned int chrs_size = 4 * 4 + 4 + 2 * CHARSETPREFS_NAMELEN;
+    char line[256];
+    char *words[3];
+    unsigned int count = 0;
+    int lineno = 0;
+    FILE *f, *o;
+
+    if(!(f = fopen(src_path, "r"))) {
+        perror(src_path);
+        return 1;
+    }
+    while(fgets(line, sizeof(line), f)) {
+        int n = split_words(line, words, 3);
+
+        lineno++;
+        if(!n)
+            continue;
+        if(n != 3 || strlen(words[0]) >= CHARSETPREFS_NAMELEN ||
+                strlen(words[1]) >= CHARSETPREFS_NAMELEN) {
+            fprintf(stderr, "%s:%d: expected \"language codeset mibenum\"\n", src_path, lineno);
+            fclose(f);
+            return 1;
+        }
+        count++;
+    }
+
+    if(!(o = fopen(out_path, "wb"))) {
+        perror(out_path);
+        fclose(f);
+        return 1;
+    }
+    fwrite("FORM", 1, 4, o);
+    put32(o, 4 + (8 + 6) + count * (8 + chrs_size));
+    fwrite("PREF", 1, 4, o);
+    fwrite("PRHD", 1, 4, o);
+    put32(o, 6);
+    fputc(CHARSETPREFS_VERSION, o);     /* ph_Version */
+    fputc(0, o);                        /* ph_Type */
+    put32(o, 0);                        /* ph_Flags */
+
+    rewind(f);
+    while(fgets(line, sizeof(line), f)) {
+        if(split_words(line, words, 3) != 3)
+            continue;
+        fwrite("CHRS", 1, 4, o);
+        put32(o, chrs_size);
+        for(int i = 0; i < 4; i++)
+            put32(o, 0);                /* cp_Reserved */
+        put32(o, (uint32_t)strtoul(words[2], NULL, 0));
+        put_name(o, strcmp(words[0], "*") == 0 ? "" : words[0]);
+        put_name(o, words[1]);
+    }
+    fclose(f);
+    if(fclose(o) != 0) {
+        perror(out_path);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if(argc == 4 && strcmp(argv[1], "--emit-unicode") == 0)
+        return emit_unicode(argv[2], argv[3]);
+    if(argc == 5 && strcmp(argv[1], "--emit-charset") == 0)
+        return emit_charset(argv[2], argv[3], argv[4]);
+    if(argc == 4 && strcmp(argv[1], "--emit-prefs") == 0)
+        return emit_prefs(argv[2], argv[3]);
+
+    fprintf(stderr,
+            "Usage: %s --emit-unicode <ucd-dir> <out.uctbl>\n"
+            "       %s --emit-charset <ucd-dir> <mapping.txt> <out.ctbl>\n"
+            "       %s --emit-prefs <charsets.txt> <out.prefs>\n",
+            argv[0], argv[0], argv[0]);
+    return 1;
 }

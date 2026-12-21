@@ -262,6 +262,14 @@ struct Globals
     struct DosPacket *death_packet;
     BOOL autodetect;
 
+    /* System shutdown (see main.c): exec runs shutdown_int from a task of
+       its own, which signals us with shutdown_sigbit and waits until the
+       volume is on disk */
+    struct Interrupt shutdown_int;
+    BYTE shutdown_sigbit;
+    struct Task *shutdown_waiter;
+    BOOL shutting_down;     /* write everything as soon as it changes */
+
     /* io */
     struct IOExtTD *diskioreq;
     struct IOExtTD *diskchgreq;
@@ -287,6 +295,9 @@ struct Globals
     LONG disk_inhibited;
     BOOL disk_inserted;
     BOOL formatting;
+
+    /* TD_PROTSTATUS of the current medium, asked again on every insert */
+    BOOL disk_writeprotected;
 
     /* Character sets translation */
     UBYTE from_unicode[65536];

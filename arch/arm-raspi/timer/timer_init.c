@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2013-2019, The AROS Development Team. All rights reserved.
+    Copyright (C) 2013-2026, The AROS Development Team. All rights reserved.
 */
 
 /*
@@ -64,9 +64,11 @@ static void Timer1Tick(struct TimerBase *TimerBase, struct ExecBase *SysBase)
         TimerBase->tb_Platform.tbp_TickRate.tv_micro = ((1000000 - last_CLO) + TimerBase->tb_Platform.tbp_CLO);
 
     /* Increment EClock value and process microhz requests */
+    TimerClockLock(TimerBase);
     ADDTIME(&TimerBase->tb_CurrentTime, &TimerBase->tb_Platform.tbp_TickRate);
     ADDTIME(&TimerBase->tb_Elapsed, &TimerBase->tb_Platform.tbp_TickRate);
     TimerBase->tb_ticks_total++;
+    TimerClockUnlock(TimerBase);
 
     D(bug("[Timer] Timer1Tick: Processing events.. \n"));
 
@@ -98,6 +100,7 @@ static int Timer_Init(struct TimerBase *TimerBase)
         {
             TimerBase->tb_ExecLockBase = ExecLockBase;
             TimerBase->tb_ListLock = AllocLock();
+            TimerBase->tb_ClockLock = AllocLock();
         }
     }
 #endif

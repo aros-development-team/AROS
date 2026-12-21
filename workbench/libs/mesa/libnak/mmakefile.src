@@ -173,10 +173,12 @@ $(NAK_TGTDIR)/librustc_hash.rlib : $(NAK_CRATESDIR)/$(CRATE_RUSTC_HASH)/src/lib.
 	+$(Q)$(NAK_RUSTC_TGT) --edition 2021 --crate-type rlib --crate-name rustc_hash --cfg 'feature="std"' -o $@ \
 	    $(NAK_CRATESDIR)/$(CRATE_RUSTC_HASH)/src/lib.rs
 
-$(NAK_TGTDIR)/libbitview.rlib : $(top_srcdir)/src/nouveau/rust/bitview/lib.rs
+# mesa_util: mesa's shared Rust helpers (bitview), since 26.3 in src/util/rust
+$(NAK_TGTDIR)/libmesa_util.rlib : $(wildcard $(top_srcdir)/src/util/rust/*.rs)
 	%mkdir_q dir="$(NAK_TGTDIR)"
-	$(Q)$(ECHO) "Compiling  rust crate bitview"
-	+$(Q)$(NAK_RUSTC_TGT) --edition 2021 --crate-type rlib --crate-name bitview -o $@ $<
+	$(Q)$(ECHO) "Compiling  rust crate mesa_util"
+	+$(Q)$(NAK_RUSTC_TGT) --edition 2021 --crate-type rlib --crate-name mesa_util -A non_snake_case -o $@ \
+	    $(top_srcdir)/src/util/rust/lib.rs
 
 # the "compiler" crate: mesa's NIR seen from Rust. Its sources sit next to
 # a generated bindings.rs, so the sources are copied beside it.
@@ -286,10 +288,10 @@ $(NAK_TGTDIR)/libnil_rs_bindings.rlib : $(NIL_GENDIR)/nil_bindings.rs
 	+$(Q)$(NAK_RUSTC_TGT) --edition 2021 --crate-type rlib --crate-name nil_rs_bindings -o $@ $<
 
 $(NAK_TGTDIR)/libnil_rs.a : $(wildcard $(NIL_SRCDIR)/*.rs) $(NAK_HOSTDIR)/libpaste.$(RUST_HOST_DYLIB_EXT) \
-        $(NAK_TGTDIR)/libbitview.rlib $(NAK_TGTDIR)/libnvidia_headers.rlib $(NAK_TGTDIR)/libnil_rs_bindings.rlib
+        $(NAK_TGTDIR)/libmesa_util.rlib $(NAK_TGTDIR)/libnvidia_headers.rlib $(NAK_TGTDIR)/libnil_rs_bindings.rlib
 	$(Q)$(ECHO) "Compiling  rust crate nil (staticlib)"
 	+$(Q)$(NAK_RUSTC_TGT) --edition 2021 --crate-type staticlib --crate-name nil -A non_snake_case \
-	    --extern paste=$(NAK_HOSTDIR)/libpaste.$(RUST_HOST_DYLIB_EXT) --extern bitview=$(NAK_TGTDIR)/libbitview.rlib \
+	    --extern paste=$(NAK_HOSTDIR)/libpaste.$(RUST_HOST_DYLIB_EXT) --extern mesa_util=$(NAK_TGTDIR)/libmesa_util.rlib \
 	    --extern nvidia_headers=$(NAK_TGTDIR)/libnvidia_headers.rlib \
 	    --extern nil_rs_bindings=$(NAK_TGTDIR)/libnil_rs_bindings.rlib \
 	    -o $@ $(NIL_SRCDIR)/lib.rs
@@ -319,12 +321,12 @@ mesa3d-nil-generate-c : $(NIL_GENDIR)/nil_format_table.c $(NIL_GENDIR)/nil.h
 # NAK itself, as a C-ABI static library
 $(NAK_TGTDIR)/libnak_rs.a : $(wildcard $(NAK_SRCDIR)/nak/*.rs) \
         $(NAK_HOSTDIR)/libpaste.$(RUST_HOST_DYLIB_EXT) $(NAK_HOSTDIR)/libnak_ir_proc.$(RUST_HOST_DYLIB_EXT) \
-        $(NAK_TGTDIR)/librustc_hash.rlib $(NAK_TGTDIR)/libbitview.rlib $(NAK_TGTDIR)/libcompiler.rlib \
+        $(NAK_TGTDIR)/librustc_hash.rlib $(NAK_TGTDIR)/libmesa_util.rlib $(NAK_TGTDIR)/libcompiler.rlib \
         $(NAK_TGTDIR)/libnvidia_headers.rlib $(NAK_TGTDIR)/libnak_bindings.rlib $(NAK_TGTDIR)/libnak_latencies.rlib
 	$(Q)$(ECHO) "Compiling  rust crate nak (staticlib)"
 	+$(Q)$(NAK_RUSTC_TGT) --edition 2021 --crate-type staticlib --crate-name nak -A non_snake_case \
 	    --extern paste=$(NAK_HOSTDIR)/libpaste.$(RUST_HOST_DYLIB_EXT) --extern nak_ir_proc=$(NAK_HOSTDIR)/libnak_ir_proc.$(RUST_HOST_DYLIB_EXT) \
-	    --extern rustc_hash=$(NAK_TGTDIR)/librustc_hash.rlib --extern bitview=$(NAK_TGTDIR)/libbitview.rlib \
+	    --extern rustc_hash=$(NAK_TGTDIR)/librustc_hash.rlib --extern mesa_util=$(NAK_TGTDIR)/libmesa_util.rlib \
 	    --extern compiler=$(NAK_TGTDIR)/libcompiler.rlib --extern nvidia_headers=$(NAK_TGTDIR)/libnvidia_headers.rlib \
 	    --extern nak_bindings=$(NAK_TGTDIR)/libnak_bindings.rlib --extern nak_latencies=$(NAK_TGTDIR)/libnak_latencies.rlib \
 	    -o $@ $(NAK_SRCDIR)/nak/lib.rs

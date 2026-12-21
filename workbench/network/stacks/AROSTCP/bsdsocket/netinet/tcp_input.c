@@ -133,7 +133,15 @@ tcp_input_defaults(void)
  * buffer doubles, up to tcp_autorcvbuf_max, while the cluster pool has
  * room (tcp_autobuf_grow()). The window the next ACK advertises takes the
  * new space.
+ *
+ * The period is never shorter than TCP_AUTORCVBUF_MINPERIOD milliseconds.
+ * tcp_ms() counts whole milliseconds, so a period must span two of its
+ * ticks to hold one full millisecond of arrivals; with half an RTT below
+ * that (a local network, the loopback) every segment would end a period of
+ * its own, and no period would ever hold more than that one segment.
  */
+#define TCP_AUTORCVBUF_MINPERIOD	2
+
 static void
 tcp_autorcvbuf(struct tcpcb *tp, struct socket *so, int len)
 {
@@ -147,7 +155,8 @@ tcp_autorcvbuf(struct tcpcb *tp, struct socket *so, int len)
         tp->t_rfbuf_cnt = 0;
     }
     tp->t_rfbuf_cnt += len;
-    if(now - tp->t_rfbuf_ts < (u_int32_t)(tp->t_srtt >> TCP_RTT_SHIFT) / 2)
+    if(now - tp->t_rfbuf_ts < MAX((u_int32_t)(tp->t_srtt >> TCP_RTT_SHIFT) / 2,
+                                  TCP_AUTORCVBUF_MINPERIOD))
         return;
     if(tp->t_rfbuf_cnt > so->so_rcv.sb_hiwat / 8 * 3 &&
             so->so_rcv.sb_hiwat < tcp_autorcvbuf_max)
@@ -307,6 +316,23 @@ tcp_sack_rcvblocks(struct tcpcb *tp, int have, tcp_seq s)
 #define TCP_REASS_MAXQLEN 100
 
 /*
+ * All the connections' reassembly queues together hold at most a
+ * sixteenth of the clusters the pool may have, as FreeBSD's
+ * net.inet.tcp.reass.maxsegments (nmbclusters / 16): the bound above is
+ * one connection's, and many connections with a hole each would otherwise
+ * hold the whole pool between them - the interfaces' receive buffers
+ * included - with data the stack cannot give to anyone. The pool may grow
+ * (mb_autosize()), so the bound is worked out when it is used.
+ */
+int tcp_reass_qsize;            /* segments on all reassembly queues */
+
+static int
+tcp_reass_maxseg(void)
+{
+    return (int)((u_long)mbconfig.maxmem * 1024 / mbconfig.mclbytes / 16);
+}
+
+/*
  * th: the segment's TCP header, tlen: the length of its data, which is
  * what m holds. A segment in the queue is found by its header
  * (m_pkthdr.header), which carries the length of what is left of its data
@@ -355,6 +381,11 @@ struct mbuf *m;
      * stall for good.
      */
     if(th->th_seq != tp->rcv_nxt) {
+        /* one entry is kept for the segment at rcv_nxt (FreeBSD) */
+        if(tcp_reass_qsize + 1 >= tcp_reass_maxseg()) {
+            m_freem(m);
+            return (0);
+        }
         qlen = 0;
         for(q = tp->t_segq; q; q = q->m_nextpkt)
             qlen++;
@@ -423,6 +454,7 @@ struct mbuf *m;
         else
             tp->t_segq = nq;
         m_freem(q);
+        tcp_reass_qsize--;
         q = nq;
     }
 
@@ -436,6 +468,7 @@ struct mbuf *m;
 
     queued = 1;
     qseq = th->th_seq;
+    tcp_reass_qsize++;
 
 present:
     /*
@@ -452,6 +485,7 @@ present:
         flags = GETTCP(q)->th_flags & TH_FIN;
         nq = q->m_nextpkt;
         tp->t_segq = nq;
+        tcp_reass_qsize--;
         q->m_nextpkt = NULL;
         if(so->so_state & SS_CANTRCVMORE)
             m_freem(q);
@@ -466,6 +500,26 @@ out:
     return (flags);
 
 #undef GETTCP
+}
+
+/*
+ * Free a connection's reassembly queue. The SACK blocks sent for it would
+ * report data no longer held: they go too, as FreeBSD's
+ * tcp_clean_sackreport() and OpenBSD do (RFC 2018 section 8 lets the
+ * receiver discard what it has not acknowledged).
+ */
+void
+tcp_reass_flush(struct tcpcb *tp)
+{
+    struct mbuf *q;
+
+    while((q = tp->t_segq) != NULL) {
+        tp->t_segq = q->m_nextpkt;
+        m_freem(q);
+        tcp_reass_qsize--;
+    }
+    tp->t_num_dsack_blks = 0;
+    tp->t_flagsext &= ~TF_SACK_GENERATE;
 }
 
 /*
@@ -948,6 +1002,8 @@ tcp_input(struct mbuf *m, int nhlen, const struct inetfamily *inf)
     int sackrecover = 0;    /* a partial ACK in SACK recovery: send after it */
     int iptos = 0;		/* TOS/traffic class it came with, for ECN */
     int hlim;
+    int reuse = 0;          /* a request that replaced a TIME_WAIT, */
+    tcp_seq reuse_seq = 0;  /* and what that had sent up to */
 
     bzero((char *)&to, sizeof(to));
 
@@ -1135,7 +1191,8 @@ findpcb:
                 /* A SYN|ACK to a listening socket is invalid. */
                 if(tiflags & TH_ACK)
                     goto dropwithreset;
-                syncache_add(so, inf, &src, &dst, th, optp, optlen, m);
+                syncache_add(so, inf, &src, &dst, th, optp, optlen, m,
+                             reuse ? &reuse_seq : NULL);
                 goto drop;
             }
             if(tiflags & TH_ACK) {
@@ -1639,6 +1696,41 @@ close:
     }
 
     /*
+     * A connection request in TIME_WAIT (RFC 9293 section 3.10.7.4, RFC
+     * 6191): taken if its timestamp, or its sequence number, is beyond the
+     * last one of the old connection. The listener must then choose an ISN
+     * above what the old connection sent (MAY-2), which a SYN cookie
+     * cannot: none is taken while only cookies are made. Any other request
+     * is answered as below.
+     */
+    if(tp->t_state == TCPS_TIME_WAIT && (tiflags & (TH_SYN | TH_ACK | TH_RST | TH_FIN)) == TH_SYN) {
+        int nts = tcp_do_rfc1323 && (to.to_flag & TOF_TS) != 0;
+        int ots = (tp->t_flags & (TF_REQ_TSTMP | TF_RCVD_TSTMP)) == (TF_REQ_TSTMP | TF_RCVD_TSTMP);
+        int ok = SEQ_GEQ(th->th_seq, tp->rcv_nxt);      /* beyond the FIN */
+
+        if(nts && ots) {
+            if(to.to_tsval != tp->ts_recent)
+                ok = TSTMP_LT(tp->ts_recent, to.to_tsval);
+        } else if(nts)
+            ok = 1;
+        if(ok && !reuse && syncache_stateful()) {
+            reuse_seq = tp->snd_max;
+            reuse = 1;
+            tp = tcp_close(tp);
+            goto findpcb;
+        }
+    }
+
+    /*
+     * A SYN in a synchronized state: a challenge ACK, whatever its sequence
+     * number (RFC 5961 section 4.2), and nothing else of it counts. A peer
+     * that restarted answers with a reset. Before the timestamp check and
+     * the trimming, which would take the SYN off one before the window.
+     */
+    if((tiflags & TH_SYN) && tp->t_state > TCPS_SYN_RECEIVED)
+        goto challengeack;
+
+    /*
      * States other than LISTEN or SYN_SENT.
      * First check timestamp, if present.
      * Then check the connection count, if present.
@@ -1757,22 +1849,6 @@ close:
         if(todrop >= tlen) {
             tcpstat.tcps_rcvbyteafterwin += tlen;
             /*
-             * If a new connection request is received
-             * while in TIME_WAIT, drop the old connection
-             * and start over if the sequence numbers
-             * are above the previous ones.
-             */
-            if(tiflags & TH_SYN &&
-                    tp->t_state == TCPS_TIME_WAIT &&
-                    SEQ_GT(th->th_seq, tp->rcv_nxt)) {
-                /*
-                 * A fresh initial sequence number is chosen by the
-                 * SYN cache when the reprocessed SYN is handled.
-                 */
-                tp = tcp_close(tp);
-                goto findpcb;
-            }
-            /*
              * If window is closed can only take segments at
              * window edge, and have to drop data and PUSH from
              * incoming segments.  Continue processing, but
@@ -1797,25 +1873,25 @@ close:
 
     /*
      * If last ACK falls within this segment's sequence numbers,
-     * record its timestamp.
-     * NOTE that the test is modified according to the latest
-     * proposal of the tcplw@cray.com list (Braden 1993/04/26).
+     * record its timestamp. One that ends before it is not acceptable,
+     * and only here for its ACK or RST: it must not change ts_recent
+     * (RFC 7323 section 5.3, R2 and R3; as FreeBSD).
      */
     if((to.to_flag & TOF_TS) != 0 &&
-            SEQ_LEQ(th->th_seq, tp->last_ack_sent)) {
+            SEQ_LEQ(th->th_seq, tp->last_ack_sent) &&
+            SEQ_LEQ(tp->last_ack_sent, th->th_seq + tlen +
+                    ((tiflags & (TH_SYN | TH_FIN)) != 0))) {
         tp->ts_recent_age = tcp_now;
         tp->ts_recent = to.to_tsval;
     }
 
     /*
-     * A SYN in the window (one before it has lost its SYN in the trimming,
-     * one after it was dropped). In SYN_RECEIVED, an error: a reset, and
-     * the connection is dropped. In a synchronized state (RFC 5961 section
-     * 4), a challenge ACK: a peer that restarted answers it with a reset.
+     * A SYN in the window in SYN_RECEIVED (one before it has lost its SYN
+     * in the trimming, one after it was dropped; in a synchronized state it
+     * got a challenge ACK): an error, a reset, and the connection is
+     * dropped.
      */
     if(tiflags & TH_SYN) {
-        if(tp->t_state != TCPS_SYN_RECEIVED)
-            goto challengeack;
         tp = tcp_drop(tp, ECONNRESET);
         goto dropwithreset;
     }
@@ -2334,10 +2410,12 @@ step6:
          */
         if(SEQ_GT(th->th_seq + th->th_urp, tp->rcv_up)) {
             tp->rcv_up = th->th_seq + th->th_urp;
+            SOCKBUF_LOCK(&so->so_rcv);
             so->so_oobmark = so->so_rcv.sb_cc +
                              (tp->rcv_up - tp->rcv_nxt) - 1;
             if(so->so_oobmark == 0)
-                so->so_state |= SS_RCVATMARK;
+                so->so_rcv.sb_flags |= SB_RCVATMARK;
+            SOCKBUF_UNLOCK(&so->so_rcv);
             sohasoutofband(so);
             tp->t_oobflags &= ~(TCPOOB_HAVEDATA | TCPOOB_HADDATA);
         }
@@ -2525,6 +2603,9 @@ drop:
 #ifndef TUBA_INCLUDE
 }
 
+/* A SYN agrees on options only where it may open a connection. */
+#define SYNOPTS ((th->th_flags & TH_SYN) && tp->t_state <= TCPS_SYN_SENT)
+
 void
 tcp_dooptions(tp, cp, cnt, th, to)
 struct tcpcb *tp;
@@ -2565,7 +2646,7 @@ struct tcpopt *to;
         case TCPOPT_MAXSEG:
             if(optlen != TCPOLEN_MAXSEG)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             bcopy((char *) cp + 2, (char *) &mss, sizeof(mss));
             NTOHS(mss);
@@ -2574,7 +2655,7 @@ struct tcpopt *to;
         case TCPOPT_WINDOW:
             if(optlen != TCPOLEN_WINDOW)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             tp->t_flags |= TF_RCVD_SCALE;
             tp->requested_s_scale = MIN(cp[2], TCP_MAX_WINSHIFT);
@@ -2595,7 +2676,7 @@ struct tcpopt *to;
              * A timestamp received in a SYN makes
              * it ok to send timestamp requests and replies.
              */
-            if(th->th_flags & TH_SYN) {
+            if(SYNOPTS) {
                 tp->t_flags |= TF_RCVD_TSTMP;
                 tp->ts_recent = to->to_tsval;
                 tp->ts_recent_age = tcp_now;
@@ -2612,13 +2693,13 @@ struct tcpopt *to;
              * A CC or CC.new option received in a SYN makes
              * it ok to send CC in subsequent segments.
              */
-            if(th->th_flags & TH_SYN)
+            if(SYNOPTS)
                 tp->t_flags |= TF_RCVD_CC;
             break;
         case TCPOPT_CCNEW:
             if(optlen != TCPOLEN_CC)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             to->to_flag |= TOF_CCNEW;
             bcopy((char *)cp + 2,
@@ -2633,7 +2714,7 @@ struct tcpopt *to;
         case TCPOPT_CCECHO:
             if(optlen != TCPOLEN_CC)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             to->to_flag |= TOF_CCECHO;
             bcopy((char *)cp + 2,
@@ -2644,7 +2725,7 @@ struct tcpopt *to;
         case TCPOPT_SACK_PERMITTED:
             if(optlen != TCPOLEN_SACK_PERMITTED)
                 continue;
-            if(!(th->th_flags & TH_SYN))
+            if(!SYNOPTS)
                 continue;
             to->to_flag |= TOF_SACK_PERMITTED;
             break;
@@ -2674,7 +2755,7 @@ struct tcpopt *to;
             break;
         }
     }
-    if(th->th_flags & TH_SYN)
+    if(SYNOPTS)
         tcp_mss(tp, mss);	/* sets t_maxseg */
 }
 

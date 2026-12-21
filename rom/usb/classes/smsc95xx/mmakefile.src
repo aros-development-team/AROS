@@ -1,0 +1,16 @@
+include $(SRCDIR)/config/aros.cfg
+
+USER_CPPFLAGS := -DMUIMASTER_YES_INLINE_STDARG
+USER_CPPFLAGS += -DDEBUG=0
+USER_LDFLAGS := -static
+
+FILES :=    smsc95xx.class dev debug
+
+#MM- kernel-usb-classes-smsc95xx : kernel-usb-usbclass kernel-usb-poseidon-includes kernel-openfirmware-includes
+
+%build_module_library mmake=kernel-usb-classes-smsc95xx \
+    modname=smsc95xx modtype=usbclass modsuffix="class" \
+    files="$(FILES)" \
+    uselibs="debug"
+
+%common

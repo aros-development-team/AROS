@@ -1,4 +1,4 @@
-# Copyright (C) 2012, The AROS Development Team. All rights reserved.
+# Copyright (C) 2012-2026, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros.cfg
 
@@ -9,12 +9,16 @@ EXEDIR          := $(AROS_TESTS)/pipe
 #MM- test : test-pipe test-pipe-pure
 #MM- test-quick : test-pipe-quick
 
-#MM test-pipe : includes linklibs
+#MM test-pipe : includes linklibs test-pipe-c
+#MM test-pipe-c : includes linklibs
 
 USER_CFLAGS += -DADATE="\"$(shell date '+%d.%m.%Y')\""
 
 %build_progs mmake=test-pipe \
     files=$(FILES) targetdir=$(EXEDIR) \
     usestartup="no"
+
+%build_progs mmake=test-pipe-c \
+    files=partialread targetdir=$(EXEDIR)
 
 %common

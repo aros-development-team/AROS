@@ -23,6 +23,7 @@ struct ac97Base {
     APTR                buffer;
 #endif
     BOOL		cardfound;
+    OOP_Object		*pcidevice;	/* claimed with HIDD_PCIDevice_Obtain() */
     APTR		mixerbase;
     APTR		dmabase;
     ULONG		irq_num;

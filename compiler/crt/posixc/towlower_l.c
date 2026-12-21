@@ -1,18 +1,10 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     POSIX.1-2008 function towlower_l().
 */
 
-#include <aros/debug.h>
-#include <clib/macros.h>
-
-#include <aros/types/wchar_t.h>
-#include <aros/types/wint_t.h>
-
-#define STDC_NOINLINE_WCTYPE
-
-#include "__stdc_intbase.h"
+#include "__wctype_l.h"
 
 /*****************************************************************************
 
@@ -26,23 +18,30 @@
         locale_t locale)
 
 /*  FUNCTION
+        Converts wc to lower case according to the LC_CTYPE category of
+        locale.
 
     INPUTS
+        wc     - the wide character (a Unicode code point)
+        locale - a locale from newlocale(), or LC_GLOBAL_LOCALE
 
     RESULT
+        The lower case equivalent of wc if it has one, otherwise wc.
 
     NOTES
+        In the "C"/"POSIX" locale only ASCII letters are converted; other
+        locales use the Unicode simple case mappings.
 
     EXAMPLE
 
     BUGS
 
     SEE ALSO
-        towupper(), towctrans()
+        towlower(), towctrans_l(), newlocale()
 
     INTERNALS
 
 ******************************************************************************/
 {
-    return towlower(wc);
+    return __posixc_towcase_l(wc, 0, locale);
 }

@@ -99,4 +99,16 @@ struct HunkRelocTable
     struct HunkRelocGroup *hrt_Group;
 };
 
+/* The guest memory requirements from HUNK_HEADER, for
+   GetSegListInfo(GSLI_68KHUNKMEM). There is one entry per linked segment,
+   in seglist order. Only MEMF_CHIP and MEMF_FAST select a guest region.
+   Zero means there was no requirement for either region. On non-68k hosts
+   the read-only table lives as long as the seglist, independently of
+   whether DOS kept the relocations. */
+struct HunkMemTable
+{
+    ULONG        hmt_Count;
+    const ULONG *hmt_Requirements;
+};
+
 #endif /* DOS_DOSHUNKS_H */

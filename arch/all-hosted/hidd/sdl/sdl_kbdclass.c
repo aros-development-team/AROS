@@ -58,18 +58,23 @@ OOP_Object *SDLKbd__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
 VOID SDLKbd__Hidd_Kbd_SDL__HandleEvent(OOP_Class *cl, OOP_Object *o, struct pHidd_Kbd_SDL_HandleEvent *msg) {
     struct kbddata *kbddata = OOP_INST_DATA(cl, o);
     struct pHidd_Kbd_Event kEvt;
+    ULONG sym = (ULONG)msg->e->key.keysym.sym;
 
     D(bug("[SDL:Kbd] SDLKbd::HandleEvent\n"));
 
     D(bug("[SDL:Kbd] %s event for sdl key 0x%04x\n", msg->e->key.state == SDL_PRESSED ? "PRESS" : "RELEASE",
                                                  msg->e->key.keysym.sym));
 
-    kEvt.kbdevt = xsd.keycode[msg->e->key.keysym.sym];
+    if (sym >= SDLK_LAST || xsd.keycode[sym] == 0xff)
+        return;
 
-    D(bug("[SDL:Kbd] converted to kEvt.kbdevt 0x%02x\n", kEvt.kbdevt));
+    kEvt.flags = 0;
+    kEvt.code = xsd.keycode[sym];
+
+    D(bug("[SDL:Kbd] converted to raw key 0x%02x\n", kEvt.code));
 
     if (msg->e->key.state == SDL_RELEASED)
-        kEvt.kbdevt |= IECODE_UP_PREFIX;
+        kEvt.code |= IECODE_UP_PREFIX;
 
     if (kbddata->callback != NULL)
         kbddata->callback(kbddata->callbackdata, &kEvt);

@@ -48,7 +48,7 @@
 #include <net/netdemand.h>
 #include <bsdsocket/netcontrol.h>
 
-extern struct SignalSemaphore syscall_semaphore;    /* the fence (api/amiga_api.c) */
+#include <kern/syscall_fence.h>                     /* the fence (api/amiga_api.c) */
 extern struct Task *AROSTCP_Task;                   /* the stack's own (kern/amiga_main.c) */
 
 /*
@@ -356,9 +356,9 @@ netdemand_run(const char *module)
         return (ENOENT);
 
     /* only this task starts, stops, loads and unloads: nm stays valid without the fence */
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
     nm = netmodule_known(module);
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
     if(nm != NULL && (nm->nm_flags & NMF_STARTED))
         return (0);
 
@@ -371,9 +371,9 @@ netdemand_run(const char *module)
         return (ENOENT);
     }
     if(nm != NULL) {
-        ObtainSemaphore(&syscall_semaphore);
+        syscall_fence_obtain();
         error = netmodule_use(nm);
-        ReleaseSemaphore(&syscall_semaphore);
+        syscall_fence_release();
         return (error);
     }
     if(!netmodule_libname(module, len, NETMODULE_KIND_ATCP, lib, sizeof(lib)))
@@ -409,7 +409,7 @@ netdemand_load(const char *module)
     if(strlen(module) >= NCM_MODULE_NAMELEN)
         return (ENOENT);
     /* the stack's task takes the fence to start a module: waiting for it here would stop the stack */
-    if(syscall_semaphore.ss_Owner == me) {
+    if(syscall_fence_inside(me)) {
         __log(LOG_ERR, "module %s is needed by a call that holds the socket calls' fence: "
               "refused (it would stop the stack).", module);
         return (EDEADLK);

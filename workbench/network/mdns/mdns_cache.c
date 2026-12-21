@@ -35,6 +35,7 @@
 #include <exec/memory.h>
 #include <proto/exec.h>
 #include <string.h>
+#include <stdlib.h>                     /* arc4random() */
 #include <netinet/in.h>
 #include "mdnsd.h"
 
@@ -47,6 +48,11 @@ struct CacheWatch
     struct CacheQuestion *cw_Question;
     MDNSCacheNotify     cw_Notify;
     APTR                cw_Data;
+    /* what was in the cache when it began (records up to cw_Upto) is told
+     * up to cw_Told: a record between the two is told by the replay, not
+     * as it comes and goes */
+    ULONG               cw_Told;
+    ULONG               cw_Upto;
 };
 
 struct CacheQuestion
@@ -82,6 +88,7 @@ struct MDNSCache
     ULONG           mc_Bytes;
     ULONG           mc_Limit;       /* mc_Bytes at most */
     ULONG           mc_Seed;
+    ULONG           mc_Seq;         /* the last record's ce_Seq */
     BOOL            mc_Notifying;
 };
 
@@ -158,28 +165,14 @@ matches(const struct CacheQuestion *q, const struct MDNSCacheEntry *e)
         mdnsWireNameEqual(q->cq_Name, e->ce_Name);
 }
 
+/* The watches ended while being told are freed now, and the questions
+ * nobody watches any more. */
 static void
-tell(struct MDNSCache *c, const struct MDNSCacheEntry *e, BOOL added)
+sweep(struct MDNSCache *c)
 {
     struct CacheQuestion *q, *qn;
     struct CacheWatch *w, *wn;
 
-    /* a watch may end itself (or another) from its function */
-    c->mc_Notifying = TRUE;
-    for (q = (struct CacheQuestion *)c->mc_Questions.mlh_Head;
-         (qn = (struct CacheQuestion *)q->cq_Node.mln_Succ) != NULL; q = qn) {
-        if (!matches(q, e)) {
-            continue;
-        }
-        for (w = (struct CacheWatch *)q->cq_Watches.mlh_Head;
-             (wn = (struct CacheWatch *)w->cw_Node.mln_Succ) != NULL; w = wn) {
-            if (w->cw_Notify != NULL) {
-                w->cw_Notify(w->cw_Data, e, added);
-            }
-        }
-    }
-    c->mc_Notifying = FALSE;
-    /* the watches ended while being told are freed now */
     for (q = (struct CacheQuestion *)c->mc_Questions.mlh_Head;
          (qn = (struct CacheQuestion *)q->cq_Node.mln_Succ) != NULL; q = qn) {
         for (w = (struct CacheWatch *)q->cq_Watches.mlh_Head;
@@ -193,6 +186,37 @@ tell(struct MDNSCache *c, const struct MDNSCacheEntry *e, BOOL added)
             Remove((struct Node *)q);
             FreeVec(q);
         }
+    }
+}
+
+static void
+tell(struct MDNSCache *c, const struct MDNSCacheEntry *e, BOOL added)
+{
+    struct CacheQuestion *q, *qn;
+    struct CacheWatch *w, *wn;
+    BOOL outer = !c->mc_Notifying;
+
+    /* a watch may end itself (or another) from its function, or begin
+     * another: what ended is freed only by the outermost telling */
+    c->mc_Notifying = TRUE;
+    for (q = (struct CacheQuestion *)c->mc_Questions.mlh_Head;
+         (qn = (struct CacheQuestion *)q->cq_Node.mln_Succ) != NULL; q = qn) {
+        if (!matches(q, e)) {
+            continue;
+        }
+        for (w = (struct CacheWatch *)q->cq_Watches.mlh_Head;
+             (wn = (struct CacheWatch *)w->cw_Node.mln_Succ) != NULL; w = wn) {
+            /* a record its replay has not told yet: told by the replay,
+             * as it is then - not before, nor its end */
+            if (w->cw_Notify != NULL &&
+                !(e->ce_Seq > w->cw_Told && e->ce_Seq <= w->cw_Upto)) {
+                w->cw_Notify(w->cw_Data, e, added);
+            }
+        }
+    }
+    if (outer) {
+        c->mc_Notifying = FALSE;
+        sweep(c);
     }
 }
 
@@ -335,6 +359,8 @@ mdnsCacheRecord(const struct MDNSDaemon *md, const UBYTE *pkt, LONG length,
     e->ce_Received = now;
     e->ce_Expires = expires;
     e->ce_Flags = local ? MDNS_CACHE_LOCAL : 0;
+    /* in the order they came: mc_Records stays in ce_Seq order */
+    e->ce_Seq = ++c->mc_Seq;
     AddTail((struct List *)&c->mc_Records, (struct Node *)e);
     c->mc_Bytes += e->ce_Size;
     tell(c, e, TRUE);
@@ -485,18 +511,40 @@ refresh_at(struct MDNSCache *c, const struct MDNSCacheEntry *e)
         random_ticks(c, 0, life / 50 + 1);
 }
 
-void
+/* When the next of the questions is to be asked (0: none). */
+static ULONG
+questions_next(const struct MDNSCache *c)
+{
+    const struct CacheQuestion *q;
+    ULONG soonest = 0;
+
+    for (q = (const struct CacheQuestion *)c->mc_Questions.mlh_Head;
+         q->cq_Node.mln_Succ != NULL;
+         q = (const struct CacheQuestion *)q->cq_Node.mln_Succ) {
+        soonest = mdnsSooner(soonest, q->cq_Next);
+    }
+    return soonest;
+}
+
+/*
+ * The records whose time is up go, those due for a refresh are asked for
+ * again with the questions due, on each link in one query. Returns when the
+ * next of those is (mdnsTicks(), 0 for none), as this turn left them:
+ * mdnsd wakes for it - a question's first query 20-120 ms after it is
+ * asked (RFC 6762 section 5.2) - not on its next second.
+ */
+ULONG
 mdnsCacheTick(struct MDNSDaemon *md)
 {
     struct MDNSCache *c = md->md_Cache;
     struct MDNSCacheEntry *e, *next;
     struct CacheQuestion *q;
-    ULONG now = mdnsTicks();
+    ULONG now = mdnsTicks(), soonest = 0;
     BOOL asking = FALSE;
     LONG i;
 
     if (c == NULL) {
-        return;
+        return 0;
     }
     for (e = (struct MDNSCacheEntry *)c->mc_Records.mlh_Head;
          (next = (struct MDNSCacheEntry *)e->ce_Node.mln_Succ) != NULL; e = next) {
@@ -505,6 +553,9 @@ mdnsCacheTick(struct MDNSDaemon *md)
         if (!link_active(md, e->ce_Link) || !alive(e, now)) {
             drop(c, e);
             continue;
+        }
+        if (!(e->ce_Flags & MDNS_CACHE_LOCAL) || e->ce_TTL == 0) {
+            soonest = mdnsSooner(soonest, e->ce_Expires);
         }
         if (e->ce_Flags & MDNS_CACHE_LOCAL || e->ce_Refresh >= 4 ||
             e->ce_TTL < 2) {
@@ -520,6 +571,8 @@ mdnsCacheTick(struct MDNSDaemon *md)
                 e->ce_Flags |= CACHE_ASKING;
                 asking = TRUE;
             }
+        } else {
+            soonest = mdnsSooner(soonest, e->ce_Next);
         }
     }
     if (md->md_Socket < 0) {
@@ -528,7 +581,7 @@ mdnsCacheTick(struct MDNSDaemon *md)
              e = (struct MDNSCacheEntry *)e->ce_Node.mln_Succ) {
             e->ce_Flags &= ~CACHE_ASKING;
         }
-        return;
+        return soonest;                 /* no question asked without a socket */
     }
     for (q = (struct CacheQuestion *)c->mc_Questions.mlh_Head;
          q->cq_Node.mln_Succ != NULL;
@@ -537,7 +590,7 @@ mdnsCacheTick(struct MDNSDaemon *md)
         asking |= q->cq_Asking;
     }
     if (!asking) {
-        return;
+        return mdnsSooner(soonest, questions_next(c));
     }
     /* what is due on each link, together */
     for (i = 0; i < md->md_IfCount; i++) {
@@ -578,6 +631,7 @@ mdnsCacheTick(struct MDNSDaemon *md)
         q->cq_Interval = q->cq_Interval * 2 > QUERY_MAX_INTERVAL ?
             QUERY_MAX_INTERVAL : q->cq_Interval * 2;
     }
+    return mdnsSooner(soonest, questions_next(c));
 }
 
 /* The host no longer holds a name (wire labels): its own records owned by
@@ -606,14 +660,13 @@ mdnsCacheDropLocal(const struct MDNSDaemon *md, const UBYTE *owner,
     }
 }
 
-APTR
-mdnsCacheWatch(const struct MDNSDaemon *md, const UBYTE *name, UWORD type,
-    ULONG link, MDNSCacheNotify notify, APTR data)
+static struct CacheWatch *
+watch(const struct MDNSDaemon *md, const UBYTE *name, UWORD type, ULONG link,
+    MDNSCacheNotify notify, APTR data)
 {
     struct MDNSCache *c = md->md_Cache;
     struct CacheQuestion *q;
     struct CacheWatch *w;
-    struct MDNSCacheEntry *e, *next;
     LONG namelen = mdnsWireNameLength(name);
 
     if (c == NULL || namelen < 0 || notify == NULL) {
@@ -648,15 +701,79 @@ mdnsCacheWatch(const struct MDNSDaemon *md, const UBYTE *name, UWORD type,
     w->cw_Question = q;
     w->cw_Notify = notify;
     w->cw_Data = data;
+    /* what the cache holds now is the replay's to tell */
+    w->cw_Upto = c->mc_Seq;
     AddTail((struct List *)&q->cq_Watches, (struct Node *)w);
+    return w;
+}
+
+APTR
+mdnsCacheWatch(const struct MDNSDaemon *md, const UBYTE *name, UWORD type,
+    ULONG link, MDNSCacheNotify notify, APTR data)
+{
+    struct CacheWatch *w = watch(md, name, type, link, notify, data);
+
     /* what is known already, at once */
-    for (e = (struct MDNSCacheEntry *)c->mc_Records.mlh_Head;
-         (next = (struct MDNSCacheEntry *)e->ce_Node.mln_Succ) != NULL; e = next) {
-        if (matches(q, e) && alive(e, mdnsTicks())) {
-            notify(data, e, TRUE);
-        }
+    if (w != NULL) {
+        mdnsCacheReplay(md, w, (ULONG)~0);
     }
     return w;
+}
+
+APTR
+mdnsCacheWatchPaced(const struct MDNSDaemon *md, const UBYTE *name, UWORD type,
+    ULONG link, MDNSCacheNotify notify, APTR data)
+{
+    return watch(md, name, type, link, notify, data);
+}
+
+BOOL
+mdnsCacheReplay(const struct MDNSDaemon *md, APTR handle, ULONG budget)
+{
+    struct MDNSCache *c = md->md_Cache;
+    struct CacheWatch *w = handle;
+    struct MDNSCacheEntry *e;
+    ULONG now = mdnsTicks();
+    BOOL left, outer;
+
+    if (c == NULL || w == NULL || w->cw_Notify == NULL) {
+        return FALSE;
+    }
+    /* the records come in ce_Seq order: on from the last one told. A watch
+     * may be begun from a notify function (a resolve's address watches):
+     * only the outermost telling frees what ended */
+    outer = !c->mc_Notifying;
+    c->mc_Notifying = TRUE;
+    for (e = (struct MDNSCacheEntry *)c->mc_Records.mlh_Head;
+         e->ce_Node.mln_Succ != NULL && w->cw_Told < w->cw_Upto &&
+         w->cw_Notify != NULL;
+         e = (struct MDNSCacheEntry *)e->ce_Node.mln_Succ) {
+        if (e->ce_Seq <= w->cw_Told) {
+            continue;
+        }
+        if (e->ce_Seq > w->cw_Upto) {
+            break;
+        }
+        if (matches(w->cw_Question, e) && alive(e, now)) {
+            if (budget == 0) {
+                break;
+            }
+            budget--;
+            w->cw_Told = e->ce_Seq;
+            w->cw_Notify(w->cw_Data, e, TRUE);
+        } else {
+            w->cw_Told = e->ce_Seq;
+        }
+    }
+    if (e->ce_Node.mln_Succ == NULL || (e->ce_Seq > w->cw_Upto)) {
+        w->cw_Told = w->cw_Upto;        /* all of it told */
+    }
+    left = w->cw_Notify != NULL && w->cw_Told < w->cw_Upto;
+    if (outer) {
+        c->mc_Notifying = FALSE;
+        sweep(c);
+    }
+    return left;
 }
 
 void
@@ -712,7 +829,7 @@ mdnsCacheInit(struct MDNSDaemon *md)
     NEWLIST((struct List *)&c->mc_Questions);
     c->mc_Limit = mdnsShare(md, MDNS_CACHE_SHARE, MDNS_CACHE_FLOOR,
         MDNS_CACHE_CAP);
-    c->mc_Seed = mdnsTicks() ^ (ULONG)(IPTR)c;
+    c->mc_Seed = arc4random();         /* the C runtime: entropy.resource */
     md->md_Cache = c;
     return TRUE;
 }

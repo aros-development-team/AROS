@@ -1203,6 +1203,12 @@ void DeleteUnit(struct RTL8139Base *RTL8139DeviceBase, struct RTL8139Unit *Unit)
 		if (Unit->rtl8139u_name != NULL)
 			FreeVec(Unit->rtl8139u_name);
 
+		if (Unit->rtl8139u_Owned)
+		{
+			HIDD_PCIDevice_Release(Unit->rtl8139u_PCIDevice);
+			Unit->rtl8139u_Owned = FALSE;
+		}
+
 		FreeMem(Unit, sizeof(struct RTL8139Unit));
 	}
 }

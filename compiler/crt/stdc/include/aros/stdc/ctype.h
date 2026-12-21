@@ -28,12 +28,22 @@ extern "C" {
 #define _ctype_punct    0x0400  /* Punctuation characters (Unicode categories 'Pc', 'Pd', 'Ps', 'Pe', 'Pi', 'Pf', 'Po') */
 #define _ctype_alnum    (_ctype_alpha | _ctype_digit)  /* Alphabetic or digit (letters and decimal digits) */
 
-extern const unsigned short int * const * const __ctype_b_ptr;
-extern const unsigned char     * const * const __ctype_toupper_ptr;
-extern const unsigned char     * const * const __ctype_tolower_ptr;
+extern const unsigned short int *const *const __ctype_b_ptr;
+extern const unsigned char      *const *const __ctype_toupper_ptr;
+extern const unsigned char      *const *const __ctype_tolower_ptr;
+
+/* The classes and case mappings of a byte c (0-255), as the functions
+   below use them: the global locale's. A header that includes this one may
+   define these first to look them up elsewhere (posixc's <ctype.h> uses
+   the calling thread's locale). */
+#ifndef __ctype_class
+#define __ctype_class(c)        ((*__ctype_b_ptr)[(c)])
+#define __ctype_toupper_of(c)   ((int)(*__ctype_toupper_ptr)[(c)])
+#define __ctype_tolower_of(c)   ((int)(*__ctype_tolower_ptr)[(c)])
+#endif
 
 #define _istype(c, type) \
-    ((unsigned)(c) <= 255 ? ((*__ctype_b_ptr)[(c)] & (unsigned short)(type)) : 0)
+    ((unsigned)(c) <= 255 ? ((unsigned short)__ctype_class(c) & (unsigned short)(type)) : 0)
 
 #if !defined(STDC_NOINLINE) && !defined(STDC_NOINLINE_CTYPE)
 #define __ctype_make_func(__name__, __body__)    \
@@ -57,8 +67,8 @@ __ctype_make_func(iscntrl,  _istype(c, _ctype_cntrl))
 __ctype_make_func(ispunct,  _istype(c, _ctype_punct))
 __ctype_make_func(isalnum,  _istype(c, _ctype_alnum))
 
-__ctype_make_func(toupper,  ((unsigned)(c) <= 255 ? (int)(*__ctype_toupper_ptr)[(c)] : (c)))
-__ctype_make_func(tolower,  ((unsigned)(c) <= 255 ? (int)(*__ctype_tolower_ptr)[(c)] : (c)))
+__ctype_make_func(toupper, ((unsigned)(c) <= 255 ? __ctype_toupper_of(c) : (c)))
+__ctype_make_func(tolower, ((unsigned)(c) <= 255 ? __ctype_tolower_of(c) : (c)))
 
 /* POSIX, X/Open and GNU Extensions */
 #if defined(_POSIX_C_SOURCE) || defined(_GNU_SOURCE) || defined(__USE_XOPEN)
@@ -68,11 +78,11 @@ __ctype_make_func(isblank,  _istype(c, _ctype_blank))
 # endif
 
 # ifndef isascii
-__ctype_make_func(isascii,  ((unsigned char)(c) <= 0x7f))
+__ctype_make_func(isascii, ((unsigned char)(c) <= 0x7f))
 # endif
 
 # ifndef toascii
-__ctype_make_func(toascii,  ((c) & 0x7f))
+__ctype_make_func(toascii, ((c) & 0x7f))
 # endif
 
 #endif /* POSIX/GNU/AROS */

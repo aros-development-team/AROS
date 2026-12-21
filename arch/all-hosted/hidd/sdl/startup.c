@@ -146,11 +146,8 @@ int __nocommandline = 1;
 
 int main(void)
 {
-    BPTR olddir = NULL;
-    STRPTR myname;
-    struct DiskObject *icon;
-    struct RDArgs *rdargs = NULL;
     IPTR fullscreen = FALSE;
+    TEXT varbuf[15];
     int ret = RETURN_FAIL;
 
     /* Open libraries manually, otherwise they will be closed when this subroutine
@@ -173,42 +170,14 @@ int main(void)
         return RETURN_FAIL;
     }
 
-    /* We don't open dos.library and icon.library manually because only startup code
-       needs them and these libraries can be closed even upon successful exit */
-    if (WBenchMsg) {
-        olddir = CurrentDir(WBenchMsg->sm_ArgList[0].wa_Lock);
-        myname = WBenchMsg->sm_ArgList[0].wa_Name;
-    } else {
-        struct Process *me = (struct Process *)FindTask(NULL);
-    
-        if (me->pr_CLI) {
-            struct CommandLineInterface *cli = BADDR(me->pr_CLI);
-        
-            myname = cli->cli_CommandName;
-        } else
-            myname = me->pr_Task.tc_Node.ln_Name;
+    /* Enable fullscreen mode if env variable SYS/HOSTSCREEN is fullscreen */
+    if (GetVar("SYS/HOSTSCREEN", varbuf, 15, 0) > 0) {
+        if (strcasecmp(varbuf, "fullscreen") == 0) {
+            fullscreen = TRUE;
+        }
     }
-
-    icon = GetDiskObject(myname);
-    D(bug("[X11] Icon 0x%p\n", icon));
-
-    if (icon) {
-        STRPTR str;
-
-        str = FindToolType(icon->do_ToolTypes, "FULLSCREEN");
-        fullscreen = str ? TRUE : FALSE;
-    }
-
-    if (!WBenchMsg)
-        rdargs = ReadArgs("FULLSCREEN/S", &fullscreen, NULL);
 
     xsd.use_fullscreen = fullscreen;
-    if (rdargs)
-        FreeArgs(rdargs);
-    if (icon)
-        FreeDiskObject(icon);
-    if (olddir)
-        CurrentDir(olddir);
 
     /* Obtain attribute bases first */
     if (OOP_ObtainAttrBases(attrbases)) {

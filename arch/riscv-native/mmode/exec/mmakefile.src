@@ -1,0 +1,33 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+#
+# Machine-mode RISC-V exec code shared by the M-mode platforms:
+# CacheClearE()/CacheClearU() through a local fence.i. See
+# ../kernel/mmakefile.src for the role. No headers here, so no
+# set-archincludes target.
+#
+
+CFILES := \
+        cachecleare \
+        cacheclearu
+
+%get_archincludes modname=kernel \
+    includeflag=TARGET_KERNEL_INCLUDES maindir=rom/kernel
+
+%get_archincludes modname=exec \
+    includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
+
+PRIV_EXEC_INCLUDES = \
+    $(TARGET_EXEC_INCLUDES) \
+    -I$(SRCDIR)/rom/exec \
+    $(TARGET_KERNEL_INCLUDES) \
+    -I$(SRCDIR)/rom/kernel
+
+USER_INCLUDES := $(PRIV_EXEC_INCLUDES)
+
+%build_archspecific \
+  mainmmake=kernel-exec maindir=rom/exec arch=mmode-riscv \
+  files="$(CFILES)" modname=exec
+
+%common

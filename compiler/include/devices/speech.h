@@ -39,6 +39,9 @@
 #define SPEECHA_Voice           (SPEECH_TAGBASE + 6) /* CONST_STRPTR */
 #define SPEECHA_Style           (SPEECH_TAGBASE + 7) /* CONST_STRPTR */
 #define SPEECHA_SampleFrequency (SPEECH_TAGBASE + 8) /* ULONG, Hz */
+/* BOOL, default FALSE: read text as translator.library does, digits one at
+   a time and symbols dropped, and refuse anything outside ASCII. */
+#define SPEECHA_Literal         (SPEECH_TAGBASE + 9)
 
 #define SPEECH_FIXED_ONE        0x00010000UL
 
@@ -50,6 +53,9 @@
 #define SPEECHCAP_VOICE         (1UL << 5)
 #define SPEECHCAP_STYLE         (1UL << 6)
 #define SPEECHCAP_SAMPLEFREQ    (1UL << 7)
+/* Numbers, money, dates, symbols and the like are read as words, and any
+   UTF-8 is accepted; SPEECHA_Literal turns it off. */
+#define SPEECHCAP_NORMALISE     (1UL << 8)
 
 struct IOSpeech
 {

@@ -68,9 +68,10 @@ void Timer_Reprogram(struct TimerBase *TimerBase)
 #endif
     ULONG delay = TimerBase->tb_Platform.tbp_TickRate.tv_micro;
     struct timerequest *tr;
+    struct timeval elapsed;
     unsigned int clo, target;
 
-    EClockUpdate(TimerBase);
+    TimerClockRead(TimerBase, TRUE, NULL, &elapsed);
 
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase)
@@ -81,11 +82,11 @@ void Timer_Reprogram(struct TimerBase *TimerBase)
     {
         struct timeval left = tr->tr_time;
 
-        if (CMPTIME(&TimerBase->tb_Elapsed, &left) <= 0)
+        if (CMPTIME(&elapsed, &left) <= 0)
             delay = 0;                      /* already due */
         else
         {
-            SUBTIME(&left, &TimerBase->tb_Elapsed);
+            SUBTIME(&left, &elapsed);
             if (left.tv_secs == 0 && left.tv_micro < delay)
                 delay = left.tv_micro;
         }

@@ -109,10 +109,16 @@ else
     %(mmake)-prefix := $(AROS_CONTRIB)
 endif
 
-ifneq (%(aros_prefix),)
-    %(mmake)-aros_prefix := %(aros_prefix)
-else
+# Unlike the cmake and meson macros this one has no DESTDIR staging: the
+# install options below redirect bindir, libdir and includedir only, so an
+# AROS-relative prefix would send anything else - datadir above all - to
+# that path on the build host. The prefix is therefore left as given, and a
+# package whose generated files must name an AROS path says so explicitly,
+# as fetch_and_build_gnu and fetch_and_build_gnu_development both do.
+ifeq (%(aros_prefix),)
     %(mmake)-aros_prefix := $(%(mmake)-prefix)
+else
+    %(mmake)-aros_prefix := %(aros_prefix)
 endif
 
 BD_NIXFLAG ?= -nix
@@ -243,7 +249,7 @@ ifeq (%(usecrosstoolsdir),yes)
 endif
     %(mmake)-cfg-env := %(config_env_extra) \
         CPP="$(HOST_CPP)" \
-        CXXCPP="$(HOST_CPP)" \
+        CXXCPP="$(strip $(%(mmake)-HOST_CXX) -E)" \
         CC="$(strip $(%(mmake)-HOST_CC) $(%(mmake)-HOST_CFLAGS) $(%(mmake)-crosstools-cflags))" \
         CXX="$(strip $(%(mmake)-HOST_CXX) $(%(mmake)-HOST_CXXFLAGS) $(%(mmake)-crosstools-cflags))" \
         LDFLAGS="$(strip $(%(mmake)-crosstools-ldflags) $(USER_LDFLAGS))"
@@ -264,6 +270,7 @@ endif
 
 ifeq (%(compiler),target)
     %(mmake)-cfg-env := %(config_env_extra) \
+        PKG_CONFIG="$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config" \
         PKG_CONFIG_LIBDIR="$(AROS_DEVELOPER)/lib/pkgconfig" \
         PKG_CONFIG_SYSROOT_DIR="$(AROSDIR)"
 ifeq (%(crossbuild),yes)
@@ -776,7 +783,7 @@ GNU_REPOSITORY := gnu://
 
 %define fetch_and_build_gnu_development package=/A subpackage= version=/A  crossbuild=no suffixes="tar.bz2 tar.gz" \
     srcdir= package_repo= patch=no patch_repo= prefix="$(AROS_DEVELOPER)" \
-    aros_prefix=/Developer config_env_extra= preconfigure= postconfigure= postinstall= \
+    aros_prefix=/$(AROS_DIR_DEVELOPER) config_env_extra= preconfigure= postconfigure= postinstall= \
     touch=yes extraoptions= \
     usecppflags=yes extracppflags= \
     usecflags=yes extracflags="$(OPTIMIZATION_CFLAGS)" \

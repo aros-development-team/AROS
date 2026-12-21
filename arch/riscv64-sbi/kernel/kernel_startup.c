@@ -262,7 +262,7 @@ static void krnDumpResidents(UWORD *lo, UWORD *hi)
     {
         struct Resident *res = (struct Resident *)ptr;
 
-        if (res->rt_MatchWord == RTC_MATCHWORD && res->rt_MatchTag == res)
+        if (*ptr == RTC_MATCHWORD && krnReadMatchTag(ptr) == res)
         {
             krnSBIPutStr("  ");
             krnSBIPutHex((unsigned long)res);
@@ -378,6 +378,7 @@ static void krnFillVBEFromGOP(void)
 }
 
 #define SBI_IMPL_OPENSBI 1
+#define SBI_IMPL_RUSTSBI 4
 
 static const char *krnSBIImplementationName(long implid)
 {
@@ -443,18 +444,31 @@ static const char *krnBootLoaderName(void)
     }
     krnBootLoaderAppend(&pos, krnSBIImplementationName(implid));
 
-    /* The version encoding is up to each implementation; OpenSBI's is
-       major << 16 | minor */
-    if (implid == SBI_IMPL_OPENSBI)
+    /* OpenSBI uses major << 16 | minor; RustSBI uses
+       major << 16 | minor << 8 | patch. */
+    if (implid == SBI_IMPL_OPENSBI || implid == SBI_IMPL_RUSTSBI)
     {
         ret = sbi_ecall(SBI_EXT_BASE, SBI_BASE_GET_IMPL_VERSION,
                         0, 0, 0, 0, 0, 0);
         if (ret.error == SBI_SUCCESS)
         {
+            unsigned long version = (unsigned long)ret.value;
+            unsigned long major = version >> 16;
+
+            if (implid == SBI_IMPL_RUSTSBI)
+                major &= 0xff;
+
             krnBootLoaderAppend(&pos, " ");
-            krnBootLoaderAppendDec(&pos, (unsigned long)ret.value >> 16);
+            krnBootLoaderAppendDec(&pos, major);
             krnBootLoaderAppend(&pos, ".");
-            krnBootLoaderAppendDec(&pos, (unsigned long)ret.value & 0xffff);
+            if (implid == SBI_IMPL_RUSTSBI)
+            {
+                krnBootLoaderAppendDec(&pos, (version >> 8) & 0xff);
+                krnBootLoaderAppend(&pos, ".");
+                krnBootLoaderAppendDec(&pos, version & 0xff);
+            }
+            else
+                krnBootLoaderAppendDec(&pos, version & 0xffff);
         }
     }
 
@@ -602,6 +616,10 @@ void __attribute__((noreturn)) kernel_cstart(unsigned long hartid, void *fdt)
 
     __boot_hartid = hartid;
     __boot_fdt = fdt;
+
+    /* A trap dump's lines go out one console write each (the console
+       probes itself on first use; a warm kick cleared .bss) */
+    __riscv_arosintern.RVI_PutBuf = krnSBIPutBuf;
 
 #if defined(__AROSEXEC_SMP__)
     /* A warm restart left the secondary harts stopped (krnWarmKick) */
@@ -772,6 +790,14 @@ void __attribute__((noreturn)) kernel_cstart(unsigned long hartid, void *fdt)
      */
     if (!fdtinfo.plic_base)
         krnACPIPLICInfo(&fdtinfo);
+
+    /*
+     * Where the trap dispatch sends the timer and the PLIC's interrupts:
+     * needed before either is enabled (a warm kick clears .bss, and this
+     * fills them again).
+     */
+    __riscv_arosintern.RVI_TimerTick = krnTimerTick;
+    __riscv_arosintern.RVI_ExternalIRQ = krnHandleExternalIRQ;
     krnPLICInit(&fdtinfo);
 
     /*

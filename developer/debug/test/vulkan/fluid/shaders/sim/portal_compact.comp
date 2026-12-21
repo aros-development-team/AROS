@@ -1,0 +1,44 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic  : require
+#extension GL_KHR_shader_subgroup_vote   : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+#define USE_SIM_SET0
+#define USE_SORT_SET1
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+// v11 Portal-Blue Drain Stream Compaction (PUMP tool)
+// Dispatched (ceil(N_in / 256), 1, 1) on pl_sort_ ONLY on active PUMP frames:
+//   pc.pass_param  = int(N_in)
+//   sort_counts[0] = zero-filled survivor counter (Set 1 b0), read back by host after fence
+// Compacts all surviving particles (pos_aux[id].x != PARTICLE_DEAD_SENTINEL) into the
+// opposite particle bank using 1 subgroup-coalesced atomicAdd per 32 lanes!
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    uint id    = gl_GlobalInvocationID.x;
+    uint n_in  = uint(pc.pass_param);
+    bool valid = (id < n_in);
+    if (!subgroupAny(valid)) return;
+
+    uvec2 p     = valid ? pos_aux[id] : uvec2(PARTICLE_DEAD_SENTINEL);
+    bool  alive = valid && (p.x != PARTICLE_DEAD_SENTINEL);
+
+    uvec4 mask = subgroupBallot(alive);
+    uint  cnt  = subgroupBallotBitCount(mask);
+    if (cnt == 0u) return;
+
+    uint rank = subgroupBallotExclusiveBitCount(mask);
+    uint base = 0u;
+    if (subgroupElect()) {
+        base = atomicAdd(sort_counts[0], cnt);
+    }
+    base = subgroupBroadcastFirst(base);
+
+    if (alive) {
+        uint dst = base + rank;
+        sort_pos_out[dst] = p;
+        sort_vel_out[dst] = sort_vel_in[id];
+    }
+}

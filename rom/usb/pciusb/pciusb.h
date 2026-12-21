@@ -205,6 +205,9 @@ struct PCIController
     UWORD                       hc_Flags;                           /* See below */
     ULONG                       hc_Quirks;                          /* See below */
 
+#if __WORDSIZE == 64
+    UBYTE                       hc_BounceRetry;
+#endif
     UWORD                       hc_IsoPTDCount;
 
     volatile APTR               hc_RegBase;

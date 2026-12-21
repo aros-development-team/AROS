@@ -1,0 +1,14 @@
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/hidds/spi
+
+#MM- test-raspi : test-hidd-spi
+#MM- test-raspi-quick : test-hidd-spi-quick
+
+#MM test-hidd-spi : includes includes-copy linklibs hidd-spi-includes
+
+%build_prog mmake=test-hidd-spi \
+    files=spitest targetdir=$(EXEDIR) \
+    progname=SPI
+
+%common

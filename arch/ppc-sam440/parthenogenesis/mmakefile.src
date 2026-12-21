@@ -3,7 +3,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-#MM- host-tools-parthenogenesis: host-linklibs-adf
+#MM- host-tools-parthenogenesis: host-adflib
 
 FILES=parthenogenesis
 

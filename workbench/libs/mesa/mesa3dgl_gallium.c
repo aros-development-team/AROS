@@ -28,6 +28,9 @@
 #include "pipe/p_state.h"
 
 #include "util/u_inlines.h"
+#include "util/box.h"
+#include "util/u_pack_color.h"
+#include "util/u_surface.h"
 
 #include "main/context.h"
 #include "state_tracker/st_manager.h"
@@ -173,12 +176,11 @@ BOOL MESA3DGLFillVisual(struct st_visual * stvis, struct pipe_screen * screen, i
     return TRUE;
 }
 
-static VOID MESA3DGLFrameBufferCreateResource(struct mesa3dgl_framebuffer * amfb,
+/* One attachment of AMFB's size and visual; NULL when the screen refuses. */
+static struct pipe_resource * MESA3DGLFrameBufferCreateResource(struct mesa3dgl_framebuffer * amfb,
     const enum st_attachment_type statt)
 {
     struct pipe_resource templ;
-
-    D(bug("[MESA3DGL] %s()\n", __func__));
 
     memset(&templ, 0, sizeof(templ));
 
@@ -212,10 +214,10 @@ static VOID MESA3DGLFrameBufferCreateResource(struct mesa3dgl_framebuffer * amfb
         templ.bind      = PIPE_BIND_DEPTH_STENCIL;
         break;
     default:
-        return;
+        return NULL;
     }
     
-    amfb->textures[statt] = amfb->screen->resource_create(amfb->screen, &templ);
+    return amfb->screen->resource_create(amfb->screen, &templ);
 }
 
 /*
@@ -227,7 +229,7 @@ static VOID MESA3DGLFrameBufferCreateResource(struct mesa3dgl_framebuffer * amfb
  */
 static BOOL MESA3DGLScanoutCreate(struct mesa3dgl_framebuffer * amfb)
 {
-    struct mesa3dgl_context * ctx = amfb->ctx;
+    struct mesa3dgl_drawable * d = amfb->drawable;
     struct TagItem tags[] =
     {
         { SFB_Left,       0 },
@@ -240,39 +242,40 @@ static BOOL MESA3DGLScanoutCreate(struct mesa3dgl_framebuffer * amfb)
         { TAG_DONE,       0 }
     };
 
-    if (!ctx || !ctx->window || !ctx->driver || amfb->noscanout)
+    /* An offscreen target is read back, never shown */
+    if (!d || !d->window || !d->driver || d->offscreen_bm || amfb->noscanout)
         return FALSE;
     if (amfb->width == 0 || amfb->height == 0)
         return FALSE;
     /* Only for the window's own RastPort (the rectangle is layer relative) */
-    if (ctx->visible_rp->Layer != ctx->window->WLayer)
+    if (d->visible_rp->Layer != d->window->WLayer)
         return FALSE;
 
-    tags[0].ti_Data = ctx->left;
-    tags[1].ti_Data = ctx->top;
+    tags[0].ti_Data = d->left;
+    tags[1].ti_Data = d->top;
     tags[2].ti_Data = amfb->width;
     tags[3].ti_Data = amfb->height;
     tags[4].ti_Data = amfb->scanout_buffers;
     tags[5].ti_Data = amfb->stvis.color_format;
     tags[6].ti_Data = (IPTR)amfb->screen;
 
-    amfb->scanout = CreateScanoutFrameBuffer(ctx->driver, ctx->window, tags);
+    amfb->scanout = CreateScanoutFrameBuffer(d->driver, d->window, tags);
     amfb->scanout_vsync = -1;      /* the swap interval is applied at the next swap */
     if (!amfb->scanout)
     {
         D(bug("[MESA3DGL] %s: no scan-out framebuffer for window %p (%lux%lu), using the blit path\n",
-              __func__, ctx->window, (unsigned long)amfb->width, (unsigned long)amfb->height));
+              __func__, d->window, (unsigned long)amfb->width, (unsigned long)amfb->height));
         return FALSE;
     }
 
-    amfb->scanout_window = ctx->window;
-    amfb->scanout_left   = ctx->left;
-    amfb->scanout_top    = ctx->top;
+    amfb->scanout_window = d->window;
+    amfb->scanout_left   = d->left;
+    amfb->scanout_top    = d->top;
     amfb->scanout_back   = GetScanoutFrameBufferAttr(amfb->scanout, SFBA_BackBuffer);
 
     D(bug("[MESA3DGL] scan-out framebuffer %p active for window %p: %lux%lu at %ld,%ld, %lu buffers\n",
-        amfb->scanout, ctx->window, (unsigned long)amfb->width, (unsigned long)amfb->height,
-        (long)ctx->left, (long)ctx->top,
+        amfb->scanout, d->window, (unsigned long)amfb->width, (unsigned long)amfb->height,
+        (long)d->left, (long)d->top,
         (unsigned long)GetScanoutFrameBufferAttr(amfb->scanout, SFBA_Buffers)));
 
     return TRUE;
@@ -335,10 +338,10 @@ static VOID MESA3DGLScanoutVSync(struct mesa3dgl_context * ctx, struct mesa3dgl_
 
 VOID MESA3DGLScanoutSwap(struct mesa3dgl_context * ctx)
 {
-    struct mesa3dgl_framebuffer * amfb = ctx->framebuffer;
+    struct mesa3dgl_framebuffer * amfb = ctx->draw ? ctx->draw->framebuffer : NULL;
     ULONG next;
 
-    if (!amfb->scanout)
+    if (!amfb || !amfb->scanout)
         return;
 
     MESA3DGLScanoutVSync(ctx, amfb);
@@ -352,6 +355,39 @@ VOID MESA3DGLScanoutSwap(struct mesa3dgl_context * ctx)
     }
 }
 
+/*
+ * A new colour buffer holds whatever its memory held before. OpenGL leaves
+ * that content undefined, but a program that does not paint the whole
+ * window in every frame then shows it: static garbage where the frame is
+ * copied to the window, content that changes from frame to frame where the
+ * display flips between several buffers. Hand every new buffer out black.
+ * Not every driver has clear_texture() (vc4, v3d, SVGA without vgpu10); for
+ * those u_default_clear_texture() clears through clear_render_target().
+ */
+static VOID MESA3DGLClearNewColorBuffer(struct st_context *stctx,
+    struct pipe_resource *res)
+{
+    struct pipe_context *pipe = stctx ? stctx->pipe : NULL;
+    union pipe_color_union black = { .f = { 0.0f, 0.0f, 0.0f, 1.0f } };
+    union util_color packed;
+    struct pipe_box box;
+
+    if (!pipe || !res)
+        return;
+
+    util_pack_color_union(res->format, &packed, &black);
+    u_box_2d(0, 0, res->width0, res->height0, &box);
+    if (pipe->clear_texture)
+        pipe->clear_texture(pipe, res, 0, &box, &packed);
+    else
+        u_default_clear_texture(pipe, res, 0, &box, &packed);
+}
+
+/* The attachments the state tracker asks for. A resize makes a new set
+ * first and replaces the old one only when every requested attachment
+ * exists; a refused allocation answers false with the old set unchanged
+ * (the old scan-out framebuffer, when there was one, is gone by then: the
+ * state tracker asks again at its next validate). */
 static bool MESA3DGLFrameBufferValidate(struct st_context *stctx,
                        struct pipe_frontend_drawable *stfbi,
                        const enum st_attachment_type *statts,
@@ -360,60 +396,86 @@ static bool MESA3DGLFrameBufferValidate(struct st_context *stctx,
                        struct pipe_resource **resolve)
 {
     struct mesa3dgl_framebuffer * amfb = (struct mesa3dgl_framebuffer *)stfbi;
+    struct pipe_resource *staged[ST_ATTACHMENT_COUNT];
+    BOOL resized = amfb->resized;
     LONG i;
 
-    D(bug("[MESA3DGL] %s()\n", __func__));
-
-    if (amfb->resized)
+    if (resized)
     {
-        amfb->resized = FALSE;
+        /* A new size (or window / rectangle): the scan-out buffers are
+         * display memory, no job may still render into them; a new
+         * scan-out framebuffer is tried below. */
         MESA3DGLScanoutIdle(amfb, stctx);
-        pipe_resource_reference(&amfb->render_resource, NULL);
-
-        for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
-            pipe_resource_reference(&amfb->textures[i], NULL);
-
-        /* A new size (or window / rectangle): new scan-out framebuffer */
         MESA3DGLScanoutDestroy(amfb);
         amfb->scanout_tried = FALSE;
     }
-    
+
+    memset(staged, 0, sizeof(staged));
     for (i = 0; i < count; i++)
     {
-        if (amfb->textures[statts[i]] == NULL)
+        enum st_attachment_type a = statts[i];
+
+        if (a >= ST_ATTACHMENT_COUNT)
+            goto refused;
+        if (!resized && amfb->textures[a])
+            pipe_resource_reference(&staged[a], amfb->textures[a]);
+        else if (!staged[a])
         {
-            if (statts[i] == ST_ATTACHMENT_FRONT_LEFT)
+            if (a == ST_ATTACHMENT_FRONT_LEFT)
             {
                 if (!amfb->scanout && !amfb->scanout_tried)
                 {
                     amfb->scanout_tried = TRUE;
                     MESA3DGLScanoutCreate(amfb);
+                    if (amfb->scanout)
+                    {
+                        ULONG buffers = GetScanoutFrameBufferAttr(amfb->scanout, SFBA_Buffers);
+                        ULONG b;
+
+                        for (b = 0; b < buffers; b++)
+                            MESA3DGLClearNewColorBuffer(stctx,
+                                GetScanoutFrameBufferResource(amfb->scanout, b));
+                    }
                 }
                 if (amfb->scanout)
-                {
-                    MESA3DGLScanoutSelect(amfb, amfb->scanout_back);
-                    continue;
-                }
+                    pipe_resource_reference(&staged[a],
+                        GetScanoutFrameBufferResource(amfb->scanout, amfb->scanout_back));
             }
-
-            MESA3DGLFrameBufferCreateResource(amfb, statts[i]);
-            if (statts[i] == ST_ATTACHMENT_FRONT_LEFT)
+            if (!staged[a])
             {
-                pipe_resource_reference(&amfb->render_resource, amfb->textures[ST_ATTACHMENT_FRONT_LEFT]);
+                if (!(staged[a] = MESA3DGLFrameBufferCreateResource(amfb, a)))
+                    goto refused;
+                if (a != ST_ATTACHMENT_DEPTH_STENCIL)
+                    MESA3DGLClearNewColorBuffer(stctx, staged[a]);
             }
         }
     }
 
-    if (!out)
-        return TRUE;
+    /* Commit: the new set replaces the old, kept attachments included. */
+    if (resized)
+    {
+        amfb->resized = FALSE;
+        for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
+            pipe_resource_reference(&amfb->textures[i], NULL);
+    }
+    for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
+        if (staged[i])
+            pipe_resource_reference(&amfb->textures[i], staged[i]);
+    pipe_resource_reference(&amfb->render_resource, amfb->textures[ST_ATTACHMENT_FRONT_LEFT]);
 
-    for (i = 0; i < count; i++)
+    for (i = 0; out && i < count; i++)
     {
         out[i] = NULL;
         pipe_resource_reference(&out[i], amfb->textures[statts[i]]);
     }
-    
+    for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
+        pipe_resource_reference(&staged[i], NULL);
     return TRUE;
+
+refused:
+    for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
+        pipe_resource_reference(&staged[i], NULL);
+    return FALSE;
 }
 
 static bool MESA3DGLFrameBufferFlushFront(struct st_context *stctx,
@@ -467,7 +529,7 @@ struct mesa3dgl_framebuffer * MESA3DGLNewFrameBuffer(struct mesa3dgl_context * c
     framebuffer->base.ID = p_atomic_inc_return(&mesa3dgl_fb_ID);
     framebuffer->base.stamp = 1;
     framebuffer->screen = ctx->stmanager->screen;
-    framebuffer->ctx = ctx;
+    /* framebuffer->drawable: the caller, once the drawable owns it */
     framebuffer->linear_display = MESA3DGLLinearDisplay(ctx->driver);
 
     /* 3D scan-out switches: ENV:MESA3DGL_NOSCANOUT (any value) keeps the
@@ -511,36 +573,28 @@ VOID MESA3DGLFreeFrameBuffer(struct mesa3dgl_framebuffer * framebuffer)
     }
 }
 
-VOID MESA3DGLCheckAndUpdateBufferSize(struct mesa3dgl_context * ctx)
+VOID MESA3DGLCheckAndUpdateBufferSize(struct mesa3dgl_drawable * d)
 {
     D(bug("[MESA3DGL] %s()\n", __func__));
 
-    MESA3DGLRecalculateBufferWidthHeight(ctx);
+    MESA3DGLRecalculateBufferWidthHeight(d);
 
-    /* glASetRast() moved the context to another window or rectangle: the
+    /* glASetRast() moved the drawable to another window or rectangle: the
      * scan-out framebuffer belongs to the old one. */
-    if (ctx->framebuffer->scanout &&
-        (ctx->framebuffer->scanout_window != ctx->window ||
-         ctx->framebuffer->scanout_left != (LONG)ctx->left ||
-         ctx->framebuffer->scanout_top != (LONG)ctx->top))
-        ctx->framebuffer->resized = TRUE;
+    if (d->framebuffer->scanout &&
+        (d->framebuffer->scanout_window != d->window ||
+         d->framebuffer->scanout_left != (LONG)d->left ||
+         d->framebuffer->scanout_top != (LONG)d->top))
+        d->framebuffer->resized = TRUE;
 
-    if (ctx->framebuffer->resized)
+    if (d->framebuffer->resized)
     {
         /* The state tracker revalidates the framebuffer only when the
          * stamp DIFFERS from the one it cached at the last validate.
          * Setting it to a constant made every resize after the first
          * invisible — increment instead. */
-        p_atomic_inc(&ctx->framebuffer->base.stamp);
+        p_atomic_inc(&d->framebuffer->base.stamp);
     }
-}
-
-static int MESA3DGLStManagerGetParam(struct pipe_frontend_screen *smapi,
-                enum st_manager_param param)
-{
-    D(bug("[MESA3DGL] %s()\n", __func__));
-
-    return 0;
 }
 
 struct pipe_frontend_screen * MESA3DGLNewStManager(struct pipe_screen * pscreen)
@@ -552,8 +606,9 @@ struct pipe_frontend_screen * MESA3DGLNewStManager(struct pipe_screen * pscreen)
 
     if (stmanager)
     {
+        /* broken_invalidate stays FALSE (MEMF_CLEAR): the framebuffer
+         * stamp tells the state tracker about every resize */
         stmanager->screen = pscreen;
-        stmanager->get_param = MESA3DGLStManagerGetParam;
     }
     
     return stmanager;
@@ -569,6 +624,9 @@ VOID MESA3DGLFreeStManager(APTR pipe, struct pipe_frontend_screen * stmanager)
         st_screen_destroy(stmanager);
         if (stmanager->screen)
             DestroyPipeScreen(pipe, stmanager->screen);
+        /* The last context/drawable owns the provider object as well as
+         * the core screen. Drop its module and transport references too. */
+        DestroyPipe(pipe);
         FreeVec(stmanager);
     }
 }

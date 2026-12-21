@@ -1,0 +1,33 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic  : require
+#extension GL_KHR_shader_subgroup_vote   : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+#define USE_SIM_SET0
+#define USE_SORT_SET1
+#include "sort_common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Specialization constant 0: brick shift (1u = 2^3 393,216 bins; 2u = 4^3 49,152 bins)
+layout(constant_id = 0) const uint SORT_SHIFT = 1u;
+
+void main() {
+    uint gid   = gl_GlobalInvocationID.x;
+    bool valid = gid < sim.num_particles;
+    if (!subgroupAny(valid)) return;
+
+    uint  b     = valid ? particleBin(pos_aux[gid], SORT_SHIFT) : 0xFFFFFFFFu;
+    uint  b0    = subgroupBroadcastFirst(b);
+    bool  is_b0 = valid && (b == b0);
+    uvec4 mask0 = subgroupBallot(is_b0);
+    uint  cnt0  = subgroupBallotBitCount(mask0);
+
+    // Coalesce all lanes matching lane-0's bin into a single atomicAdd
+    if (cnt0 > 0u && subgroupElect()) {
+        atomicAdd(sort_counts[b0], cnt0);
+    }
+    if (valid && !is_b0) {
+        atomicAdd(sort_counts[b], 1u);
+    }
+}

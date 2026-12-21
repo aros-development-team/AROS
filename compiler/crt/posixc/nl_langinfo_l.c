@@ -1,90 +1,52 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
+
+    POSIX.1-2008 function nl_langinfo_l().
 */
 
-#include <proto/exec.h>
+#include <langinfo.h>
+#include <locale.h>
 
-#include <langinfo.h>  // for nl_item, CODESET, ABDAY_1, D_FMT, etc.
-#include <locale.h>    // for setlocale, localeconv
-#include <string.h>    // for strchr
-#include <time.h>      // for strftime, struct tm, time
-#include <stdlib.h>    // for NULL
+#include "__locale.h"
+#include "__langinfo.h"
+
+/*****************************************************************************
+
+    NAME */
 #include <langinfo.h>
 
-#include <aros/types/locale_s.h>
+        char *nl_langinfo_l(
 
-/****************************************************************************
-    NAME
-        char * nl_langinfo_l(
+/*  SYNOPSIS */
+        nl_item item,
+        locale_t locale)
 
-    SYNOPSIS
-        nl_item item, locale_t loc)
-
-    FUNCTION
-        Call nl_langinfo() while attempting a temporary C-library
-        locale change.
+/*  FUNCTION
+        Returns a string describing an aspect of a locale object.
 
     INPUTS
-        item - Item accepted by nl_langinfo().
-        loc - Readable locale object, normally from newlocale(),
-              or NULL to skip the requested switch. LC_GLOBAL_LOCALE
-              is not supported and must not be passed.
+        item   - as for nl_langinfo()
+        locale - a locale from newlocale(), or LC_GLOBAL_LOCALE for the
+                 current locale
 
     RESULT
-        The borrowed result of nl_langinfo(), or an empty string
-        if saving the locale name fails. Do not modify or free it.
-        The buffer-sharing rules and result defects of nl_langinfo()
-        apply. Empty results do not identify a unique error.
+        The string, which must not be modified.
 
     NOTES
-        Include <langinfo.h>. The function allocates a temporary
-        copy of a locale name and frees it before returning. It
-        does not retain loc. Calls to Forbid() and Permit() bracket
-        the operation; they do not make the returned buffers private.
-        Use ordinary task context and synchronize shared use.
+
+    EXAMPLE
 
     BUGS
-        The initial setlocale(LC_ALL, NULL) resets the C-library
-        locale to "C" instead of querying it. The saved name is
-        therefore "C", and the previous locale is lost, including
-        on allocation failure. A normal return restores "C".
-
-        Locale-change failures are ignored. Weekday and AM/PM
-        queries use the default system locale, not loc; CODESET
-        resets the C-library locale again. This function does not
-        provide independent locale-object queries. The formatting
-        and resource defects listed for nl_langinfo() also apply.
+        As nl_langinfo().
 
     SEE ALSO
-        nl_langinfo(), newlocale(), setlocale()
+        nl_langinfo(), newlocale()
 
-*****************************************************************************/
-char *nl_langinfo_l(nl_item item, locale_t loc) {
-    const char *original;
-    char *saved_locale = NULL;
+    INTERNALS
 
-    Forbid();
-    original = setlocale(LC_ALL, NULL);
-    if (original) {
-        // Duplicate current locale string to restore later
-        saved_locale = strdup(original);
-        if (!saved_locale) {
-            Permit();
-            return "";  // Allocation failed
-        }
-    }
-
-    if (loc) {
-        setlocale(LC_ALL, loc->__lc_name);  // Temporarily switch to requested locale
-    }
-
-    char *result = nl_langinfo(item);
-
-    if (saved_locale) {
-        setlocale(LC_ALL, saved_locale);  // Restore previous locale
-        free(saved_locale);
-    }
-    Permit();
-
-    return result;
+******************************************************************************/
+{
+    if(locale == LC_GLOBAL_LOCALE || locale == (locale_t)0)
+        return (char *)__posixc_langinfo(item, __stdc_globallocale());
+    return (char *)__posixc_langinfo(item, locale);
 }

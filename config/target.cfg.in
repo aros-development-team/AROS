@@ -42,6 +42,9 @@ AROS_TARGET_BOOTLOADER        := @aros_target_bootloader@
 
 TARGET_USELOGRES              := @with_log_resource@
 TARGET_UNITTESTS              := @aros_config_unittests@
+# Host-side tests (make test-host) join "test" only when this is yes. Fixed
+# here for now; meant to be set by a future --enable-host-tests option.
+TARGET_HOSTTESTS              := no
 
 PCI_HIDD_TARGET               := @pci_hidd_target@
 CROSSTOOLS_TARGET             := @crosstools_target@

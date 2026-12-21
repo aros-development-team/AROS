@@ -24,9 +24,9 @@ static wchar_t ascii_wcs[] = {
 
 /* UTF-8 test string with non-ASCII chars (ö and check mark) */
 static const char *utf8_str = "AROS R"
-    "\xC3\xB6"
-    "cks "
-    "\xE2\x9C\x93";
+                              "\xC3\xB6"
+                              "cks "
+                              "\xE2\x9C\x93";
 static wchar_t utf8_wcs[] = {
     L'A', L'R', L'O', L'S', L' ',
     L'R', 0x00F6, L'c', L'k', L's', L' ',
@@ -39,7 +39,10 @@ static wchar_t utf8_wcs[] = {
  */
 int init_suite(void)
 {
-    return 0;
+    /* The tests below use UTF-8. Every program starts in the "C" locale,
+       whose multibyte characters are single bytes, so UTF-8 has to be
+       selected explicitly. */
+    return setlocale(LC_CTYPE, "C.UTF-8") == NULL;
 }
 
 /* The suite cleanup function.
@@ -50,20 +53,22 @@ int clean_suite(void)
     return 0;
 }
 /* Helper: Return pointer to appropriate test string based on locale */
-static const char *get_test_str(void) {
+static const char *get_test_str(void)
+{
     const char *locale = setlocale(LC_CTYPE, NULL);
 
-    if (locale == NULL || strcmp(locale, "C") == 0) {
+    if(locale == NULL || strcmp(locale, "C") == 0) {
         return ascii_str;
     }
     return utf8_str;
 }
 
 /* Helper: Return pointer to appropriate wide string based on locale */
-static const wchar_t *get_test_wcs(void) {
+static const wchar_t *get_test_wcs(void)
+{
     const char *locale = setlocale(LC_CTYPE, NULL);
 
-    if (locale == NULL || strcmp(locale, "C") == 0) {
+    if(locale == NULL || strcmp(locale, "C") == 0) {
         return ascii_wcs;
     }
     return utf8_wcs;
@@ -83,7 +88,8 @@ void test_mblen(void)
 }
 
 /* Test mbrlen with single multibyte characters */
-void test_mbrlen(void) {
+void test_mbrlen(void)
+{
     mbstate_t state = {0};
     const char *s = get_test_str();
     size_t len;
@@ -94,7 +100,7 @@ void test_mbrlen(void) {
 
     /* Test 2: NULL input resets state, returns 0 or positive */
     len = mbrlen(NULL, MB_CUR_MAX, &state);
-    CU_ASSERT(len == 0 || len == (size_t)-2); /* Some implementations */
+    CU_ASSERT(len == 0 || len == (size_t) -2); /* Some implementations */
 }
 
 void test_mbtowc(void)
@@ -146,7 +152,7 @@ void test_mb_invalid(void)
         size_t r;
         errno = 0;
         r = mbrtowc(&wc, "\xED\xA0\x80", 3, &st);
-        CU_ASSERT_EQUAL(r, (size_t)-1);
+        CU_ASSERT_EQUAL(r, (size_t) -1);
         CU_ASSERT_EQUAL(errno, EILSEQ);
     }
 
@@ -154,7 +160,7 @@ void test_mb_invalid(void)
        input. */
     {
         mbstate_t st = {0};
-        CU_ASSERT_EQUAL(mbrlen("\xC0\x80", 2, &st), (size_t)-1);
+        CU_ASSERT_EQUAL(mbrlen("\xC0\x80", 2, &st), (size_t) -1);
     }
 
     /* The whole mb-decode family must report the null character as length 0
@@ -171,27 +177,29 @@ void test_mb_invalid(void)
 }
 
 /* Test mbstowcs conversion */
-void test_mbstowcs(void) {
+void test_mbstowcs(void)
+{
     const char *src = get_test_str();
     wchar_t dest[64];
-    size_t n = sizeof(dest)/sizeof(dest[0]);
+    size_t n = sizeof(dest) / sizeof(dest[0]);
 
     size_t ret = mbstowcs(dest, src, n);
-    CU_ASSERT(ret != (size_t)-1);
+    CU_ASSERT(ret != (size_t) -1);
 
     const wchar_t *expected = get_test_wcs();
     CU_ASSERT(wcscmp(dest, expected) == 0);
 }
 
 /* Test mbsrtowcs conversion */
-void test_mbsrtowcs(void) {
+void test_mbsrtowcs(void)
+{
     const char *src_str = get_test_str();
     const char *src = src_str;
     wchar_t dest[64];
-    size_t n = sizeof(dest)/sizeof(dest[0]);
+    size_t n = sizeof(dest) / sizeof(dest[0]);
 
     size_t ret = mbsrtowcs(dest, &src, n, NULL);
-    CU_ASSERT(ret != (size_t)-1);
+    CU_ASSERT(ret != (size_t) -1);
 
     const wchar_t *expected = get_test_wcs();
     CU_ASSERT(wcscmp(dest, expected) == 0);
@@ -262,14 +270,15 @@ void test_mb_null_count(void)
 }
 
 /* Test wcsrtombs conversion */
-void test_wcsrtombs(void) {
+void test_wcsrtombs(void)
+{
     const wchar_t *src = get_test_wcs();
     const wchar_t *src_ptr = src;
     char dest[128];
     size_t n = sizeof(dest);
 
     size_t ret = wcsrtombs(dest, &src_ptr, n, NULL);
-    CU_ASSERT(ret != (size_t)-1);
+    CU_ASSERT(ret != (size_t) -1);
 
     const char *expected = get_test_str();
     CU_ASSERT(strcmp(dest, expected) == 0);
@@ -277,12 +286,13 @@ void test_wcsrtombs(void) {
 }
 
 /* Test towlower and towupper */
-void test_towcase(void) {
+void test_towcase(void)
+{
     const wchar_t *wstr = get_test_wcs();
     wchar_t lower[64], upper[64];
     size_t i;
 #if (0)
-    for (i = 0; wstr[i] != 0 && i < 63; i++) {
+    for(i = 0; wstr[i] != 0 && i < 63; i++) {
         lower[i] = towlower(wstr[i]);
         upper[i] = towupper(wstr[i]);
     }
@@ -290,7 +300,7 @@ void test_towcase(void) {
     upper[i] = 0;
 
     /* For ASCII, check case conversion correctness */
-    if (strcmp(setlocale(LC_CTYPE, NULL), "C") == 0) {
+    if(strcmp(setlocale(LC_CTYPE, NULL), "C") == 0) {
         /* "AROS Rocks" tolower should be "aros rocks" */
         CU_ASSERT_STRING_EQUAL(lower, L"aros rocks");
         /* toupper should be "AROS ROCKS" */
@@ -300,12 +310,13 @@ void test_towcase(void) {
 }
 
 /* Test isw* functions */
-void test_iswctype(void) {
+void test_iswctype(void)
+{
     const wchar_t *wstr = get_test_wcs();
     size_t i;
 
 #if (0)
-    for (i = 0; wstr[i] != 0; i++) {
+    for(i = 0; wstr[i] != 0; i++) {
         CU_ASSERT(iswalnum(wstr[i]) || iswspace(wstr[i]) || iswpunct(wstr[i]) || iswcntrl(wstr[i]));
     }
 #endif
@@ -313,7 +324,8 @@ void test_iswctype(void) {
 
 /* fwide(): a freshly opened stream is unoriented (must report 0); the first
    non-zero mode locks the orientation, which thereafter never changes. */
-void test_fwide(void) {
+void test_fwide(void)
+{
     FILE *fp;
 
     /* NULL stream is always unoriented */
@@ -347,32 +359,31 @@ int main(void)
     CU_pSuite pSuite = NULL;
 
     /* initialize the CUnit test registry */
-    if (CUE_SUCCESS != CU_initialize_registry())
+    if(CUE_SUCCESS != CU_initialize_registry())
         return CU_get_error();
 
-   /* add a suite to the registry */
+    /* add a suite to the registry */
     pSuite = CU_add_suite("WCHAR_Suite", init_suite, clean_suite);
-    if (NULL == pSuite) {
+    if(NULL == pSuite) {
         CU_cleanup_registry();
         return CU_get_error();
     }
 
-   /* add the tests to the suite */
-    if ((NULL == CU_add_test(pSuite, "mblen", test_mblen)) ||
-    (NULL == CU_add_test(pSuite, "mbrlen", test_mbrlen)) ||
-    (NULL == CU_add_test(pSuite, "mbtowc", test_mbtowc)) ||
-    (NULL == CU_add_test(pSuite, "mb_invalid", test_mb_invalid)) ||
-    (NULL == CU_add_test(pSuite, "mbstowcs", test_mbstowcs)) ||
-    (NULL == CU_add_test(pSuite, "mbsrtowcs", test_mbsrtowcs)) ||
-    (NULL == CU_add_test(pSuite, "wctomb", test_wctomb)) ||
-    (NULL == CU_add_test(pSuite, "wcrtomb", test_wcrtomb)) ||
-    (NULL == CU_add_test(pSuite, "wcstombs", test_wcstombs)) ||
-    (NULL == CU_add_test(pSuite, "mb_null_count", test_mb_null_count)) ||
-    (NULL == CU_add_test(pSuite, "wcsrtombs", test_wcsrtombs)) ||
-    (NULL == CU_add_test(pSuite, "towcase", test_towcase)) ||
-    (NULL == CU_add_test(pSuite, "iswctype", test_iswctype)) ||
-    (NULL == CU_add_test(pSuite, "fwide", test_fwide)))
-    {
+    /* add the tests to the suite */
+    if((NULL == CU_add_test(pSuite, "mblen", test_mblen)) ||
+            (NULL == CU_add_test(pSuite, "mbrlen", test_mbrlen)) ||
+            (NULL == CU_add_test(pSuite, "mbtowc", test_mbtowc)) ||
+            (NULL == CU_add_test(pSuite, "mb_invalid", test_mb_invalid)) ||
+            (NULL == CU_add_test(pSuite, "mbstowcs", test_mbstowcs)) ||
+            (NULL == CU_add_test(pSuite, "mbsrtowcs", test_mbsrtowcs)) ||
+            (NULL == CU_add_test(pSuite, "wctomb", test_wctomb)) ||
+            (NULL == CU_add_test(pSuite, "wcrtomb", test_wcrtomb)) ||
+            (NULL == CU_add_test(pSuite, "wcstombs", test_wcstombs)) ||
+            (NULL == CU_add_test(pSuite, "mb_null_count", test_mb_null_count)) ||
+            (NULL == CU_add_test(pSuite, "wcsrtombs", test_wcsrtombs)) ||
+            (NULL == CU_add_test(pSuite, "towcase", test_towcase)) ||
+            (NULL == CU_add_test(pSuite, "iswctype", test_iswctype)) ||
+            (NULL == CU_add_test(pSuite, "fwide", test_fwide))) {
         CU_cleanup_registry();
         return CU_get_error();
     }

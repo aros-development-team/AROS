@@ -77,6 +77,11 @@ struct dnssd_reg_parts {
 
 int dnssd_reg_init(struct dnssd_reg *reg, const struct dnssd_reg_parts *parts);
 
+/* The addresses of a host a registration stands in for, as dnssd_reg_init()
+ * checks them (each IPv4 or IPv6, a link-local one with its link); count
+ * not past DNSSD_REG_ADDRESSES. Nonzero when they are. */
+int dnssd_reg_addresses_ok(const struct dnssd_model_wire_address *addresses, uint32_t count);
+
 /* Its names as wire names in out (DNSSD_REG_NAME_MAX bytes); their
  * length, or 0 if it would pass 255 bytes. */
 size_t dnssd_reg_service_name(const struct dnssd_reg *reg, uint8_t *out);

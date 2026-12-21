@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
     C99 function iswctype().
 */
@@ -13,7 +13,9 @@
 
 #define STDC_NOINLINE_WCTYPE
 
+
 #include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -26,44 +28,39 @@
         wint_t wc, wctype_t desc)
 
 /*  FUNCTION
-        Tests whether a wide character `wc` has the property indicated by
-        `desc`, which must be a value returned by `wctype()`.
+        Tests whether the wide character wc has the property desc (as
+        returned by wctype()) in the current locale's LC_CTYPE.
 
     INPUTS
-        wc    - the wide character code point to test.
-        desc  - classification descriptor returned by `wctype()`.
+        wc   - the wide character (a Unicode code point)
+        desc - a property from wctype()
 
     RESULT
-        Non-zero if the character has the property; zero otherwise.
+        Non-zero if wc has the property, otherwise 0.
 
     NOTES
-        The `desc` value must be obtained from a prior call to `wctype()`.
-        Behavior is undefined if `desc` is invalid or comes from a different
-        implementation.
+        In the "C"/"POSIX" locale only the portable character set (ASCII)
+        is classified, as POSIX requires. Every other locale classifies all
+        of Unicode: alpha are the letters (and the decimal digits other
+        than 0-9), digit and xdigit are ASCII only, punct is every graphic
+        character that is not alphanumeric.
 
     EXAMPLE
-        if (iswctype(L'9', wctype("digit"))) {
-            // Character is a digit
-        }
 
     BUGS
-        Only standard ASCII and Latin-1 Supplement classifications are
-        supported. No locale-specific behavior or Unicode categories beyond
-        U+00FF are recognized.
 
     SEE ALSO
-        wctype(), iswalpha(), iswdigit(), iswspace()
+        wctype(), iswalpha(), setlocale()
 
     INTERNALS
-        Internally matches `desc` against known property flags and applies
-        simple mask-based tests.
 
 ******************************************************************************/
 {
-    struct StdCIntBase *StdCBase =
-        (struct StdCIntBase *)__aros_getbase_StdCBase();
+    struct __locale *loc = __stdc_curlocale();
 
-    if (StdCBase->__locale_cur && StdCBase->__locale_cur->__lc_tbl_clsfy && (wc >= 0 && wc < StdCBase->__locale_cur->__lc_tbl_size))
-        return (StdCBase->__locale_cur->__lc_tbl_clsfy[wc] & desc) != 0;
+    if(loc->__lc_uni)
+        return (__uni_classify(loc->__lc_uni, (uint32_t)wc) & desc) != 0;
+    if((uint32_t)wc < 0x80)
+        return (loc->__lc_tbl_clsfy[wc] & desc) != 0;
     return 0;
 }

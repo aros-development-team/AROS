@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Check OpenDevice() failures on unbound and already open requests."""
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess  # nosec B404 - developer-selected compiler
+import sys
+import tempfile
+
+
+def masked(source):
+    return re.sub(
+        r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+        lambda m: ''.join('\n' if c == '\n' else ' ' for c in m[0]),
+        source)
+
+
+def extract_function(path, name):
+    source = path.read_text(encoding='latin1')
+    text = masked(source)
+    match = re.search(r'(?m)^\w[^\n;{}]*\b' + re.escape(name) + r'\s*\([^;{}]*\)[^;{}]*\{', text)
+    if not match:
+        return None
+    end = text.index('{', match.start()) + 1
+    depth = 1
+    while depth:
+        depth += (text[end] == '{') - (text[end] == '}')
+        end += 1
+    line = source[:match.start()].count('\n') + 1
+    return '#line %d "%s"\n%s\n' % (line, path.name, source[match.start():end])
+
+
+def prepare(root, output):
+    bridge = root / 'rom/m68kemu'
+    devices = bridge / 'm68kemu_devices.c'
+    intern = bridge / 'm68kemu_intern.h'
+    offsets = bridge / 'm68kemu_offsets.h'
+
+    devices_t = devices.read_text(encoding='latin1')
+    intern_t = intern.read_text(encoding='latin1')
+    offsets_t = offsets.read_text(encoding='latin1')
+
+    constants = re.findall(
+        r'^[ \t]*#define (?:M68KEMU_MAX_IOREQS|M68K_LIB_VERSION|M68K_LIB_REVISION|'
+        r'IO_[A-Z0-9_]+|IOA_[A-Z0-9_]+)(?=[ (\t])[^\n]*',
+        '\n'.join((intern_t, offsets_t, devices_t)), re.M)
+    dev_enum = re.search(r'(?m)^enum \{[^\n]*DEV_CONSOLE[^\n]*\};', devices_t)
+    known = re.search(
+        r'(?ms)^static const struct \{ const char \*name; UBYTE kind; \} known_devices\[\] = \{.*?^\};',
+        devices_t)
+    if not dev_enum or not known:
+        raise ValueError('%s: DEV_* enum or known_devices not found' % devices)
+    (output / 'declarations.inc').write_text('\n'.join(constants) + '\n' + dev_enum[0] + '\n')
+
+    defs = [known[0]]
+    for name in ('io_find', 'm68k_OpenDevice'):
+        fn = extract_function(devices, name)
+        if fn is None:
+            raise ValueError('%s: %s not found' % (devices, name))
+        defs.append(fn)
+    (output / 'definitions.inc').write_text('\n'.join(defs) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[5])
+    parser.add_argument('--build-dir', type=Path)
+    parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true')
+    args = parser.parse_args()
+    if args.prepare_only and not args.build_dir:
+        parser.error('--prepare-only requires --build-dir')
+
+    def run_in(output):
+        output.mkdir(parents=True, exist_ok=True)
+        prepare(args.source_root, output)
+        if args.prepare_only:
+            return 0
+        exe = output / 'test_opendevice_fail_clear'
+        cmd = shlex.split(args.cc) + [
+            '-std=c99', '-Wall', '-Wextra', '-Werror',
+            '-Wno-unused-parameter', '-Wno-unused-function',
+            '-O1', '-g', '-I' + str(output),
+            str(Path(__file__).with_name('test_opendevice_fail_clear.c')),
+            '-o', str(exe),
+        ]
+        if args.sanitize:
+            cmd += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+        subprocess.run(cmd, check=True)  # nosec B603 - developer-selected compiler
+        env = os.environ.copy()
+        env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
+        return subprocess.run([str(exe)], env=env).returncode  # nosec B603
+
+    if args.build_dir:
+        return run_in(args.build_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix='m68kemu-opendevice-fail-') as path:
+        return run_in(Path(path))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

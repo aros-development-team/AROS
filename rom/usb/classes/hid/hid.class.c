@@ -3150,11 +3150,13 @@ BOOL nParseReport(struct NepClassHid *nch, struct NepHidReport *nhr)
                         break;
 
                     default:
+                        /* A reserved Main item says nothing about the reports
+                           around it, so skip it, as Linux does. Some report
+                           maps carry one as padding (the Satechi R2 remote has
+                           a stray 00 between two collections). */
                         KPRINTF(1, ("Reserved_%02lx(%lx)\n", itag, data));
-                        psdAddErrorMsg(RETURN_FAIL, (STRPTR) GM_UNIQUENAME(libname),
-                                       "HID Error at %04lx: Reserved_MAIN_%02lx(%lx)", reportpos, itag, data);
-                        nDebugReport(nch, nhr);
-                        rptr = NULL;
+                        psdAddErrorMsg(RETURN_WARN, (STRPTR) GM_UNIQUENAME(libname),
+                                       "HID report map: reserved Main item %02lx(%lx) at %04lx skipped.", itag, data, reportpos);
                         break;
                 }
                 /* Remove remaining usages */

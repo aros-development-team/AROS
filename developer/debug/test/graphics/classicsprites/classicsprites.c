@@ -33,7 +33,7 @@ static UWORD *dmastream(WORD channel)
         if (cop[0] == 0x122 + channel * 4)
             ptr |= cop[1];
     }
-    return (UWORD *)ptr;
+    return (UWORD *)(IPTR)ptr;
 }
 
 static void check(BOOL okay, CONST_STRPTR what)

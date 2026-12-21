@@ -281,6 +281,32 @@ LONG econ_handler(struct ExecBase *SysBase)
                 dp->dp_Res2 = ERROR_OBJECT_NOT_FOUND;
             }
             break;
+        case ACTION_COPY_DIR:
+            /* DupLock(): a new lock on the same file. SystemTagList()
+             * duplicates the caller's current directory first thing, and
+             * when ECON: is the boot volume that directory is one of our
+             * locks: without this the boot shell can't start. A NULL lock
+             * duplicates to NULL. */
+            if (dp->dp_Arg1) {
+                struct FileLock *old = BADDR(dp->dp_Arg1);
+                struct FileLock *fl = AllocMem(sizeof(*fl), MEMF_PUBLIC | MEMF_CLEAR);
+                if (fl) {
+                    fl->fl_Link = BNULL;
+                    fl->fl_Key = old->fl_Key;
+                    fl->fl_Access = SHARED_LOCK;
+                    fl->fl_Task = mp;
+                    fl->fl_Volume = MKBADDR(dn);
+                    dp->dp_Res1 = (SIPTR)MKBADDR(fl);
+                    dp->dp_Res2 = 0;
+                } else {
+                    dp->dp_Res1 = DOSFALSE;
+                    dp->dp_Res2 = ERROR_NO_FREE_STORE;
+                }
+            } else {
+                dp->dp_Res1 = DOSFALSE;
+                dp->dp_Res2 = 0;
+            }
+            break;
         case ACTION_FREE_LOCK:
             if (dp->dp_Arg1) {
                 struct FileLock *fl = BADDR(dp->dp_Arg1);

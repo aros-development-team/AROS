@@ -1,0 +1,17 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# picamera.vhi: the Pi camera connector as a VHI driver. unicam.device
+# frames go through isp.device to RGB24, camctrl on the statistics.
+#
+#MM- workbench-raspi-aarch64 : workbench-libs-picamera-bcm2708
+#MM workbench-libs-picamera-bcm2708 : includes linklibs linklibs-camctrl
+
+USER_INCLUDES := -I$(SRCDIR)/arch/arm-native/soc/broadcom/2708/isp/camctrl
+USER_LDFLAGS := -static
+
+%build_module mmake=workbench-libs-picamera-bcm2708 \
+    modname=picamera modtype=library modsuffix="vhi" \
+    files="picamera" uselibs="camctrl stdc"
+
+%common

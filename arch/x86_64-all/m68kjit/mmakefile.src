@@ -1,0 +1,15 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+#
+# m68kjit.library: the code generator for x86_64, in place of the generic
+# one of workbench/libs/m68kjit.
+
+include $(SRCDIR)/config/aros.cfg
+
+# the core's headers, and the interface of rom/m68kemu they implement
+USER_INCLUDES := -I$(SRCDIR)/workbench/libs/m68kjit -I$(SRCDIR)/rom/m68kemu
+
+%build_archspecific \
+  mainmmake=workbench-libs-m68kjit modname=m68kjit maindir=workbench/libs/m68kjit \
+  arch=x86_64 files="m68kjit_backend"
+
+%common

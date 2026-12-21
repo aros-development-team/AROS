@@ -1,7 +1,8 @@
 Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-Run test-filesys-cdvdfs-cache or test-filesys-cdvdfs-cache-quick through the
-filesystem test component, or invoke python3 host_test.py here.
+Run test-filesys-cdvdfs-cache or test-filesys-cdvdfs-cache-quick, or all
+host-side tests with test-host, or invoke python3 host_test.py here. It is
+not part of a regular build.
 
 The host harness compiles the production cache/reclamation/read functions
 from CDVDFS cdrom.c. Its adapter supplies deterministic drive data and

@@ -56,6 +56,10 @@ static void __set_errno(struct PosixCIntBase *PosixCBase, int enval)
    its creator's table. */
 static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
 {
+    /* The Task that pretends to be its vfork() child uses the child's table */
+    if (PosixCBase->fd_pretend_task && PosixCBase->fd_pretend_task == FindTask(NULL))
+        return PosixCBase->fd_pretend_owner;
+
     return PosixCBase->fd_owner ? PosixCBase->fd_owner : PosixCBase;
 }
 
@@ -69,6 +73,13 @@ static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
    __getfdslot -> close -> __setfdesc) is safe. */
 #define FD_LOCK(base)   ObtainSemaphore(&__fd_owner(base)->fd_sem)
 #define FD_UNLOCK(base) ReleaseSemaphore(&__fd_owner(base)->fd_sem)
+
+/* Held in a slot of the table from __getfdslot() until __setfdesc(): the
+   number is taken but has no descriptor yet. Numbers that are not reserved
+   in fd.library (0..2, and all of them without fd.library) have no other
+   record that they are taken. */
+static fdesc __fd_reserved;
+#define FD_RESERVED (&__fd_reserved)
 
 /* TODO: Add locking to make filedesc usage thread safe
    Using vfork()+exec*() filedescriptors may be shared between different
@@ -124,6 +135,9 @@ fdesc *__getfdesc(register int fd)
     local = ((FD_SLOTS(PosixCBase)>fd) && (fd>=0)) ?
                 FD_ARRAY(PosixCBase)[fd] : NULL;
     FD_UNLOCK(PosixCBase);
+
+    if (local == FD_RESERVED)
+        local = NULL;
 
     /* Standard streams (0..2) are always process-local. */
     if (fd >= 0 && fd <= STDERR_FILENO)
@@ -204,30 +218,19 @@ int __getfirstfd(register int startfd)
     struct PosixCIntBase *PosixCBase =
         (struct PosixCIntBase *)__aros_getbase_PosixCBase();
 
-    /* FIXME: Check if fd is in valid range... */
-    if (!__fdlib_available(PosixCBase)) {
-        for (
-            ;
-            startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd];
-            startfd++
-        );
+    FD_LOCK(PosixCBase);
+    struct Library *FDBase =
+        __fdlib_available(PosixCBase) ? PosixCBase->PosixCFDBase : NULL;
 
-        return startfd;
-    }
-
-    struct Library *FDBase = PosixCBase->PosixCFDBase;
-    for (;;) {
-        if (startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) {
-            startfd++;
-            continue;
-        }
-        if (FD_Check(startfd) == 0)
-            return startfd;
+    while ((startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) ||
+           (FDBase && FD_Check(startfd) != 0))
         startfd++;
-    }
+
+    FD_UNLOCK(PosixCBase);
+    return startfd;
 }
 
-int __getfdslot(int wanted_fd)
+static int __getfdslot_from(int wanted_fd, int startfd)
 {
     struct PosixCIntBase *PosixCBase =
         (struct PosixCIntBase *)__aros_getbase_PosixCBase();
@@ -240,7 +243,7 @@ int __getfdslot(int wanted_fd)
     FD_LOCK(PosixCBase);
 
     if (wanted_fd == __FD_FIRSTFREE)
-        wanted_fd = __getfirstfd(0);
+        wanted_fd = __getfirstfd(startfd);
 
     if (wanted_fd>=FD_SLOTS(PosixCBase))
     {
@@ -275,6 +278,13 @@ int __getfdslot(int wanted_fd)
         __set_errno(PosixCBase, EINVAL);
         return -1;
     }
+    else if (FD_ARRAY(PosixCBase)[wanted_fd] == FD_RESERVED)
+    {
+        /* Another Task is opening this number */
+        FD_UNLOCK(PosixCBase);
+        __set_errno(PosixCBase, EBUSY);
+        return -1;
+    }
     else if (FD_ARRAY(PosixCBase)[wanted_fd])
     {
         /* The slot is grown above for an out-of-range wanted_fd (which is
@@ -295,23 +305,43 @@ int __getfdslot(int wanted_fd)
        numbers in the system-wide fd.library table (see __setfdesc()). */
     if (wanted_fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
-        /* A vfork child inherits the parent's descriptor table (__copy_fdarray);
-           those fd numbers are already reserved system-wide by the parent as
-           FD_OWNER_POSIXC and are shared, not re-created.  Re-reserving them
-           would fail and abort the child's posixc OpenLib (seen as a spurious
-           ENOMEM from fork()).  Only reserve numbers not already owned by us. */
-        if (FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC) {
+        /* A vfork child inherits the parent's descriptor table (__copy_fdarray),
+           and dup2() may name a number another table still holds: such a
+           number is already reserved system-wide as FD_OWNER_POSIXC, and
+           reserving it again fails.  This table takes a reference of its own
+           on the reservation instead, which its close() gives back: the
+           number stays reserved for the other table until that one closes
+           it too. */
+        for (;;) {
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            if (error) {
-                FD_UNLOCK(PosixCBase);
-                __set_errno(PosixCBase, error);
-                return -1;
-            }
+            if (error != EBUSY || FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC)
+                break;
+            error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
+            if (error != EBADF)
+                break;
+            /* the other table released the number in between: reserve it */
+        }
+        if (error) {
+            FD_UNLOCK(PosixCBase);
+            __set_errno(PosixCBase, error);
+            return -1;
         }
     }
 
+    FD_ARRAY(PosixCBase)[wanted_fd] = FD_RESERVED;
+
     FD_UNLOCK(PosixCBase);
     return wanted_fd;
+}
+
+int __getfdslot(int wanted_fd)
+{
+    return __getfdslot_from(wanted_fd, 0);
+}
+
+int __getfreefdslot(int startfd)
+{
+    return __getfdslot_from(__FD_FIRSTFREE, startfd);
 }
 
 LONG __oflags2amode(int flags)
@@ -401,7 +431,8 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
      * In case of file system, test existance of file. Non-file system handlers (i.e CON:)
      * support opening a file while not supporting locking.
      */
-    if(IsFileSystem(pathname) == DOSTRUE)
+    /* (handlers differ in how they say yes: DOSTRUE, or just non-zero) */
+    if(IsFileSystem(pathname) != DOSFALSE)
     {
         lock = Lock((char *)pathname, SHARED_LOCK);
         if (!lock)
@@ -710,7 +741,7 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     
     for(i = fd_slots - 1; i >= 0; i--)
     {
-        if(__src_fd_array[i])
+        if(__src_fd_array[i] && __src_fd_array[i] != FD_RESERVED)
         {
             if(__getfdslot(i) != i)
                 return 0;
@@ -720,11 +751,10 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
 
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
-            /* The source (parent) may still be using this fcb - bump its
-               shared reference count atomically. */
-            __fcb_lock(FD_ARRAY(PosixCBase)[i]->fcb);
-            FD_ARRAY(PosixCBase)[i]->fcb->opencount++;
-            __fcb_unlock(FD_ARRAY(PosixCBase)[i]->fcb);
+            /* The source (parent) may still be using this fcb, a thread of
+               it even waiting in a read on it: count the new descriptor
+               without waiting for that I/O. */
+            __fcb_retain(FD_ARRAY(PosixCBase)[i]->fcb);
         }
     }
 

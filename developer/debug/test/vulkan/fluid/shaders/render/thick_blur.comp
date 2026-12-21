@@ -1,0 +1,78 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define USE_RENDER_UBO
+#include "sim_shared.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 1, binding = 1) readonly buffer RasterThickBuf { uint raster_thick[]; };
+layout(set = 1, binding = 2, rg16f) uniform writeonly image2D img_fluid_thick;
+
+// Single-dispatch 2D separable 9-tap Gaussian in shared memory (no ping-pong image!)
+// Input tile: (16 + 2*4) x (16 + 2*4) = 24 x 24 vec2s = 4.6 KB
+shared vec2 smem_in[24][24];
+shared vec2 smem_h[24][16];
+shared uint tile_nonzero;
+
+const float G_W[5] = float[](0.227027, 0.194595, 0.121622, 0.054054, 0.016216);
+
+void main() {
+    int HW = max(int(ren.viewport_viz.x + 0.5) >> 1, 1);
+    int HH = max(int(ren.viewport_viz.y + 0.5) >> 1, 1);
+
+    uint tid = gl_LocalInvocationIndex;
+    if (tid == 0u) tile_nonzero = 0u;
+    barrier();
+
+    ivec2 wg_base = ivec2(gl_WorkGroupID.xy) * 16 - ivec2(4);
+    float inv_scale = 1.0 / RASTER_THICK_SCALE;
+
+    // Cooperative load of 24x24 = 576 half-res bins by 256 threads
+    uint local_nz = 0u;
+    for (uint i = tid; i < 576u; i += 256u) {
+        uint lx = i % 24u;
+        uint ly = i / 24u;
+        ivec2 c = clamp(wg_base + ivec2(int(lx), int(ly)), ivec2(0), ivec2(HW - 1, HH - 1));
+        uint idx = uint(c.y * HW + c.x);
+        uint t_u = raster_thick[idx * 2u];
+        uint f_u = raster_thick[idx * 2u + 1u];
+        local_nz |= t_u;
+        smem_in[ly][lx] = vec2(float(t_u), float(f_u)) * inv_scale;
+    }
+    if (local_nz != 0u) atomicOr(tile_nonzero, 1u);
+    barrier();
+
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (tile_nonzero == 0u) {
+        if (pix.x < HW && pix.y < HH) {
+            imageStore(img_fluid_thick, pix, vec4(0.0));
+        }
+        return;
+    }
+
+    // Horizontal 9-tap Gaussian for all 24 rows x 16 center columns (384 elements)
+    for (uint i = tid; i < 384u; i += 256u) {
+        uint lx = i & 15u;
+        uint ly = i >> 4u;
+        int cx = int(lx) + 4;
+        vec2 sum = smem_in[ly][cx] * G_W[0];
+        for (int k = 1; k <= 4; ++k) {
+            sum += (smem_in[ly][cx - k] + smem_in[ly][cx + k]) * G_W[k];
+        }
+        smem_h[ly][lx] = sum;
+    }
+    barrier();
+
+    if (pix.x >= HW || pix.y >= HH) return;
+
+    // Vertical 9-tap Gaussian for this thread's pixel
+    int lx = int(gl_LocalInvocationID.x);
+    int cy = int(gl_LocalInvocationID.y) + 4;
+    vec2 out_tf = smem_h[cy][lx] * G_W[0];
+    for (int k = 1; k <= 4; ++k) {
+        out_tf += (smem_h[cy - k][lx] + smem_h[cy + k][lx]) * G_W[k];
+    }
+
+    imageStore(img_fluid_thick, pix, vec4(out_tf, 0.0, 0.0));
+}

@@ -377,7 +377,7 @@ UQUAD FDT_ReadCells(const ULONG *cells, ULONG count)
  * tree has to be re-walked to find who that is. Depth is tracked by
  * counting BEGIN/END tokens from the root.
  */
-static fdt_node_t fdt_parent(fdt_node_t node)
+fdt_node_t FDT_Parent(fdt_node_t node)
 {
     LONG off, depth = 0;
     fdt_node_t stack[16];
@@ -393,7 +393,8 @@ static fdt_node_t fdt_parent(fdt_node_t node)
         if (tok == FDT_BEGIN_NODE)
         {
             if (off == node)
-                return (depth > 0) ? stack[depth - 1] : FDT_NONE;
+                return depth > 0 && depth <= (LONG)(sizeof(stack) / sizeof(stack[0]))
+                    ? stack[depth - 1] : FDT_NONE;
             if (depth < (LONG)(sizeof(stack) / sizeof(stack[0])))
                 stack[depth] = off;
             depth++;
@@ -468,7 +469,7 @@ BOOL FDT_GetPath(fdt_node_t node, STRPTR buf, ULONG size)
 
 ULONG FDT_ParentAddressCells(fdt_node_t node)
 {
-    fdt_node_t p = fdt_parent(node);
+    fdt_node_t p = FDT_Parent(node);
 
     /* The specification's default when nobody says otherwise */
     return (p == FDT_NONE) ? 2 : FDT_GetPropU32(p, "#address-cells", 2);
@@ -476,7 +477,7 @@ ULONG FDT_ParentAddressCells(fdt_node_t node)
 
 ULONG FDT_ParentSizeCells(fdt_node_t node)
 {
-    fdt_node_t p = fdt_parent(node);
+    fdt_node_t p = FDT_Parent(node);
 
     return (p == FDT_NONE) ? 1 : FDT_GetPropU32(p, "#size-cells", 1);
 }

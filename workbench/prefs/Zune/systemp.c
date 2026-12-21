@@ -268,6 +268,7 @@ static IPTR SystemP_New(struct IClass *cl, Object *obj, struct opSet *msg)
                     Child, (IPTR) Label1(_(MSG_ICON)),
                     Child, (IPTR) (d.show_menu_checkmark = MakeCheck(NULL)),
                     Child, (IPTR) Label1(_(MSG_MENU)),
+                    Child, (IPTR) HSpace(0),
                     End,
                 Child, (IPTR) Label1(_(MSG_ON_STARTUP)),
                 Child, HGroup,

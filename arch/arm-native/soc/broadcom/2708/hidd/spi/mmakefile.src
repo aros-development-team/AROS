@@ -1,0 +1,18 @@
+include $(SRCDIR)/config/aros.cfg
+
+#MM- hidd-spi-raspi : hidd-spi-bcm2708
+#MM hidd-spi-bcm2708 : hidd-spi-includes kernel-gpio-bcm2708-includes kernel-mbox-bcm2708-includes kernel-openfirmware-includes
+
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+
+INCLUDE_FILES := spibcm2708.h
+%copy_includes path=hidd
+
+%build_module mmake=hidd-spi-bcm2708 \
+  modname=spi-bcm2708 modtype=hidd \
+  files="spi-bcm2708"
+
+%common

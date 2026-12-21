@@ -50,9 +50,8 @@ static inline uint64_t krnReadTime(void)
     return v;
 }
 
-/* CPU load accounting (kernel_timer.c): time the boot hart spent in
-   the dispatcher's wfi, and the load computed from it once a second */
-extern volatile uint64_t __cpu_sleeptime;
+/* CPU load accounting (kernel_timer.c): the load computed once a second
+   from the boot hart's idle time (__riscv_cpu_idletime, kernel_riscv.h) */
 extern volatile uint32_t __cpu_load;
 
 /* /cpus timebase-frequency, for time <-> seconds (kernel_timer.c) */
@@ -72,11 +71,8 @@ void krnSBIPutHex32(uint32_t val);
 void krnSBIPutHex8(unsigned char val);
 void krnSBIPutDec(uint64_t val);
 
-/* S-mode trap handling (traps.S / kernel_traps.c) */
+/* The trap entry (riscv-native's traps.S) */
 extern void __trap_entry(void);
-struct ExceptionContext;
-void krnTrapHandler(struct ExceptionContext *ctx, unsigned long scause,
-                    unsigned long stval);
 
 /*
  * Per-hart data, modeled on the x86 APICData/CPUData pair: one entry
@@ -150,11 +146,10 @@ struct krnFDTInfo
        interrupts-extended list, or -1 if it was not described */
     int         plic_context;
     /*
-     * Every supervisor context the controller offers, in hart order.
-     * S-mode cannot read its own hart id, so which of these is "ours"
-     * rests on what the firmware said the boot hart was - and that is
-     * not always right. Sources are enabled on all of them so delivery
-     * does not depend on getting it correct.
+     * The supervisor context of each hart described, in hart order:
+     * entry n is the context of the nth hart (platform_init.c), or -1
+     * for a hart without one, and a source is enabled only in the
+     * context of the CPU it is delivered to (kernel_plic.c).
      */
 #define KRN_MAX_PLIC_CONTEXTS   16
     int         plic_contexts[KRN_MAX_PLIC_CONTEXTS];
@@ -185,9 +180,19 @@ int  krnACPIHartInfo(struct krnFDTInfo *info, unsigned long boothart);
 
 /* Platform interrupt controller (kernel_plic.c) */
 int krnPLICInit(struct krnFDTInfo *info);
-unsigned int krnPLICClaim(void);
-void krnPLICComplete(unsigned int irq);
-void krnPLICEnable(unsigned int irq, int enable);
+/* A claim reports the context it came from; the completion goes back to it */
+unsigned int krnPLICClaim(int *ctx);
+void krnPLICComplete(int ctx, unsigned int irq);
+/* Returns whether the source was enabled before the call */
+int krnPLICEnable(unsigned int irq, int enable);
+/* The calling hart takes external interrupts through this context */
+void krnPLICInitCore(int ctx);
+/* The CPU a source is delivered to. Setting returns 0 when the CPU can
+   not take it; getting returns -1 for a source the PLIC does not drive */
+int krnPLICSetTarget(unsigned int irq, unsigned int cpu);
+int krnPLICGetTarget(unsigned int irq);
+int krnPLICCPUUsable(unsigned int cpu);
+void krnPLICCountTargets(unsigned int *given, unsigned int cpus);
 void krnPLICDumpState(unsigned int irq);
 
 /* Hardware interrupt dispatch (intr.c) */
@@ -226,7 +231,9 @@ struct krnMSIController
     unsigned int    count;      /* how many vectors it has       */
 };
 extern struct krnMSIController __msi_ctrl[KRN_MAX_MSI_CONTROLLERS];
-struct krnMSIController *krnFindMSIController(unsigned int irq);
+/* Copies the controller collecting onto irq to *mc; 0 when there is none */
+int krnGetMSIController(struct KernelBase *KernelBase, unsigned int irq,
+                        struct krnMSIController *mc);
 
 /*
  * Sources above the controller's own, for interrupts with no wire -

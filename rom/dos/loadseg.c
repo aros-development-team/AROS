@@ -172,11 +172,11 @@ static AROS_UFH3(void, FreeFunc,
         D(if (segs == BNULL)
             bug("[LoadSeg] Failed to load '%s'\n", name));
 #if (AROS_FLAVOUR & AROS_FLAVOUR_BINCOMPAT)
-        /* overlayed executables return -segs and handle must not be closed */
-        if ((LONG)segs > 0)
-            Close(file);
-        else
+        /* overlaid executables return -segs, and their file must stay open */
+        if ((LONG)segs < 0)
             segs = (BPTR)-((LONG)segs);
+        else
+            Close(file);
 #else
         Close(file);
 #endif

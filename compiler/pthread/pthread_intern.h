@@ -121,6 +121,8 @@ typedef struct
     int canceltype;
     int canceled;
     int detached;
+    // the mutex of the condition wait that is acting on a cancellation
+    pthread_mutex_t *condmutex;
 } ThreadInfo;
 
 extern ThreadInfo *threads[PTHREAD_THREADS_MAX];
@@ -135,6 +137,8 @@ extern int SemaphoreIsInvalid(struct SignalSemaphore *sem);
 extern int SemaphoreIsMine(struct SignalSemaphore *sem);
 extern ThreadInfo *GetThreadInfo(pthread_t thread);
 extern pthread_t GetThreadId(struct Task *task);
+extern ThreadInfo *GetSelfInfo(void);
+extern pthread_t GetForeignThreadId(void);
 extern void **GetTLSValues(BOOL create);
 
 /* .c */

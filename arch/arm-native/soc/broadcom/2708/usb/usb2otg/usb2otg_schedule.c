@@ -361,7 +361,7 @@ BOOL FNAME_DEV(SetupChannel)(struct USB2OTGUnit *otg_Unit, int chan)
             if (queue == NULL)
             {
                 otg_Unit->hu_QuarSetTick[chan] = otg_Unit->hu_WdTicks;
-                otg_Unit->hu_DeadChannels |= (1 << chan);
+                AROS_ATOMIC_OR(otg_Unit->hu_DeadChannels, 1 << chan);
                 usb2otg_finish_setup_error(otg_Unit, chan, req, UHIOERR_HOSTERROR);
                 return FALSE;
             }
@@ -371,7 +371,7 @@ BOOL FNAME_DEV(SetupChannel)(struct USB2OTGUnit *otg_Unit, int chan)
             KrnSpinLock(&otg_Unit->hu_Lock, NULL, SPINLOCK_MODE_WRITE);
 #endif
             otg_Unit->hu_QuarSetTick[chan] = otg_Unit->hu_WdTicks;
-            otg_Unit->hu_DeadChannels |= (1 << chan);
+            AROS_ATOMIC_OR(otg_Unit->hu_DeadChannels, 1 << chan);
             otg_Unit->hu_Channel[chan].hc_Request = NULL;
             usb2otg_requeue(otg_Unit, queue, req, TRUE);
             usb2otg_sof_gate_wake(otg_Unit);

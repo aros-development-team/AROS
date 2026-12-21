@@ -44,6 +44,7 @@ static void bAutoConnUpdate(struct BtHWCore *hc);
 static void bFinishDiscovery(struct BtHWCore *hc);
 static void bNextNameRequest(struct BtHWCore *hc);
 static void bBringupStep(struct BtHWCore *hc);
+static void bSetNameBuf(struct BtHardware *bth, UBYTE *name);
 static void bHandleDevReply(struct BtHWCore *hc, struct IOBTHCIReq *req);
 static void bTick(struct BtHWCore *hc);
 static void bArmTimer(struct BtHWCore *hc);
@@ -2072,13 +2073,10 @@ static void bBringupCB(struct bt_cmdq_completion *completion, void *user_data)
                     n++;
                 }
                 if(n) {
-                    STRPTR name = btAllocVec(n + 1);
-                    if(name) {
-                        CopyMem((APTR) &rp[1], name, n);
-                        name[n] = 0;
-                        btFreeVec(bth->bth_LocalName);
-                        bth->bth_LocalName = name;
-                    }
+                    UBYTE name[249];
+                    CopyMem((APTR) &rp[1], name, (n > 248) ? 248 : n);
+                    name[(n > 248) ? 248 : n] = 0;
+                    bSetNameBuf(bth, name);
                 }
             }
             break;
@@ -2088,6 +2086,19 @@ static void bBringupCB(struct bt_cmdq_completion *completion, void *user_data)
     }
     hc->hc_BringupStep++;
     bBringupStep(hc);
+}
+/* \\\ */
+
+/* /// "bSetNameBuf()" */
+/* The name the radio goes by, for everyone to read (BHA_LocalName). It is
+   written over in place: a reader may see it change, never freed memory. */
+static void bSetNameBuf(struct BtHardware *bth, UBYTE *name)
+{
+    ULONG n = strnlen((char *) name, sizeof(bth->bth_NameBuf) - 1);
+
+    CopyMem(name, bth->bth_NameBuf, n);
+    bth->bth_NameBuf[n] = 0;
+    bth->bth_LocalName = (STRPTR) bth->bth_NameBuf;
 }
 /* \\\ */
 
@@ -2216,12 +2227,13 @@ static void bBringupStep(struct BtHWCore *hc)
             len = 3;
             break;
         case HCB_WRITE_LOCAL_NAME: {
-            /* the configured name, else whatever the stack last programmed
-               (the HOSTNAME/"AROS" default): a controller restarted on new
-               firmware would otherwise come back as "RTK_BT_5.0" */
+            /* the configured name, else the one the radio has (the
+               HOSTNAME/"AROS" default the stack programmed): a controller
+               restarted on new firmware would otherwise come back as
+               "RTK_BT_5.0" */
             STRPTR name = (STRPTR) BluetoothBase->bt_GlobalCfg->bgc_LocalName;
-            if(!name[0] && bth->bth_WantedName && bth->bth_WantedName[0]) {
-                name = bth->bth_WantedName;
+            if(!name[0] && bth->bth_LocalName) {
+                name = bth->bth_LocalName;
             }
             if(!(bth->bth_Flags & BTHF_CLASSIC) || !name[0]) {
                 hc->hc_BringupStep++;
@@ -2365,14 +2377,22 @@ void bHandleChannel(LIBBASETYPEPTR BluetoothBase, struct BtHardware *bth, struct
                 bReplyChannel(BluetoothBase, bch, BTIOERR_NOTSUPPORTED, 0);
                 return;
             }
+            /* The application may have named this radio since the last
+               stack update. Keep that name until the stack name changes. */
+            if(bch->bch_Value == BTNAME_CONFIG &&
+               strcmp((char *) bth->bth_StackLocalName, (char *) name) == 0) {
+                bReplyChannel(BluetoothBase, bch, 0, 0);
+                return;
+            }
+            if(bch->bch_Value != BTNAME_APPLICATION) {
+                snprintf((char *) bth->bth_StackLocalName,
+                         sizeof(bth->bth_StackLocalName), "%s", (char *) name);
+            }
             memset(params, 0, 248);
             if(name) {
                 strncpy((char *) params, name, 247);
             }
-            btFreeVec(bth->bth_LocalName);
-            bth->bth_LocalName = btCopyStr((STRPTR) params);
-            btFreeVec(bth->bth_WantedName);
-            bth->bth_WantedName = btCopyStr((STRPTR) params);
+            bSetNameBuf(bth, params);
             bSubmitCmd(hc, HC_OP_WRITE_LOCAL_NAME, params, 248, bIgnoreCompletion, hc);
             bGattSrvRefresh(hc); /* the advertised name follows */
             hc->hc_EIRSeq = BluetoothBase->bt_EIRSeq - 1;

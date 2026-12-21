@@ -37,7 +37,10 @@ int init_suite(void)
     return 0;
 }
 
-int clean_suite(void) { return 0; }
+int clean_suite(void)
+{
+    return 0;
+}
 
 /* Helper: format ref_tm with 'fmt' and compare against 'expect'. */
 static void chk(const char *fmt, const char *expect)
@@ -72,9 +75,9 @@ void test_strftime_names(void)
     chk("%A", "Wednesday");
     chk("%b", "Jun");
     chk("%B", "June");
-    /* AROS strftime takes the AM/PM strings from the system locale, whose
-       English default is lowercase ("am"/"pm"); %P is lowercase by definition. */
-    chk("%p", "pm");
+    /* The C locale's AM/PM strings (whatever the system language); %P is
+       lowercase by definition. */
+    chk("%p", "PM");
     chk("%P", "pm");
 }
 
@@ -131,7 +134,7 @@ void test_strftime_compound(void)
     chk("%D", "06/30/93");
     chk("%T", "21:49:08");
     chk("%R", "21:49");
-    chk("%r", "09:49:08 pm");
+    chk("%r", "09:49:08 PM");
     chk("%c", "Wed Jun 30 21:49:08 1993");
     chk("%x", "06/30/93");
     chk("%X", "21:49:08");
@@ -151,23 +154,22 @@ int main(void)
 {
     CU_pSuite pSuite = NULL;
 
-    if (CUE_SUCCESS != CU_initialize_registry())
+    if(CUE_SUCCESS != CU_initialize_registry())
         return CU_get_error();
 
     pSuite = CU_add_suite("STRFTIME_C89_Suite", init_suite, clean_suite);
-    if (NULL == pSuite) {
+    if(NULL == pSuite) {
         CU_cleanup_registry();
         return CU_get_error();
     }
 
-    if ((NULL == CU_add_test(pSuite, "numeric", test_strftime_numeric)) ||
-        (NULL == CU_add_test(pSuite, "names", test_strftime_names)) ||
-        (NULL == CU_add_test(pSuite, "space_padded", test_strftime_space_padded)) ||
-        (NULL == CU_add_test(pSuite, "week", test_strftime_week)) ||
-        (NULL == CU_add_test(pSuite, "iso_edge", test_strftime_iso_edge)) ||
-        (NULL == CU_add_test(pSuite, "compound", test_strftime_compound)) ||
-        (NULL == CU_add_test(pSuite, "literal", test_strftime_literal)))
-    {
+    if((NULL == CU_add_test(pSuite, "numeric", test_strftime_numeric)) ||
+            (NULL == CU_add_test(pSuite, "names", test_strftime_names)) ||
+            (NULL == CU_add_test(pSuite, "space_padded", test_strftime_space_padded)) ||
+            (NULL == CU_add_test(pSuite, "week", test_strftime_week)) ||
+            (NULL == CU_add_test(pSuite, "iso_edge", test_strftime_iso_edge)) ||
+            (NULL == CU_add_test(pSuite, "compound", test_strftime_compound)) ||
+            (NULL == CU_add_test(pSuite, "literal", test_strftime_literal))) {
         CU_cleanup_registry();
         return CU_get_error();
     }

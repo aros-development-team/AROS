@@ -111,32 +111,41 @@ void testTCPINFO_INITIAL_WINDOW6(void) { initial_window(AF_INET6); }
 
 /* How much slow start grows cwnd while 12 segments are sent and
  * acknowledged, with net.inet.tcp.abc_l at abc; the bytes acknowledged in
- * *acked. */
+ * *acked. Over a loopback MTU of 1500: the segments are then no larger
+ * than buf allows for, and an ACK covers several of them. */
 static long ss_growth(LONG abc, long *acked)
 {
     struct tcp_info a, b;
-    static char buf[12 * 1448];
+    static char buf[12 * 1460];
     LONG old = 0, ohs = 1, off = 0;
-    int c, s, got, k;
+    int c, s, got, k, lomtu;
+    long grown = -1;
 
     *acked = -1;
     /* HyStart++ applies its own limit in the first slow start */
-    if (tcpctl(TCPCTL_HYSTART, &ohs, &off) != 0 ||
-            tcpctl(TCPCTL_ABC_L, &old, &abc) != 0 || st_tcp_pair(FAM, &c, &s) != 0)
+    if (tcpctl(TCPCTL_HYSTART, &ohs, &off) != 0 || tcpctl(TCPCTL_ABC_L, &old, &abc) != 0)
         return -1;
-    info(c, &a, NULL);
-    send(c, buf, 12 * a.tcpi_snd_mss, 0);
-    for (got = 0; got < (int)(12 * a.tcpi_snd_mss); got += k)
-        if ((k = recv(s, buf, sizeof(buf), 0)) <= 0)
-            break;
-    Delay(25);                          /* the last ACKs, delayed */
-    info(c, &b, NULL);
-    *acked = b.tcpi_snd_una - a.tcpi_snd_una;
-    CloseSocket(c);
-    CloseSocket(s);
+    lomtu = st_lo_mtu(1500);
+    if (st_tcp_pair(FAM, &c, &s) == 0) {
+        info(c, &a, NULL);
+        if (12 * a.tcpi_snd_mss <= sizeof(buf)) {
+            send(c, buf, 12 * a.tcpi_snd_mss, 0);
+            for (got = 0; got < (int)(12 * a.tcpi_snd_mss); got += k)
+                if ((k = recv(s, buf, sizeof(buf), 0)) <= 0)
+                    break;
+            Delay(25);                  /* the last ACKs, delayed */
+            info(c, &b, NULL);
+            *acked = b.tcpi_snd_una - a.tcpi_snd_una;
+            grown = (long)b.tcpi_snd_cwnd - (long)a.tcpi_snd_cwnd;
+        }
+        CloseSocket(c);
+        CloseSocket(s);
+    }
+    if (lomtu > 0)
+        st_lo_mtu(lomtu);
     tcpctl(TCPCTL_ABC_L, &abc, &old);
     tcpctl(TCPCTL_HYSTART, &off, &ohs);
-    return (long)b.tcpi_snd_cwnd - (long)a.tcpi_snd_cwnd;
+    return grown;
 }
 
 /* Slow start grows cwnd by the bytes acknowledged, at most abc_l segments

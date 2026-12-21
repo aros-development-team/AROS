@@ -60,20 +60,17 @@
 
     /* Guard against (size + header) wrapping size_t, which would otherwise
        under-allocate the block and let the caller overrun it. */
-    if (size > SIZE_MAX - MALLOC_HDRSIZE)
-    {
+    if(size > SIZE_MAX - MALLOC_HDRSIZE) {
         errno = ENOMEM;
         return NULL;
     }
 
     /* Allocate the memory */
-    mem = AllocPooled (StdCBase->mempool, size + MALLOC_HDRSIZE);
-    if (mem)
-    {
+    mem = AllocPooled(StdCBase->mempool, size + MALLOC_HDRSIZE);
+    if(mem) {
         *((size_t *)mem) = size;
         mem += MALLOC_HDRSIZE;
-    }
-    else
+    } else
         errno = ENOMEM;
 
     return mem;
@@ -85,15 +82,6 @@
    so does posixc for pthread workers and the vfork() child. All bases of one
    program share one pool, so memory may cross between them. The pool is
    found through a task storage slot and dies with its last base. */
-struct __stdc_memctx
-{
-    struct MinNode  node;
-    APTR            pool;
-    struct Task     *task;
-    APTR            retaddr;
-    ULONG           refcnt;
-};
-
 extern APTR TaskResBase;
 static LONG __stdc_memslot;
 static struct MinList __stdc_memctxs;
@@ -101,7 +89,7 @@ static struct SignalSemaphore __stdc_memsem;
 
 static APTR __stdc_retaddr(struct Task *task)
 {
-    if (task->tc_Node.ln_Type != NT_PROCESS)
+    if(task->tc_Node.ln_Type != NT_PROCESS)
         return NULL;
     return ((struct Process *)task)->pr_ReturnAddr;
 }
@@ -111,11 +99,9 @@ static BOOL __stdc_memctx_live(struct __stdc_memctx *ctx)
 {
     struct __stdc_memctx *it;
 
-    if (ctx)
-    {
-        ForeachNode(&__stdc_memctxs, it)
-        {
-            if (it == ctx)
+    if(ctx) {
+        ForeachNode(&__stdc_memctxs, it) {
+            if(it == ctx)
                 return TRUE;
         }
     }
@@ -129,40 +115,35 @@ int __init_memstuff(struct StdCIntBase *StdCBase)
 
     D(bug("[%s] %s: task(0x%p), StdCBase(0x%p)\n", STDCNAME, __func__,
           me, StdCBase
-    ));
+         ));
 
     ObtainSemaphore(&__stdc_memsem);
 
     /* A program started by RunCommand() sees its caller's slot */
     ctx = NULL;
-    if (__stdc_memslot > 0)
+    if(__stdc_memslot > 0)
         ctx = (struct __stdc_memctx *)GetTaskStorageSlot(__stdc_memslot);
-    if (!__stdc_memctx_live(ctx)
-        || (ctx->task == me && ctx->retaddr != __stdc_retaddr(me)))
+    if(!__stdc_memctx_live(ctx)
+            || (ctx->task == me && ctx->retaddr != __stdc_retaddr(me)))
         ctx = NULL;
 
-    if (!ctx)
-    {
+    if(!ctx) {
         ctx = AllocMem(sizeof(*ctx), MEMF_PUBLIC | MEMF_CLEAR);
-        if (ctx)
-        {
+        if(ctx) {
             ctx->pool = CreatePool(MEMF_ANY | MEMF_SEM_PROTECTED, 65536L, 4096L);
-            if (ctx->pool)
-            {
+            if(ctx->pool) {
                 ctx->task = me;
                 ctx->retaddr = __stdc_retaddr(me);
                 AddTail((struct List *)&__stdc_memctxs, (struct Node *)ctx);
-                if (__stdc_memslot > 0)
+                if(__stdc_memslot > 0)
                     SetTaskStorageSlot(__stdc_memslot, (IPTR)ctx);
-            }
-            else
-            {
+            } else {
                 FreeMem(ctx, sizeof(*ctx));
                 ctx = NULL;
             }
         }
     }
-    if (ctx)
+    if(ctx)
         ctx->refcnt++;
 
     ReleaseSemaphore(&__stdc_memsem);
@@ -182,16 +163,15 @@ void __exit_memstuff(struct StdCIntBase *StdCBase)
 
     D(bug("[%s] %s: task(0x%p), StdCBase(0x%p), acb_mempool(0x%p)\n", STDCNAME, __func__,
           FindTask(NULL), StdCBase, StdCBase->mempool
-    ));
+         ));
 
-    if (!ctx)
+    if(!ctx)
         return;
 
     ObtainSemaphore(&__stdc_memsem);
-    if (--ctx->refcnt == 0)
-    {
+    if(--ctx->refcnt == 0) {
         Remove((struct Node *)ctx);
-        if (__stdc_memslot > 0 && GetTaskStorageSlot(__stdc_memslot) == (IPTR)ctx)
+        if(__stdc_memslot > 0 && GetTaskStorageSlot(__stdc_memslot) == (IPTR)ctx)
             SetTaskStorageSlot(__stdc_memslot, 0);
         DeletePool(ctx->pool);
         FreeMem(ctx, sizeof(*ctx));
@@ -216,7 +196,7 @@ static int __init_memslot(struct StdCIntBase *StdCBase)
 
 static int __exit_memslot(struct StdCIntBase *StdCBase)
 {
-    if (__stdc_memslot > 0)
+    if(__stdc_memslot > 0)
         FreeTaskStorageSlot(__stdc_memslot);
     __stdc_memslot = 0;
 
@@ -265,14 +245,13 @@ static int __exit_memslot(struct StdCIntBase *StdCBase)
 
     struct __stdc_memctx *ctx = NULL;
 
-    if (__stdc_memslot <= 0)
+    if(__stdc_memslot <= 0)
         return;
 
     ObtainSemaphore(&__stdc_memsem);
-    if (inherit)
-    {
+    if(inherit) {
         ctx = (struct __stdc_memctx *)GetParentTaskStorageSlot(__stdc_memslot);
-        if (!__stdc_memctx_live(ctx))
+        if(!__stdc_memctx_live(ctx))
             ctx = NULL;
     }
     SetTaskStorageSlot(__stdc_memslot, (IPTR)ctx);

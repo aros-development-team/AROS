@@ -1,8 +1,7 @@
 /*
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
- * Author: Fabian Schmieder (@metaneutrons)
  *
- * AROS SSH Client using libssh 0.12.0 + mbedTLS 3.6.6
+ * AROS SSH client using libssh and mbedTLS
  *
  * Usage: ssh [-i keyfile] [-p port] [-get file] [-put file] [user@]host [command]
  *
@@ -24,6 +23,7 @@
 
 #include <libssh/libssh.h>
 #include <libssh/sftp.h>
+#include <mbedtls/version.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -32,6 +32,12 @@
 static const char __attribute__((used)) verstag[] = "\0$VER: ssh 0.1 (19.8.2026)\r\n";
 
 #define DEFAULT_KEY         "ENVARC:SSH/id_rsa"
+
+/* The key exchange and the RSA signature (mbedTLS) need more than a shell's
+ * default stack: with 40 KB the client ran out of it in its first connect.
+ * Read by the startup code, which swaps to a stack this large if the one
+ * it was given is smaller. */
+ULONG __stack = 131072;
 #define KNOWN_HOSTS_FILE    "ENVARC:SSH/known_hosts"
 #define DEFAULT_PORT        22
 #define DEFAULT_USER        "root"
@@ -42,6 +48,11 @@ static const char __attribute__((used)) verstag[] = "\0$VER: ssh 0.1 (19.8.2026)
 struct Library *SocketBase;
 
 /* --- Known hosts verification --- */
+/*
+ * Compare the server SHA-256 key fingerprint with known_hosts; reject
+ * changed keys or prompt for an unknown host. Return 0 on acceptance, -1 on
+ * rejection or key retrieval error.
+ */
 static int verify_known_host(ssh_session session)
 {
     ssh_key srv_pubkey = NULL;
@@ -126,7 +137,13 @@ static int verify_known_host(ssh_session session)
     Flush(Output());
 
     char answer[16] = {0};
-    FGets(Input(), answer, sizeof(answer));
+    /* The shell leaves this command's argument line in the input buffer
+     * for ReadArgs(); a C program reads argv instead, so the first line
+     * read would be "-i key -put file host". Drop what is buffered. */
+    Flush(Input());
+    while (FGets(Input(), answer, sizeof(answer)) != NULL &&
+           (answer[0] == '\n' || answer[0] == '\r'))
+        ;
 
     if (answer[0] != 'y' && answer[0] != 'Y')
     {
@@ -158,6 +175,11 @@ static int verify_known_host(ssh_session session)
 }
 
 /* --- Authentication --- */
+/*
+ * Try the selected private key, then password authentication. Restore the
+ * input mode and clear the password buffer; return 0 on success or -1 on
+ * failure.
+ */
 static int authenticate(ssh_session session, const char *keyfile, const char *user)
 {
     int rc;
@@ -214,6 +236,11 @@ static int authenticate(ssh_session session, const char *keyfile, const char *us
 }
 
 /* --- SCP download --- */
+/*
+ * Download a remote file to its local basename using MODE_NEWFILE,
+ * replacing an existing file. Compare received bytes with the reported
+ * remote size.
+ */
 static int scp_get(ssh_session session, const char *remote_path)
 {
     ssh_scp scp = ssh_scp_new(session, SSH_SCP_READ, remote_path);
@@ -280,6 +307,10 @@ static int scp_get(ssh_session session, const char *remote_path)
 }
 
 /* --- SCP upload --- */
+/*
+ * Upload a local file under its basename in the remote current directory.
+ * Return success when the transferred byte count matches the local size.
+ */
 static int scp_put(ssh_session session, const char *local_path)
 {
     BPTR fh = Open(local_path, MODE_OLDFILE);
@@ -346,6 +377,10 @@ static int scp_put(ssh_session session, const char *local_path)
 }
 
 /* --- Interactive shell --- */
+/*
+ * Relay local input and remote output, restore console input mode, and
+ * return the remote exit status.
+ */
 static int interactive_shell(ssh_session session, ssh_channel channel)
 {
     char buf[BUF_SIZE];
@@ -394,6 +429,59 @@ static int interactive_shell(ssh_session session, ssh_channel channel)
 }
 
 /* --- Main --- */
+/******************************************************************************
+
+    NAME
+
+        ssh
+
+    SYNOPSIS
+
+        ssh [-i keyfile] [-p port] [-l user] [user@]host [command]
+        ssh [-get remote-file] [user@]host
+        ssh [-put local-file] [user@]host
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Opens an SSH connection for an interactive shell, a remote
+        command, or an SCP file transfer.
+
+    INPUTS
+
+        host         Remote host name or address.
+        user         Login name supplied with -l or user@host.
+        command      Optional remote command string.
+        -i keyfile   Private key for authentication.
+        -p port      Remote SSH port.
+        -l user      Remote login name.
+        -get file    Download a remote file over SCP.
+        -put file    Upload a local file over SCP.
+        -V           Display version information and exit.
+        -h           Display usage and exit.
+
+    RESULT
+
+        Reports connection, host-key, and authentication failures.
+        Remote command execution returns the remote exit status when
+        available. SCP operations return a transfer status.
+
+    NOTES
+
+        The client rejects a changed stored host key and prompts before
+        accepting an unknown host. A remote command uses only the first
+        command argument; subsequent arguments are not appended.
+        -get writes the remote file's basename in the local current
+        directory, replacing an existing file without confirmation.
+        -put sends the local file's basename to the remote current
+        directory and can replace a remote file without confirmation.
+        Client keys and host records use ENVARC:SSH.
+
+******************************************************************************/
+
 int main(int argc, char **argv)
 {
     const char *host = NULL;
@@ -421,7 +509,8 @@ int main(int argc, char **argv)
             scp_put_file = argv[++i];
         else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0)
         {
-            Printf("AROS SSH Client 0.1 (libssh 0.12.0, mbedTLS 3.6.7)\n");
+            Printf("AROS SSH Client 0.1 (libssh %s, mbedTLS %s)\n",
+                   (IPTR)ssh_version(0), (IPTR)MBEDTLS_VERSION_STRING);
             return RETURN_OK;
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "?") == 0)
@@ -484,6 +573,24 @@ int main(int argc, char **argv)
     ssh_options_set(session, SSH_OPTIONS_HOST, host);
     ssh_options_set(session, SSH_OPTIONS_PORT, &port);
     ssh_options_set(session, SSH_OPTIONS_USER, user);
+    {
+        /* libssh would read the Unix configuration files on connect
+         * (~/.ssh/config, /etc/ssh/ssh_config). Under AmigaDOS
+         * "/etc/ssh/ssh_config" is a path to a parent directory, which
+         * fails as an error rather than as a missing file, and the
+         * connection is refused before it starts. */
+        bool process_config = false;
+
+        ssh_options_set(session, SSH_OPTIONS_PROCESS_CONFIG, &process_config);
+        /* libssh expands its default paths (~/.ssh, known_hosts,
+         * identities) from the home directory, from getpwuid() or else
+         * $HOME, and refuses to connect without one. AROS has no user
+         * database: unless HOME is set, it is the directory this client
+         * keeps its own files in. */
+        if (getenv("HOME") == NULL)
+            SetVar("HOME", SSHD_CONFIG_DIR, -1, GVF_LOCAL_ONLY);
+        ssh_options_set(session, SSH_OPTIONS_SSH_DIR, SSHD_CONFIG_DIR);
+    }
 
     /* Connect */
     if (ssh_connect(session) != SSH_OK)

@@ -110,7 +110,6 @@ extern STRPTR dhclient_name;   /* legacy sysctl slot; DHCP is an external servic
  * before any module is (net/netmodule.h, netmodule_start_builtin()); it
  * can be read back but not set while the stack runs.
  */
-extern char *netmodule_protocols;
 /*
  * MODULES: the optional modules to have running from the start, a list of
  * module names written as PROTOCOLS is - MODULES=RESOLVER,PACKET. Absent
@@ -119,7 +118,6 @@ extern char *netmodule_protocols;
  * set while the stack runs. A name that cannot be had is an error in the
  * log, not a reason not to start.
  */
-extern char *netmodule_modules;
 
 /* Global variables */
 STRPTR KW_Protocols = KW_ROUTES;
@@ -158,18 +156,18 @@ static const struct cfg_modvar {
 
 struct cfg_variable variables[] = {
     { VAR_FUNC, VF_RW, NULL, NULL, (notify_f)read_sets },
-    { VAR_LONG, 0, KW_ICMP, NULL, NULL },                    /* a module's: modvars[] */
+    { VAR_ULONG, 0, KW_ICMP, NULL, NULL },                   /* a module's: modvars[] */
     { VAR_FUNC, VF_READ, NULL, (notify_f)read_icmphist, NULL },
-    { VAR_LONG, 0, KW_IP,   NULL,   NULL },                  /* a module's */
-    { VAR_LONG, 0, KW_TCP,  NULL,   NULL },                  /* a module's */
-    { VAR_LONG, 0, KW_UDP,  NULL,   NULL },                  /* a module's */
+    { VAR_ULONG, 0, KW_IP,   NULL,   NULL },                 /* a module's */
+    { VAR_ULONG, 0, KW_TCP,  NULL,   NULL },                 /* a module's */
+    { VAR_ULONG, 0, KW_UDP,  NULL,   NULL },                 /* a module's */
     { VAR_FUNC, VF_READ, NULL, (notify_f)getsockets, NULL },
     { VAR_FUNC, VF_RW, NULL, (notify_f)rexx_gethostname, (notify_f)rexx_sethostname },
     { VAR_FUNC, VF_READ, NULL, (notify_f)getroutes, NULL },
-    { VAR_LONG, VF_TABLE | VF_READ, KW_MBUF_STAT, &mbstat, NULL },
+    { VAR_ULONG, VF_TABLE | VF_READ, KW_MBUF_STAT, &mbstat, NULL },
     { VAR_FUNC, VF_READ, NULL, (notify_f)mb_read_stats, NULL },
-    { VAR_LONG, VF_TABLE | VF_RCONF,   KW_MBUF_CONF, &mbconf, mb_check_conf },
-    { VAR_LONG, VF_TABLE | VF_RCONF,   KW_LOG, &log_cnf, NULL },
+    { VAR_ULONG, VF_TABLE | VF_RCONF,   KW_MBUF_CONF, &mbconf, mb_check_conf },
+    { VAR_ULONG, VF_TABLE | VF_RCONF,   KW_LOG, &log_cnf, NULL },
     { VAR_STRP, VF_TABLE | VF_RCONF,   KW_GUI, &gui_cnf, NULL },
     { VAR_ENUM, VF_TABLE | VF_RCONF,   KW_SHOW, gui_show, boolean_enum },
     { VAR_STRP, VF_RCONF, NULL, &taskname, taskname_changed },

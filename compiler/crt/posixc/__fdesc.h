@@ -54,6 +54,33 @@ typedef struct _fcb
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
 
+/* Count the descriptors on an fcb. io_lock is not taken for this: a Task
+   that waits in a read holds it for as long as the read takes, and a
+   descriptor must be dup'd, inherited or closed meanwhile (a child started
+   while a thread of the program reads a pipe inherits that pipe). Both
+   return the new count. */
+static inline unsigned int __fcb_retain(fcb *f)
+{
+    unsigned int count;
+
+    Forbid();
+    count = ++f->opencount;
+    Permit();
+
+    return count;
+}
+
+static inline unsigned int __fcb_release(fcb *f)
+{
+    unsigned int count;
+
+    Forbid();
+    count = --f->opencount;
+    Permit();
+
+    return count;
+}
+
 /* privflags */
 #define _FCB_ISDIR        ((unsigned int)1<<0)
 #define _FCB_DONTCLOSE_FH ((unsigned int)1<<1)
@@ -93,6 +120,9 @@ int __getfdslot(int wanted_fd);
 /* wanted_fd for __getfdslot()/__open(): the lowest free fd, picked and
    reserved under the table lock so two Tasks cannot get the same one */
 #define __FD_FIRSTFREE (-2)
+/* The same for the lowest free fd that is not below startfd */
+int __getfreefdslot(int startfd);
+int __dupfd_from(int oldfd, int minimum);
 int __getfirstfd(register int startfd);
 int __open(int wanted_fd, const char *pathname, int flags, int mode);
 void __updatestdio(void);

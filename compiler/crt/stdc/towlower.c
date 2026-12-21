@@ -12,7 +12,9 @@
 
 #define STDC_NOINLINE_WCTYPE
 
+
 #include "__stdc_intbase.h"
+#include "__locale.h"
 
 /*****************************************************************************
 
@@ -25,21 +27,20 @@
         wint_t wc)
 
 /*  FUNCTION
-        Converts an uppercase wide character to its lowercase equivalent.
+        Converts a wide character to lower case, according to the current
+        locale's LC_CTYPE.
 
     INPUTS
-        wc - a wide character code point.
+        wc - a wide character (a Unicode code point)
 
     RESULT
-        The lowercase equivalent of the input character if applicable;
-        otherwise returns the character unchanged.
+        The lower case equivalent of wc if it has one, otherwise wc.
 
     NOTES
-        Supports all characters in the ASCII and Latin-1 Supplement ranges.
-        For example, `L'É'` ? `L'é`.
+        In the "C"/"POSIX" locale only A-Z are converted. Other locales use
+        the Unicode simple case mappings.
 
     EXAMPLE
-        wint_t c = towlower(L'Ä');  // returns L'ä'
 
     BUGS
 
@@ -47,19 +48,14 @@
         towupper(), towctrans()
 
     INTERNALS
-        Uses a mapping table specified in stdc's library base.
-        Defaults to a 256-entry static mapping table covering
-        U+0000 to U+00FF, allowing only basic Latin and 
-        Latin-1 mappings.
 
 ******************************************************************************/
 {
-    struct StdCIntBase *StdCBase =
-        (struct StdCIntBase *)__aros_getbase_StdCBase();
+    struct __locale *loc = __stdc_curlocale();
 
-    if (StdCBase->__locale_cur && StdCBase->__locale_cur->__lc_tbl_u2l && (wc >= 0 && wc < StdCBase->__locale_cur->__lc_tbl_size)) {
-        wint_t mapped = StdCBase->__locale_cur->__lc_tbl_u2l[wc];
-        return mapped ? mapped : wc;
-    }
+    if(loc->__lc_uni)
+        return __uni_casemap(loc->__lc_uni->tolower, loc->__lc_uni->tolower_count, (uint32_t)wc);
+    if((uint32_t)wc < 0x80)
+        return loc->__lc_tbl_u2l[wc];
     return wc;
 }

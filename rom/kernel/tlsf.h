@@ -13,7 +13,6 @@ typedef APTR (*autogrow_get)(APTR, IPTR *);
 typedef VOID (*autogrow_release)(APTR, APTR, IPTR);
 
 /* Initialization and memory management */
-APTR tlsf_init(struct MemHeaderExt * mhe);
 VOID tlsf_destroy(struct MemHeaderExt * mhe);
 VOID tlsf_add_memory(struct MemHeaderExt * mhe, APTR memory, IPTR size);
 VOID tlsf_add_memory_and_merge(struct MemHeaderExt * mhe, APTR memory, IPTR size);

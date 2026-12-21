@@ -3,9 +3,9 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025-2026 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
- *                  Helsinki University of Technology, Finland.
+ * Copyright (C) 2025-2026 The AROS Dev Team.
+ * Copyright (C) 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ *                    Helsinki University of Technology, Finland.
  */
 
 /*
@@ -48,7 +48,7 @@
 /****** usergroup.library/crypt ********************************************
 
     NAME
-        crypt - password encryption with DES
+        crypt
 
     SYNOPSIS
        result = crypt(key, setting);
@@ -57,6 +57,8 @@
        char *crypt(const char *, const char *)
 
     FUNCTION
+        Password encryption with DES.
+
         The crypt function performs password encryption.  It is derived from
         the NBS Data Encryption Standard.  Additional code has been added to
         deter key search attempts.
@@ -880,7 +882,7 @@ STATIC int des_cipher(const char *in, char *out, long salt, int num_iter)
     STORE(L, L0, L1, B);
     PERM6464(L, L0, L1, B.b, (C_block *)CF6464);
 
-    /* safe write to output — memmove to preserve in==out semantics */
+    /* safe write to output ï¿½ memmove to preserve in==out semantics */
     memmove(out, &B, sizeof B);
 
     return 0;

@@ -12,18 +12,13 @@
 
 void task_CleanList(struct Task * task, struct TaskResBase *TaskResBase)
 {
+    struct TaskListEntry *taskEntry, *tetmp;
+
+    task_ListLock(TaskResBase);
+
     /* Are there any lock holders?, if not, do housecleaning */
     if (IsListEmpty(&TaskResBase->trb_LockedLists))
     {
-        struct TaskListEntry *taskEntry, *tetmp;
-
-#if !defined(__AROSEXEC_SMP__)
-        /* Don't let any other task interfere with us at the moment */
-        Forbid();
-#else
-        EXEC_SPINLOCK_LOCK(&TaskResBase->TaskListSpinLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
-
         ForeachNodeSafe(&TaskResBase->trb_TaskList, taskEntry, tetmp)
         {
             if ((!taskEntry->tle_Task) ||
@@ -31,7 +26,7 @@ void task_CleanList(struct Task * task, struct TaskResBase *TaskResBase)
             {
                 D(bug("[TaskRes] RemTask: destroying old taskentry @ 0x%p\n", taskEntry));
                 Remove(&taskEntry->tle_Node);
-                FreeMem(taskEntry, sizeof(struct TaskListEntry));
+                task_FreeEntry(taskEntry);
             }
         }
         ForeachNodeSafe(&TaskResBase->trb_NewTasks, taskEntry, tetmp)
@@ -39,25 +34,16 @@ void task_CleanList(struct Task * task, struct TaskResBase *TaskResBase)
             Remove(&taskEntry->tle_Node);
             AddTail(&TaskResBase->trb_TaskList, &taskEntry->tle_Node);
         }
-
-#if !defined(__AROSEXEC_SMP__)
-        Permit();
-#else
-        EXEC_SPINLOCK_UNLOCK(&TaskResBase->TaskListSpinLock);
-#endif
     }
+
+    task_ListUnlock(TaskResBase);
 }
 
 struct TaskListEntry *GetTaskEntry(struct Task *task, struct TaskResBase *TaskResBase)
 {
     struct TaskListEntry *currNode, *retval = NULL;
 
-#if !defined(__AROSEXEC_SMP__)
-        /* Don't let any other task interfere with us at the moment */
-        Forbid();
-#else
-        EXEC_SPINLOCK_LOCK(&TaskResBase->TaskListSpinLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
+    task_ListLock(TaskResBase);
 
     ForeachNode(&TaskResBase->trb_TaskList, currNode)
     {
@@ -68,13 +54,22 @@ struct TaskListEntry *GetTaskEntry(struct Task *task, struct TaskResBase *TaskRe
         }
     }
 
-#if !defined(__AROSEXEC_SMP__)
-        Permit();
-#else
-        EXEC_SPINLOCK_UNLOCK(&TaskResBase->TaskListSpinLock);
-#endif
+    task_ListUnlock(TaskResBase);
 
     return retval;
+}
+
+/* Free a task entry with its hook type entries. The C startup code calls
+   InitTaskHooks() in every program, which adds a TaskListHookEntry to the
+   task's entry; freeing only the entry leaked it once per process. The
+   hooks in tlhe_Hooks belong to their callers. */
+void task_FreeEntry(struct TaskListEntry *taskEntry)
+{
+    struct TaskListHookEntry *hookType, *tmp;
+
+    ForeachNodeSafe(&taskEntry->tle_HookTypes, hookType, tmp)
+        FreeMem(hookType, sizeof(struct TaskListHookEntry));
+    FreeMem(taskEntry, sizeof(struct TaskListEntry));
 }
 
 /* task hook support */

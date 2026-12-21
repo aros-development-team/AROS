@@ -187,10 +187,12 @@ LONG LockFile(ULONG dir_cluster, ULONG dir_entry, LONG access,
         }
     }
 
-    /* If we do and we're trying for an exclusive lock, then bail out */
-    if (gl != NULL && access == EXCLUSIVE_LOCK)
+    /* Refuse if either the existing lock or the requested one is exclusive */
+    if (gl != NULL
+        && (access == EXCLUSIVE_LOCK || gl->access == EXCLUSIVE_LOCK))
     {
-        D(bug("[fat] can't obtain exclusive lock on already-locked file\n"));
+        D(bug("[fat] can't obtain %s lock on already-locked file\n",
+            access == EXCLUSIVE_LOCK ? "exclusive" : "shared"));
         return ERROR_OBJECT_IN_USE;
     }
 
@@ -389,7 +391,10 @@ void FreeLock(struct ExtFileLock *fl, struct Globals *glob)
     sb = fl->sb;
 
     if (fl->do_notify)
+    {
         SendNotifyByLock(fl->ioh.sb, fl->gl);
+        SendNotifyByParent(fl->ioh.sb, fl->gl->dir_cluster);
+    }
 
     /*
      * Removing a node that is no longer on a list writes through stale

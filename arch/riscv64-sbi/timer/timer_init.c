@@ -25,7 +25,7 @@
 /* Runs when the deadline placed in the shared descriptor comes due */
 static void TimerInt(struct TimerBase *LIBBASE, struct ExecBase *SysBase)
 {
-    EClockUpdate(LIBBASE);
+    TimerClockRead(LIBBASE, TRUE, NULL, NULL);
     handleMicroHZ(LIBBASE, SysBase);
     Timer0Setup(LIBBASE);
 }
@@ -40,6 +40,7 @@ static int hw_Init(struct TimerBase *LIBBASE)
     {
         LIBBASE->tb_ExecLockBase = ExecLockBase;
         LIBBASE->tb_ListLock = AllocLock();
+        LIBBASE->tb_ClockLock = AllocLock();
     }
 #endif
 

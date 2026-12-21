@@ -28,6 +28,8 @@
 #include "DriverData.h"
 #include "rpipwm-hwaccess.h"
 
+#include <hardware/bcm2708_pwm.h>
+
 #define dd ((struct RPiPWMData *) AudioCtrl->ahiac_DriverData)
 
 void SlaveEntry(void);
@@ -54,6 +56,28 @@ static const LONG frequencies[] = {
 };
 
 #define FREQUENCIES (sizeof frequencies / sizeof frequencies[0])
+
+/*
+ * The PWM clock is shared with header PWM (pwm-bcm2708.hidd), whoever comes
+ * first keeps it. TRUE if it is now ours, or if there is no one to share with.
+ */
+static BOOL pwm_clock_claim(struct DriverBase *AHIsubBase, BOOL claim)
+{
+    struct BCM2708PWMClock *c;
+    BOOL ok = TRUE;
+
+    Forbid();
+    c = (struct BCM2708PWMClock *) FindSemaphore((STRPTR) BCM2708_PWMCLOCK_NAME);
+    Permit();
+    if (c != NULL) {
+        ObtainSemaphore(&c->sem);
+        ok = !c->owner || c->owner == BCM2708_PWMCLOCK_AUDIO;
+        if (ok)
+            c->owner = claim ? BCM2708_PWMCLOCK_AUDIO : 0;
+        ReleaseSemaphore(&c->sem);
+    }
+    return ok;
+}
 
 
 /******************************************************************************
@@ -83,6 +107,10 @@ _AHIsub_AllocAudio(struct TagItem *taglist, struct AHIAudioCtrlDrv *AudioCtrl, s
         return AHISF_ERROR;
     }
 
+    if (!pwm_clock_claim(AHIsubBase, TRUE)) {
+        return AHISF_ERROR;
+    }
+
     return (AHISF_KNOWSTEREO | AHISF_MIXING | AHISF_TIMING);
 }
 
@@ -106,6 +134,7 @@ void _AHIsub_FreeAudio(struct AHIAudioCtrlDrv *AudioCtrl, struct DriverBase *AHI
         pwm_clock_stop(AHIsubBase, RPiPWMBase->periiobase);
         RPiPWMBase->bias_up = FALSE;
     }
+    pwm_clock_claim(AHIsubBase, FALSE);
 
     if (AudioCtrl->ahiac_DriverData != NULL) {
         if (dd->dma_channel >= 0)

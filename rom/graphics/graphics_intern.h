@@ -102,7 +102,7 @@ struct gfxdriver_data {
 struct gfxboot_entry {
     struct gfxboot_entry        *boot_next;
     struct gfxdriver_data       *boot_cfg;
-    struct TagItem              *boot_attribs;
+    const struct TagItem        *boot_attribs;
 };
 
 /* common data describing a single physical display */

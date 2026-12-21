@@ -1,0 +1,10 @@
+/dts-v1/;
+/include/ "p4_base.dtsi"
+
+/ {
+    interrupt-controller@20800000 {
+        #interrupt-cells = <2>;
+    };
+
+    ethernet@50098000 { interrupts = <23 0>; };
+};

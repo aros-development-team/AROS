@@ -3,9 +3,9 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
- *                  Helsinki University of Technology, Finland.
+ * Copyright (C) 2025 The AROS Dev Team.
+ * Copyright (C) 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ *                    Helsinki University of Technology, Finland.
  */
 
 #include <aros/libcall.h>
@@ -48,7 +48,7 @@ void ug_SetErrno(struct Library *ugBase, int _en)
 /****** usergroup.library/ug_GetErr ****************************************
 
     NAME
-        ug_GetErr - get current error code
+        ug_GetErr
 
     SYNOPSIS
         error = ug_GetErr(void)
@@ -57,6 +57,8 @@ void ug_SetErrno(struct Library *ugBase, int _en)
         int ug_GetErr(void)
 
     FUNCTION
+        Get current error code.
+
         Most usergroup.library functions return -1 to indicate an error.
         When this happens (or whatever the defined error return for the
         routine) this routine may be called to determine more information.
@@ -223,7 +225,7 @@ static const int __ug_nerr = ENOTEMPTY + 1;
 /****** usergroup.library/ug_StrError **************************************
 
     NAME
-        ug_StrError - Return the text associated with error code
+        ug_StrError
 
     SYNOPSIS
         text = ug_StrError(code)
@@ -232,6 +234,8 @@ static const int __ug_nerr = ENOTEMPTY + 1;
         const char *ug_StrError(LONG);
 
     FUNCTION
+        Return the text associated with error code.
+
         The strerror() function maps the error number specified by the
         errnum parameter to a language-dependent error message string, and
         returns a pointer to the string.  The string pointed to by the

@@ -409,7 +409,7 @@ void driver_ReplayBootQueue(struct GfxBase *GfxBase)
     ReleaseSemaphore(&CDD(GfxBase)->displaydb_sem);
 }
 
-BOOL driver_Setup(struct gfxdriver_data *cfg, struct TagItem *attrs, BOOL force, struct GfxBase * GfxBase)
+BOOL driver_Setup(struct gfxdriver_data *cfg, const struct TagItem *attrs, BOOL force, struct GfxBase * GfxBase)
 {
     if (!(cfg->drv_flags & DF_BootMode) || (force))
     {

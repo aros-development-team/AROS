@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     m68kemu.library — RunHunk / RunFile entry points
 */
@@ -26,14 +25,9 @@ static LONG emu_proc_entry(void)
 
     if (!ctx) return -1;
 
-    /* the Workbench startup message, where the program waits for it */
-    if (ctx->wb_startup)
-    {
-        ctx->wb_queued = TRUE;
-        PutMsg(&me->pr_MsgPort, ctx->wb_startup);
-    }
     ctx->exit_code = M68KEmu_Execute(ctx);
     m68k_wbstartup_done(ctx);
+    m68k_home_done(ctx, m68k_main_home_borrowed(ctx));   /* this process's pr_HomeDir (and pr_CurrentDir) go when it ends */
     m68k_restore_windowptr(ctx);
     return ctx->exit_code;
 }
@@ -105,13 +99,11 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
         BPTR oldHome = homeDir ? SetProgramDir(homeDir) : BNULL;
         LONG rc;
 
-        if (ctx->wb_startup)
-        {
-            ctx->wb_queued = TRUE;
-            PutMsg(&((struct Process *)FindTask(NULL))->pr_MsgPort, ctx->wb_startup);
-        }
+        m68k_home_caller_set(ctx, homeDir);   /* the caller's, put back and freed by its value */
+
         rc = M68KEmu_Execute(ctx);
         m68k_wbstartup_done(ctx);
+        m68k_home_caller_done(ctx, homeDir);   /* homeDir's slot goes before it is freed; a directory not put in stays */
         if (homeDir)
         {
             SetProgramDir(oldHome);
@@ -209,6 +201,7 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
     struct Message *wb = NULL;
     ULONG entry;
     LONG result = -1;
+    BOOL refused;
 
     /* started from Workbench: its startup message is taken before the
        first DOS call of this process, as the native startup code does */
@@ -236,7 +229,9 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
         }
     }
 
-    entry = M68KEmu_LoadHunks(ctx, segList);
+    /* M68KEMU_CPU: the interpreter, or an engine under it (m68kemu_engine.c) */
+    refused = m68k_engine_select(ctx) < 0;
+    entry = refused ? 0 : M68KEmu_LoadHunks(ctx, segList);
     if (ctx->trace_calls) bug("[m68kemu] TRACE build " __DATE__ " " __TIME__ " RunHunk seglist %p stack %u args %u -> entry %08x\n",
         BADDR(segList), (unsigned)stackSize, (unsigned)argSize, (unsigned)entry);
     if (entry)
@@ -252,7 +247,11 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
                                    stackSize, name[0] ? name : NULL, BNULL, M68KEmuBase);
     }
     m68k_wbstartup_done(ctx);
+    if (ctx->eng_refused)                               /* found when the program's CPU was made */
+        refused = TRUE;
     m68k_context_release(ctx);
+    if (refused)
+        SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);       /* M68KEMU_CPU asked for what is not there */
     return result;
 
     AROS_LIBFUNC_EXIT
@@ -278,6 +277,7 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
     UBYTE *fileData;
     ULONG entry;
     LONG result = -1;
+    BOOL refused;
 
     fh = Open(fileName, MODE_OLDFILE);
     if (!fh) return -1;
@@ -296,7 +296,8 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
     ctx = M68KEmu_CreateContextWithStack(M68KEmuBase, stackSize);
     if (!ctx) { FreeMem(fileData, fileSize); return -1; }
 
-    entry = M68KEmu_LoadHunksFromMemory(ctx, fileData, fileSize);
+    refused = m68k_engine_select(ctx) < 0;
+    entry = refused ? 0 : M68KEmu_LoadHunksFromMemory(ctx, fileData, fileSize);
     FreeMem(fileData, fileSize);
 
     if (entry)
@@ -308,7 +309,11 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
                                    stackSize, fileName, homeDir, M68KEmuBase);
     }
 
+    if (ctx->eng_refused)
+        refused = TRUE;
     m68k_context_release(ctx);
+    if (refused)
+        SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);
     return result;
 
     AROS_LIBFUNC_EXIT

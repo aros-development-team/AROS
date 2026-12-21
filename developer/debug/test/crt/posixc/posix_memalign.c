@@ -1,10 +1,11 @@
 /*
-    Copyright (C) 1995-2019, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include "test.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <exec/types.h>
 
 #define BLOCK_SIZE (64 * 4096)
@@ -16,6 +17,14 @@ int main()
     void *blocks[BLOCK_COUNT];
     int i;
     long block_size, block_mask;
+
+    /* Alignments POSIX does not allow: not a multiple of sizeof(void *),
+       not a power of two, zero */
+    blocks[0] = NULL;
+    TEST(posix_memalign(&blocks[0], sizeof(void *) / 2, 16) == EINVAL);
+    TEST(posix_memalign(&blocks[0], 1, 16) == EINVAL);
+    TEST(posix_memalign(&blocks[0], 3 * sizeof(void *), 16) == EINVAL);
+    TEST(posix_memalign(&blocks[0], 0, 16) == EINVAL);
 
     /* Allocate a constant alignment with sizes that are multiples of it */
     for (i = 0; i < BLOCK_COUNT; i++)

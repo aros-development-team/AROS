@@ -23,7 +23,6 @@
 #define FULL_SPECIFIERS
 #endif
 
-extern const unsigned char *const __stdc_char_decimalpoint;
 
 /* support macros for FMTPRINTF */
 #define FMTPRINTF_TYPE          char
@@ -34,7 +33,15 @@ extern const unsigned char *const __stdc_char_decimalpoint;
 #endif
 #define FMTPRINTF_STR(str)      str
 #define FMTPRINTF_STRLEN(str)   strlen(str)
+#ifndef STDC_STATIC
+/* The decimal point of the current LC_NUMERIC */
+#include "__stdc_intbase.h"
+#include "__locale.h"
+#define FMTPRINTF_DECIMALPOINT  __stdc_decimalpoint()
+#else
+extern const unsigned char *const __stdc_char_decimalpoint;
 #define FMTPRINTF_DECIMALPOINT  __stdc_char_decimalpoint
+#endif
 #define FMTPRINTF_ISDIGIT(c)    isdigit(c)
 #define FMTPRINTF_TOLOWER(c)    tolower(c)
 #define FMTPRINTF_OUT(c,ctx)  do                            \
@@ -85,5 +92,5 @@ extern const unsigned char *const __stdc_char_decimalpoint;
 ******************************************************************************/
 {
 #include "fmtprintf.c"
-  return outcount;
+    return outcount;
 }

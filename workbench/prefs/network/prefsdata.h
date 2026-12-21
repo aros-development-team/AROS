@@ -31,7 +31,6 @@
 #define DEFAULTIP "192.168.0.188"
 #define DEFAULTMASK "255.255.255.0"
 #define DEFAULTGATE "192.168.0.1"
-#define DEFAULTDNS "192.168.0.1"
 #define DEFAULTDEVICE "DEVS:networks/pcnet32.device"
 #define DEFAULTHOST "arosbox"
 #define DEFAULTDOMAIN "arosnet"
@@ -132,8 +131,6 @@ struct TCPPrefs
 {
     struct Interface interface[MAXINTERFACES];
     LONG interfacecount;
-    BOOL DHCP;
-    TEXT DNS[2][IPBUFLEN];
     TEXT host[NAMEBUFLEN];
     TEXT domain[NAMEBUFLEN];
     BOOL autostart;
@@ -165,8 +162,6 @@ STRPTR GetTunnelRemote(struct Interface *iface);
 STRPTR GetTunnelLocal(struct Interface *iface);
 LONG   GetTunnelTTL(struct Interface *iface);
 
-BOOL   GetDHCP(void);
-STRPTR GetDNS(LONG m);
 STRPTR GetHostname(void);
 STRPTR GetDomain(void);
 LONG   GetInterfaceCount(void);
@@ -182,8 +177,6 @@ void SetTunnelRemote(struct Interface *iface, STRPTR w);
 void SetTunnelLocal(struct Interface *iface, STRPTR w);
 void SetTunnelTTL(struct Interface *iface, LONG w);
 
-void SetDHCP(BOOL w);
-void SetDNS(LONG m, STRPTR w);
 void SetHostname(STRPTR w);
 void SetDomain(STRPTR w);
 void SetInterfaceCount(LONG w);

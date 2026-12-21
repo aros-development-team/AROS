@@ -21,6 +21,41 @@ struct Library *OOPBase;
 OOP_AttrBase __IHidd_PCIDev;
 static OOP_Object *pciobj;
 
+/* dos.library-style ownership: the PCI subsystem hands out device objects to
+   anyone who enumerates, so claim every device this driver accepts and hold
+   the claim until ahi_pci_exit().  ahi_pci_find_device() may be called more
+   than once for the same card (counting pass plus init pass), so a device we
+   already own counts as a successful claim. */
+#define AHI_PCI_MAX_OWNED   8
+static OOP_Object *owned_devs[AHI_PCI_MAX_OWNED];
+static ULONG owned_count;
+
+static BOOL ahi_pci_obtain(OOP_Object *dev)
+{
+    ULONG i;
+
+    for(i = 0; i < owned_count; i++) {
+        if(owned_devs[i] == dev)
+            return TRUE;
+    }
+
+    if(owned_count >= AHI_PCI_MAX_OWNED)
+        return FALSE;
+
+    if(HIDD_PCIDevice_Obtain(dev, DRIVER) != NULL)
+        return FALSE;
+
+    owned_devs[owned_count++] = dev;
+
+    return TRUE;
+}
+
+static void ahi_pci_release_all(void)
+{
+    while(owned_count > 0)
+        HIDD_PCIDevice_Release(owned_devs[--owned_count]);
+}
+
 static OOP_MethodID mid_RB;
 static OOP_MethodID mid_RW;
 static OOP_MethodID mid_RL;
@@ -62,6 +97,8 @@ BOOL ahi_pci_init(struct DriverBase *AHIsubBase)
 
 void ahi_pci_exit(void)
 {
+    ahi_pci_release_all();
+
     KPrintF("== ahi_pci_exit 1\n");
     if(pciobj) OOP_DisposeObject(pciobj);
     KPrintF("== ahi_pci_exit 2\n");
@@ -85,7 +122,8 @@ static AROS_UFH3(void, Enumerator,
 
     struct enum_data *ed = (struct enum_data *)hook->h_Data;
 
-    if((ed->found_dev == 0) && (device != ed->prev_dev)) {
+    if((ed->found_dev == 0) && (device != ed->prev_dev)
+        && ahi_pci_obtain(device)) {
         ed->found_dev = device;
     }
 
@@ -122,13 +160,13 @@ requirements:
         (struct TagItem *) &Reqs,
     }, *msg = &enummsg;
 
-    KPrintF("ahi_pci_find_device: prevdev = %lx\n", dev);
+    KPrintF("ahi_pci_find_device: prevdev = %lx\n", (IPTR) dev);
     ed.prev_dev = (OOP_Object *)dev;
     ed.found_dev = 0;
 
     OOP_DoMethod(pciobj, (OOP_Msg)msg);
 
-    KPrintF("ahi_pci_find_device: found_dev = %lx\n", ed.found_dev);
+    KPrintF("ahi_pci_find_device: found_dev = %lx\n", (IPTR) ed.found_dev);
 
     return (APTR)ed.found_dev;
 }
@@ -282,11 +320,11 @@ APTR ahi_pci_logic_to_physic_addr(APTR addr, APTR dev)
     msg->mID = OOP_GetMethodID(IID_Hidd_PCIDriver, moHidd_PCIDriver_CPUtoPCI);
     msg->address = addr;
 
-    KPrintF("ahi_pci_logic_to_physic_addr(%lx)\n", msg->address);
+    KPrintF("ahi_pci_logic_to_physic_addr(%lx)\n", (IPTR) msg->address);
 
     retval = OOP_DoMethod((OOP_Object *)driverobj, (OOP_Msg)msg);
 
-    KPrintF("ahi_pci_logic_to_physic_addr(%lx) = %lx\n", msg->address, retval);
+    KPrintF("ahi_pci_logic_to_physic_addr(%lx) = %lx\n", (IPTR) msg->address, retval);
 
     return (APTR)retval;
 }

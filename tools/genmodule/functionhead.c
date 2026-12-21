@@ -83,6 +83,54 @@ struct stringlist *funcaddalias(struct functionhead *funchead, const char *alias
     return slist_append(&funchead->aliases, alias);
 }
 
+/*
+ * Which stack-call functions
+ * need the struct-return variant of the stubs (aros/genmodule.h). On m68k
+ * the hidden result pointer of a struct returned through memory is in %a0,
+ * where the plain stubs pass the library base. Only these functions change
+ * convention, so programs linked with older stubs keep working for all
+ * others.
+ *  - a pointer: no
+ *  - float complex (8 bytes, returned in registers): no
+ *  - div_t, ldiv_t (8-byte structs): "_SRET8" (through memory with the
+ *    m68k-amigaos GCC, in %d0/%d1 with the AROS GCC; genmodule.h decides)
+ *  - lldiv_t, imaxdiv_t, double complex, long double complex, any other
+ *    struct or union: "_SRET"
+ */
+const char *funcsretsuffix(const struct functionhead *funchead)
+{
+    const char *t = funchead->type;
+    char buf[256];
+    size_t i, n = 0;
+
+    if (!t || strchr(t, '*'))
+        return "";
+    /* collapse white space */
+    for (i = 0; t[i] && n < sizeof(buf) - 1; i++)
+    {
+        if (t[i] == ' ' || t[i] == '\t')
+        {
+            if (n && buf[n - 1] != ' ')
+                buf[n++] = ' ';
+        }
+        else
+            buf[n++] = t[i];
+    }
+    while (n && buf[n - 1] == ' ')
+        n--;
+    buf[n] = 0;
+
+    if (strstr(buf, "float complex") || strstr(buf, "float _Complex"))
+        return "";
+    if (!strcmp(buf, "div_t") || !strcmp(buf, "ldiv_t"))
+        return "_SRET8";
+    if (!strcmp(buf, "lldiv_t") || !strcmp(buf, "imaxdiv_t")
+        || strstr(buf, "complex") || strstr(buf, "_Complex")
+        || !strncmp(buf, "struct ", 7) || !strncmp(buf, "union ", 6))
+        return "_SRET";
+    return "";
+}
+
 void funcsetinternalname(struct functionhead *funchead, const char *internalname)
 {
     if (funchead->name != funchead->internalname)
@@ -381,7 +429,8 @@ void writefuncinternalstubs(FILE *out, struct config *cfg, struct functionhead *
             )
             {
                 fprintf(out,
-                        "AROS_GM_STACKCALL(%s,%s,%d);\n"
+                        "AROS_GM_STACKCALL%s(%s,%s,%d);\n"
+                        , funcsretsuffix(funclistit)
                         , funclistit->internalname
                         , cfg->basename
                         , funclistit->lvo
@@ -422,25 +471,25 @@ void parsetypeandname(struct functionarg *funcarg)
 
     /* Count the [] at the end of the argument */
     end = begin+strlen(begin);
-    while (isspace(*(end-1))) end--;
+    while (end > begin && isspace(*(end-1))) end--;
 
-    while (*(end-1)==']')
+    while (end > begin && *(end-1)==']')
     {
         brackets++;
         end--;
-        while (isspace(*(end-1)) || isalnum(*(end-1))) end--;
-        if (*(end-1)!='[')
+        while (end > begin && (isspace(*(end-1)) || isalnum(*(end-1)))) end--;
+        if (end == begin || *(end-1)!='[')
         {
             free(s);
             fprintf(stderr, "unmatched brackets found for arg: %s in function %s\n", funcarg->arg, funcarg->parent->name);
             exit(20);
         }
         end--;
-        while (isspace(*(end-1))) end--;
+        while (end > begin && isspace(*(end-1))) end--;
     }
 
     /* Pointer to function argument requires special handling */
-    if (*(end-1)==')')
+    if (end > begin && *(end-1)==')')
     {
         end = begin;
         while (*(end)!='(') end++;
@@ -469,7 +518,7 @@ void parsetypeandname(struct functionarg *funcarg)
 
     /* Regular argument */
     endname = end;
-    while (!isspace(*(end-1)) && *(end-1)!='*')
+    while (begin == end || (!isspace(*(end-1)) && *(end-1)!='*'))
     {
         if (begin == end)
         {
@@ -511,7 +560,7 @@ void parsetypeandname(struct functionarg *funcarg)
     funcarg->name[len] = '\0';
 
     /* Add * for the brackets */
-    while (isspace(*(end-1))) end--;
+    while (end > begin && isspace(*(end-1))) end--;
     for (i=0; i<brackets; i++)
     {
         *end='*';

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the actual Process stream functions with a recording C fixture."""
+"""Compile the actual Process stream and CLI functions with a recording C fixture."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # Adapted from the focused memory-bounds and MemHeader regression runners.
 # No native SDK, CPU backend or application binary is needed.
@@ -12,6 +12,17 @@ import re
 import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
+
+from run_lock_boundary import file_record
+
+
+def task_trap_constants(offsets_text, fields):
+    constants = []
+    for name in fields:
+        found = re.findall(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+(\S+)', offsets_text, re.M)
+        assert len(found) == 1, (name, found)
+        constants.append(f'#define {name} {found[0]}')
+    return constants
 
 
 def extract_function(path, name):
@@ -59,7 +70,7 @@ def prepare(source, output):
     # unchanged; only ASCII macro lines enter the fixture.
     text = '\n'.join(f.read_text(encoding='latin1')
                      for f in (header, offsets, *native))
-    names = ('M68KEMU_MAX_SHADOWS',
+    names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_FAULT_STUB',
              'M68KEMU_MAX_HANDLES', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_LVO',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
@@ -77,20 +88,38 @@ def prepare(source, output):
         assert len(found) == 1, (name, found)
         constants.append('#define ' + name + ' ' + found[0])
     # The independent generated layout places pr_CES; it is not derived
-    # from the helper under test.
-    assert re.search(r'\{\s*224,\s*712,.*?/\* pr_CES \*/', layouts.read_text())
+    # from the helper under test. A tree whose layouts follow the target
+    # writes the row with SHADOW_FIELD(), an earlier one with two numbers.
+    assert re.search(r'SHADOW_FIELD\(\s*224, 4, Process, pr_CES\)'
+                     r'|\{\s*224,\s*712,.*?/\* pr_CES \*/', layouts.read_text())
     ces = re.findall(r'^#define\s+M68K_PR_CES\s+(\d+)', offsets.read_text(), re.M)
     assert not ces or ces == ['224'], ces
     constants.append('#define M68K_PR_CES 224')
+    # The Task fields that have no layout row have their own names where initialized.
+    constants.extend(task_trap_constants(offsets.read_text(), (
+        'M68K_TC_TRAPALLOC', 'M68K_TC_TRAPABLE',
+        'M68K_TC_TRAPDATA', 'M68K_TC_TRAPCODE',
+        'M68K_TC_USERDATA', 'M68K_DEFAULT_TRAPALLOC',
+    )))
+    # The rows of the actual generated Task layout. The fixture's sync
+    # writes these m68k fields and no other byte, as the engine does.
+    table = re.search(r'static const struct M68KFieldMap shadow_fields_Task\[\] = \{\n(.*?)\n\};',
+                      layouts.read_text(), re.S)
+    assert table, 'm68kemu_shadow_layouts.h: the Task table was not found'
+    rows = re.findall(r'^    SHADOW_FIELD\(\s*(\d+), ([124]), Task, [\w.]+\),$', table[1], re.M)
+    assert rows and len(rows) + 1 == len(table[1].splitlines()), 'a row of Task is not SHADOW_FIELD()'
+    assert all(int(off) + int(size) <= 92 for off, size in rows), rows
+    (output / 'task-rows.inc').write_text(''.join('    {%s, %s},\n' % row for row in rows))
     # Input (LVO -54) and Output (-60) are manual thunks. SelectInput (-294)
     # and SelectOutput (-300): the manual thunks when the tree registers
     # them, else the generated ones that the generated table registers.
     table = thunks.read_text().split(
         'const struct M68KThunkEntry m68kemu_thunks_dos[] = {', 1)[1].split('};', 1)[0]
     registered = {lvo: re.findall(r'\{\s*' + str(lvo) + r',\s*(\w+)\s*\}', table)
-                  for lvo in (54, 60, 294, 300)}
+                  for lvo in (54, 60, 294, 300, 492)}
     assert registered[54] == ['thunk_dos_Input'], registered
     assert registered[60] == ['thunk_dos_Output'], registered
+    assert registered[492] == ['m68k_dos_Cli'], registered
     has_selectors = bool(registered[294] and registered[300])
     # Both manual selectors are registered together, or neither is.
     assert has_selectors or not (registered[294] or registered[300]), registered
@@ -127,13 +156,19 @@ def prepare(source, output):
                   '#define API_SELECT_OUT ' + selectors[1],
                   '#define HAVE_PROCESS_FORGET ' + ('1' if has_forget else '0')]
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    (output / 'file-record.inc').write_text(file_record(header))
     registry = ['shadow_register', 'shadow_lookup', 'shadow_remove']
     (output / 'registry.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in registry))
     shadow_source = shadow.read_text()
     has_helper = bool(re.search(r'^void m68k_process_streams\(', shadow_source, re.M))
     has_selected = bool(re.search(r'^void m68k_process_stream_selected\(', shadow_source, re.M))
-    handles = ['m68k_bptr_out', 'm68k_bptr_in', 'm68k_bptr_drop']
+    runtime_text = runtime.read_text()
+    handles = ['m68k_bptr_out', 'm68k_bptr_in', 'handle_slot_release', 'm68k_bptr_drop']
+    if 'BPTR m68k_fh_in(' in runtime_text:
+        handles += ['fh_refused_line', 'm68k_fh_in']
+    if 'ULONG m68k_fh_stream(' in runtime_text:
+        handles.append('m68k_fh_stream')
     body = '\n'.join(extract_function(runtime, name) for name in handles)
     if has_helper:
         body += '\n' + extract_function(shadow, 'm68k_process_streams')
@@ -142,6 +177,8 @@ def prepare(source, output):
     (output / 'handles.inc').write_text(body)
     (output / 'launch.inc').write_text(extract_function(launch, 'setup_and_execute'))
     (output / 'process.inc').write_text(extract_function(thunks, 'm68k_process_of'))
+    (output / 'cli.inc').write_text(extract_function(tasks, registered[492][0]))
+    (output / 'task-stack.inc').write_text(extract_function(shadow, 'm68k_task_stack'))
     shadow_text = shadow.read_text()
     start = shadow_text.index('    /* Override ThisTask')
     end = shadow_text.index('    /* Library node fields */', start)
@@ -162,7 +199,9 @@ def prepare(source, output):
         manual_registration={str(lvo): found for lvo, found in registered.items()},
         manual_dispatch_precedes_generated=True,
         process_forget_selected=has_forget,
-        actual_functions=handles + ['setup_and_execute', 'm68k_process_of'] + registry +
+        task_layout_rows=len(rows),
+        task_layout_has_userdata_row=('88', '4') in rows,
+        actual_functions=handles + ['setup_and_execute', 'm68k_process_of', 'm68k_dos_Cli'] + registry +
                          (['m68k_process_streams'] if has_helper else []) +
                          (['m68k_process_stream_selected'] if has_selected else []) +
                          selectors + consumers + (lifetime if has_forget else []),

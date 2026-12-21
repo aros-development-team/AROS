@@ -13,7 +13,9 @@
 #include <libraries/mui.h>
 #include <libraries/iffparse.h>
 
+#ifndef MUIMASTER_YES_INLINE_STDARG
 #define MUIMASTER_YES_INLINE_STDARG
+#endif
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/utility.h>

@@ -1,0 +1,12 @@
+/dts-v1/;
+
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    compatible = "example,board";
+
+    ethernet@10000000 {
+        compatible = "snps,dwmac-4.20a";
+        reg = <0x10000000 0x2000>;
+    };
+};

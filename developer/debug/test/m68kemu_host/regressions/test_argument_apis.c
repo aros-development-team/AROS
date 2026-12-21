@@ -32,8 +32,15 @@ struct Process { struct Task pr_Task; BPTR pr_CLI; struct MsgPort pr_MsgPort; co
 struct M68KStructLayout { UWORD shadow_type; };
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size,m68k_sysbase,m68k_argptr,m68k_argsize,m68k_proc,seg_start; BOOL low_guard,shadow_full_logged;
-    struct Task *emu_task; UWORD num_shadows; char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct Task *emu_task;
+    BOOL main_task_reused;
+    struct { struct Task *task; } tasks[1];
+    UWORD num_shadows; char program_name[32];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3];
+        UBYTE exec_task;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 static ULONG cpu_d[8];
 #define THUNK_D(n) (((ULONG *)cpu)[n])
@@ -67,7 +74,15 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx,ULONG a,ULONG n) { (void
 static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout *layout,ULONG a,void *native) { (void)ctx;(void)layout;(void)a;(void)native; }
 static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
 static void m68k_process_streams(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)ctx; (void)a; (void)proc; }
+static void m68k_process_curdir(struct M68KEmuContext *ctx,ULONG a,struct Task *task) { (void)ctx;(void)a;(void)task; }
 static struct Task *FindTask(const void *name) { (void)name;return current; }
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{ (void)ctx; (void)task; (void)addr; }
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
 #include "process.inc"
 #include "lifetime.inc"
 static char *native_get(struct M68KEmuContext *ctx,void *cpu) { (void)ctx;(void)cpu;++native_gets;return (char *)native_args; }

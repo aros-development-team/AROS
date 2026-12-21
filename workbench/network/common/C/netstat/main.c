@@ -246,6 +246,65 @@ static struct protox *knownname __P((char *));
 
 kvm_t *kvmd;
 
+/******************************************************************************
+
+    NAME
+
+        netstat
+
+    SYNOPSIS
+
+        netstat [-Aan] [-f address_family] [-M core] [-N system]
+        netstat [-bdghimnrs] [-f address_family] [-M core] [-N system]
+        netstat [-bdn] [-I interface] [-M core] [-N system] [-w wait]
+        netstat [-M core] [-N system] [-p protocol]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Reports network protocol, interface and routing information
+        using the kernel memory and symbol interfaces. Depending on the
+        selected options, displays protocol statistics, interface
+        counters, routes or memory-buffer statistics.
+
+    INPUTS
+
+        -A  Include protocol control-block addresses in supported views.
+        -a  Include listening sockets and additional route entries.
+        -b  Include interface byte counters.
+        -d  Include interface queue-drop counters.
+        -f  Restrict the address family (for example inet or inet6).
+        -g  Display multicast routing information where supported.
+        -i  Display interface information.
+        -I  Select an interface for interface information.
+        -m  Display memory-buffer statistics.
+        -n  Request numeric addresses.
+        -p  Select a protocol for statistics.
+        -r  Display routing information.
+        -s  Display statistics; can be combined with -r.
+        -t  Include interface timer values.
+        -u  Select the UNIX address family where supported.
+        -w  Set the interface display interval.
+        -M  Select a kernel memory image.
+        -N  Select a kernel symbol image.
+
+    RESULT
+
+        Reports an error and exits nonzero when required kernel memory
+        or symbol information cannot be opened or read during setup.
+        Successful reporting paths exit with zero.
+
+    NOTES
+
+        Some address families and multicast output depend on compile-time
+        features. The command uses kvm interfaces; it does not query
+        socket state solely through the live network API.
+
+******************************************************************************/
+
 int
 main(argc, argv)
 	int argc;
@@ -504,6 +563,7 @@ kread(addr, buf, size)
 	return (0);
 }
 
+/* Return the plural suffix for a count other than one. */
 char *
 plural(n)
 	int n;
@@ -511,6 +571,7 @@ plural(n)
 	return (n != 1 ? "s" : "");
 }
 
+/* Return the "es" suffix for a count other than one. */
 char *
 plurales(n)
 	int n;
@@ -564,6 +625,7 @@ name2protox(name)
 	return (NULL);
 }
 
+/* Print the supported command forms and exit with status 1. */
 static void
 usage()
 {

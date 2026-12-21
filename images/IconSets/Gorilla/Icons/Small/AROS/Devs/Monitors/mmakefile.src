@@ -3,7 +3,7 @@
 include $(SRCDIR)/config/aros.cfg
 
 STORAGEICONS := Wrapper
-DEVSICONS    := ATI AMDGPU IntelGMA NVidia VMWare SAGA Z3660 ZZ9000
+DEVSICONS    := ATI AMDGPU IntelGMA NVidia VMWare SAGA Z3660 ZZ9000 IntelHD
 
 #
 # The icon set itself carries an icon for every monitor. What gets installed
@@ -12,7 +12,7 @@ DEVSICONS    := ATI AMDGPU IntelGMA NVidia VMWare SAGA Z3660 ZZ9000
 #
 INSTDEVSICONS := ATI AMDGPU IntelGMA NVidia
 ifeq ($(AROS_TARGET_ARCH),pc)
-INSTDEVSICONS += VMWare
+INSTDEVSICONS += VMWare IntelHD
 endif
 ifeq ($(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU),amiga-m68k)
 INSTDEVSICONS += SAGA Z3660 ZZ9000
