@@ -10,6 +10,8 @@
 
         VK_DRIVER=software  the software driver only
         VK_DRIVER=all       the display's driver and the software driver
+        VK_DRIVER=<name>    that driver only: <name>.hidd, its class
+                            hidd.vulkan.<name> (e.g. VK_DRIVER=lavapipe)
 
     The objects are made once, on the first use of the API, and kept until
     the library is expunged.
@@ -40,6 +42,40 @@ static struct SignalSemaphore vkl_icd_lock;
 static BOOL vkl_icd_done;
 static struct Library *vkl_hiddbase;    /* vulkan.hidd, for its class */
 static struct Library *vkl_swbase;      /* lavapipe.hidd */
+static struct Library *vkl_namedbase;   /* <name>.hidd, VK_DRIVER=<name> */
+
+static void vkl_icd_add(OOP_Object *obj, OOP_Object *display, BOOL software);
+
+/* VK_DRIVER=<name>: open <name>.hidd and make a hidd.vulkan.<name> object */
+static void vkl_icd_add_named(const char *name, struct TagItem *tags)
+{
+    char lib[32], cls[48];
+    OOP_Object *obj;
+    ULONG len = strlen(name);
+
+    if (len == 0 || len + sizeof(".hidd") > sizeof(lib)
+        || len + sizeof("hidd.vulkan.") > sizeof(cls))
+        return;
+
+    strcpy(lib, name);
+    strcat(lib, ".hidd");
+    strcpy(cls, "hidd.vulkan.");
+    strcat(cls, name);
+
+    if (!vkl_namedbase)
+        vkl_namedbase = OpenLibrary(lib, 0);
+    if (!vkl_namedbase)
+    {
+        D(bug("[Vulkan] VK_DRIVER: no %s\n", lib));
+        return;
+    }
+
+    obj = OOP_NewObject(NULL, cls, tags);
+    if (obj)
+        vkl_icd_add(obj, NULL, TRUE);
+    else
+        D(bug("[Vulkan] VK_DRIVER: %s made no %s object\n", lib, cls));
+}
 
 APTR vkl_alloc(ULONG size)
 {
@@ -85,7 +121,7 @@ BOOL vkl_icds_init(void)
     OOP_AttrBase vkAttrBase, bmAttrBase;
     OOP_Class *vkclass;
     char mode[16];
-    BOOL wanthw = TRUE, wantsw = FALSE;
+    BOOL wanthw = TRUE, wantsw = FALSE, named = FALSE;
 
     ObtainSemaphore(&vkl_icd_lock);
     if (vkl_icd_done)
@@ -105,6 +141,11 @@ BOOL vkl_icds_init(void)
         }
         else if (!stricmp(mode, "all"))
             wantsw = TRUE;
+        else
+        {
+            wanthw = FALSE;
+            named = TRUE;
+        }
     }
 
     if (!vkl_hiddbase)
@@ -145,8 +186,10 @@ BOOL vkl_icds_init(void)
             }
         }
 
+        if (named)
+            vkl_icd_add_named(mode, tags);
         /* no Vulkan from the display: the software driver, as gallium.library does */
-        if (wantsw || vkl_icd_count == 0)
+        else if (wantsw || vkl_icd_count == 0)
         {
             if (!vkl_swbase)
                 vkl_swbase = OpenLibrary("lavapipe.hidd", 0);
@@ -183,6 +226,9 @@ void vkl_icds_exit(void)
     if (vkl_swbase)
         CloseLibrary(vkl_swbase);
     vkl_swbase = NULL;
+    if (vkl_namedbase)
+        CloseLibrary(vkl_namedbase);
+    vkl_namedbase = NULL;
     if (vkl_hiddbase)
         CloseLibrary(vkl_hiddbase);
     vkl_hiddbase = NULL;

@@ -85,7 +85,9 @@ A swapchain is presented in one of two ways, chosen when it is created:
 vkAGetSurfaceAttr(VKSA_PresentPath) tells which. The environment variable
 VK_PRESENT=readback forces the second; VK_DEBUG (any value) makes the
 library say on the debug output why a swapchain is not shown by scan-out.
-VK_DRIVER=software or =all selects the software driver, or both.
+VK_DRIVER=software or =all selects the software driver, or both;
+VK_DRIVER=<name> selects that driver alone: <name>.hidd, class
+hidd.vulkan.<name> (VK_DRIVER=lavapipe is the software driver by name).
 
 A window closed with a surface still on it leaves the surface lost
 (VK_ERROR_SURFACE_LOST_KHR); destroying the surface first is still the
