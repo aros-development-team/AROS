@@ -1975,6 +1975,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
 
     /* Keep SS MaxBurst available for DW1 programming below. */
     UBYTE ssMaxBurst = 0;
+    UBYTE hsBurst = 0;
 
     if(epid > 1) {
         /*
@@ -2001,7 +2002,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
                 else if(flags & UHFF_MULTI_2)
                     transactions = 2;
 
-                multval = transactions - 1;
+                hsBurst = transactions - 1;
             }
 
             /* Mult field (MaxPStreams/MULT in EP ctx) */
@@ -2021,8 +2022,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
                     avg_trb_len = maxpacket;
                 }
             } else if((type == UHCMD_ISOXFER) || (type == UHCMD_INTXFER)) {
-                /* High-bandwidth HS endpoints: scale payload by Mult+1 */
-                max_esit_payload = maxpacket * (ULONG)(multval + 1);
+                max_esit_payload = maxpacket * (ULONG)(hsBurst + 1);
             }
         }
 
@@ -2056,7 +2056,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
      * Endpoint Context DW1 programming:
      *   bit0      : reserved (must be 0)
      *   bits2:1   : CErr (must be 3 for normal operation)
-     *   bits15:8  : MaxBurst (SuperSpeed only; 0 for others)
+     *   bits15:8  : MaxBurst (SuperSpeed; high-speed periodic: extra transactions)
      *   bits31:16 : Max Packet Size
      */
     {
@@ -2065,6 +2065,8 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
 
         if((flags & UHFF_SUPERSPEED) && ioreq && (epid > 1))
             maxburst = (ULONG)(ioreq->iouh_SS_MaxBurst & 0xFF);
+        else if(epid > 1)
+            maxburst = hsBurst;
 
         dw1 &= ~0x1UL;
         dw1 &= ~(0x3UL << 1);
