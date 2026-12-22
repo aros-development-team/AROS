@@ -3278,6 +3278,18 @@ The idle request cases cover unmapped and open requests, `WaitIO()` after
 They reopen `input.device` with `IND_ADDHANDLER` or `IND_REMHANDLER` still
 set, then submit that command to check that a posted reply remains
 collectible. The fixture uses `input_handler_complete()` to post the reply.
+It submits again after `CheckIO()` and collects just the new handler reply.
+The fixture removes a middle reply, skips poisoned links on a removed
+node and stops on a cycle. It submits two audio writes with only `CheckIO()`
+between them and repeats the pair without polling. Each write leaves one
+reply. The fixture checks for one log entry when a pending `ADCMD_ALLOCATE`
+or `ADCMD_FREE` result prevents reuse, then polls and submits again.
+It calls `m68k_msgport_destroy()` with active and idle bindings, checks the
+diagnostic and both audio destinations, then uses a private queue until
+a new program port is available. The menu lifecycle fixture checks that a
+busy UserPort blocks disabling events and closing the window. Retrying
+the close drops the port shadow. The port lifecycle fixture checks signal
+ownership across refusal and successful deletion.
 A release hook checks the quick flag and node type visible to a peer
 between a quick console write and native `DoIO()`.
 A peer calls `WaitIO()` after a child exit drain, a stopped `WaitIO()`

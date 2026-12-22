@@ -404,6 +404,10 @@ static void AbortIO(struct IORequest *io)
     }
 }
 
+static void Disable(void) {}
+static void Enable(void) {}
+static void Remove(struct Node *node) { (void)node; abort(); }
+
 static BYTE WaitIO(struct IORequest *io)
 {
     if (is_freed(io))

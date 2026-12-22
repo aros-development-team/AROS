@@ -88,7 +88,7 @@ def prepare(root, output):
 
     dev_names = ('io_find', 'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
                  'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
-                 'io_wait_drained', 'io_refresh_reply_port',
+                 'io_reply_port', 'io_wait_drained', 'io_unlink_reply', 'io_refresh_reply_port',
                  'io_submit_map', 'audio_copy_done', 'io_wait_polls',
                  'io_wait_cancel', 'io_wait', 'm68k_WaitIO')
     dev_code = ''.join(function(devices, n) for n in dev_names)

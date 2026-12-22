@@ -71,7 +71,7 @@ def prepare(root, output):
     dev_fns = [
         'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
-        'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_free_slot',
+        'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_unlink_reply', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port', 'io_wait_drained', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',

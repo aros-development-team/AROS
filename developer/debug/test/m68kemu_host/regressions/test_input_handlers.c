@@ -803,6 +803,10 @@ static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     memset(m, 0, sizeof(*m));
 }
 
+static void Disable(void) {}
+static void Enable(void) {}
+static void Remove(struct Node *node) { (void)REMOVE(node); }
+
 #include "input_bridge.inc"
 
 static void wait_during_control(void)
@@ -831,7 +835,7 @@ static void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskStat
 { (void)ctx; (void)ts; }
 static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
 { (void)ctx; (void)ts; }
-static void Remove(struct Node *node) { (void)node; abort(); }
+
 static void FreeMem(APTR block, IPTR size) { (void)block; (void)size; abort(); }
 #include "input_lifetime.inc"
 

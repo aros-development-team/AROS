@@ -204,6 +204,12 @@ static void record_tags(struct TagItem *tags, Tag backfill, Tag title, Tag next)
     }
 }
 
+/* This fixture has no device requests bound to the input port. */
+static BOOL m68k_devices_detach_port(const struct M68KEmuContext *c, const struct MsgPort *port)
+{
+    return port == &input_port;
+}
+
 /* Ordinary Intuition-owned port. Nonzero changes keep the existing port. */
 static BOOL ModifyIDCMP(struct Window *w, ULONG flags)
 {

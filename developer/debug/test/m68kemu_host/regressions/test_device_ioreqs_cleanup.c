@@ -190,6 +190,8 @@ struct M68KEmuContext {
         UWORD type;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
+    struct MsgPort *owned_ports[M68KEMU_MAX_OWNED_PORTS];
+    UWORD num_owned_ports;
     BOOL shadow_full_logged;
     UWORD num_libs;
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
@@ -247,7 +249,14 @@ static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *t, UL
 { (void)ctx; (void)t; (void)m; }
 static void m68k_low_write_trap(struct M68KEmuContext *ctx, ULONG a, const char *w)
 { (void)ctx; (void)a; (void)w; assert(0); }
-static void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...) { (void)ctx; (void)fmt; }
+static unsigned port_refusals, audio_refusals;
+static void m68k_log(const struct M68KEmuContext *ctx, const char *fmt, ...)
+{
+    if (strstr(fmt, "DeleteMsgPort"))
+        port_refusals++;
+    if (strstr(fmt, "audio.device: request reuse refused"))
+        audio_refusals++;
+}
 static void m68k_chipset_irq_task_drop(struct M68KEmuContext *ctx, struct Task *t) { (void)ctx; (void)t; }
 static void m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *t) { (void)ctx; (void)t; }
 static void m68k_ts_timers_free(struct M68KTaskState *ts) { (void)ts; }
@@ -377,7 +386,7 @@ typedef struct {
     int  abort_delay_ticks;   /* ticks after AbortIO before completing */
     int  ticks_left;
     int  aborts;
-    int  waits;
+    int  waits;  /* collection attempts through WaitIO or direct Remove */
     int  double_removes;
     int  closes;
     BOOL open;
@@ -706,7 +715,18 @@ static void ReplyMsg(struct Message *msg)
 }
 static void Forbid(void) {}
 static void Permit(void) {}
-static void Remove(struct Node *n) { (void)n; }
+static void Disable(void) {}
+static void Enable(void) {}
+static void Remove(struct Node *n)
+{
+    DevReqState *s = req_state((struct IORequest *)n);
+    assert(s && s->on_reply_queue);
+    if (g_check_gil_held_on_waitio && !g_gil_held)
+        g_gil_violations++;
+    list_remove(&s->io->io_Message.mn_ReplyPort->mp_MsgList, n);
+    s->on_reply_queue = FALSE;
+    s->waits++; /* include direct collection in the dequeue tally */
+}
 static void FreeMem(APTR p, size_t sz) { (void)sz; free(p); }
 static BOOL input_handler_command(const struct M68KIoMap *m);
 static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
@@ -803,6 +823,27 @@ static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
 { m68k_gil_release(ctx); }
 static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
 { (void)ctx; (void)task; abort(); }
+
+/* One owned shadow. Alias handling has its own lifecycle fixture. */
+struct M68KStructLayout { UWORD shadow_type; };
+static const struct M68KStructLayout *shadow_find_layout(const char *name)
+{
+    static const struct M68KStructLayout layout = { 193 };
+    assert(!strcmp(name, "MsgPort"));
+    return &layout;
+}
+static void DeleteMsgPort(struct MsgPort *port)
+{
+    assert(list_is_empty(&port->mp_MsgList));
+    FreeVec(port);
+}
+static void msgport_invalidate_aliases(struct M68KEmuContext *ctx,
+                                       const struct M68KStructLayout *layout,
+                                       const struct MsgPort *port)
+{
+    assert(ctx->num_shadows == 1 && ctx->shadow_map[0].native_ptr == port);
+    ctx->num_shadows = 0;
+}
 
 #include "production.inc"
 
@@ -1882,6 +1923,190 @@ static void test_doio_release(void)
     g_cur_task = NULL;
 }
 
+static void test_port_deletion(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000, audio = 0x2400, handle = 0x1000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    struct MsgPort *port = CreateMsgPort();
+    ctx.owned_ports[ctx.num_owned_ports++] = port;
+    shadow_register(&ctx, handle, port, shadow_find_layout("MsgPort")->shadow_type);
+    CHECK(!open_dev(&ctx, addr, handle, "console.device") &&
+          !open_dev(&ctx, audio, handle, "audio.device"), "share an owned port");
+    struct M68KIoMap *m = io_find(&ctx, addr), *a = io_find(&ctx, audio);
+    struct Message *start = &((struct IOAudio *)a->native)->ioa_WriteMsg;
+    start->mn_ReplyPort = port;
+    send_io(&ctx, addr);
+    port_refusals = 0;
+    m68k_msgport_destroy(&ctx, handle);
+    CHECK(port_refusals == 1 && ctx.num_owned_ports == 1 && !is_freed(port) &&
+          shadow_lookup(&ctx, handle) == port && start->mn_ReplyPort == port,
+          "active request keeps the port and shadow with one diagnostic");
+    complete_req(req_state(m->native), IOERR_ABORTED);
+    start->mn_Node.ln_Type = NT_REPLYMSG;
+    list_addtail(&port->mp_MsgList, &start->mn_Node);
+    m68k_msgport_destroy(&ctx, handle);
+    CHECK(port_refusals == 2 && m->queued && !is_freed(port),
+          "an unread audio start reply prevents partial deletion");
+    list_remove(&port->mp_MsgList, &start->mn_Node);
+    start->mn_Node.ln_Type = NT_FREEMSG;
+    m68k_msgport_destroy(&ctx, handle);
+    CHECK(port_refusals == 2 && !ctx.num_owned_ports && is_freed(port) &&
+          !shadow_lookup(&ctx, handle) && !m->native->io_Message.mn_ReplyPort &&
+          !a->native->io_Message.mn_ReplyPort && !start->mn_ReplyPort &&
+          wait_io(&ctx, addr) == IOERR_ABORTED,
+          "idle audio releases both bindings and the ordinary result survives deletion");
+    m68k_write32(&ctx, addr + IO_REPLYPORT, 0);
+    CHECK(!do_io(&ctx, addr) && m->ownport && m->retry_reply_port,
+          "DoIO obtains a private port after detach");
+    send_io(&ctx, addr);
+    complete_req(req_state(m->native), 0);
+    CHECK(m->native->io_Message.mn_ReplyPort == m->ownport && !wait_io(&ctx, addr),
+          "SendIO and WaitIO share the new queue");
+    m68k_write32(&ctx, addr + IO_REPLYPORT, make_68k_port(&ctx, 0x1800, 18));
+    CHECK(!do_io(&ctx, addr) && !m->ownport &&
+          m->native->io_Message.mn_ReplyPort == shadow_lookup(&ctx, 0x1800),
+          "a later program port replaces the private queue");
+    close_dev(&ctx, audio);
+    close_dev(&ctx, addr);
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
+static void test_unread_reuse(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+    struct FakeCpu cpu = { .a = {0, addr} };
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    ULONG handle = make_68k_port(&ctx, 0x1000, 17);
+    CHECK(!open_dev(&ctx, addr, handle, "console.device"), "open for reply reuse");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    DevReqState *s = req_state(m->native);
+    struct MsgPort *port = m->native->io_Message.mn_ReplyPort;
+    send_io(&ctx, addr);
+    CHECK(!m68k_devices_detach_port(&ctx, port) && m->queued &&
+          m->native->io_Message.mn_ReplyPort == port, "in-flight request prevents port deletion");
+    struct Message first = {0}, last = {0};
+    list_addtail(&port->mp_MsgList, &first.mn_Node);
+    complete_req(s, IOERR_ABORTED);
+    list_addtail(&port->mp_MsgList, &last.mn_Node);
+    CHECK(m68k_CheckIO(&ctx, &cpu) == addr && m->queued, "poll leaves the old reply linked");
+    send_io(&ctx, addr);
+    CHECK(s->in_flight && !s->on_reply_queue && first.mn_Node.ln_Succ == &last.mn_Node &&
+          last.mn_Node.ln_Pred == &first.mn_Node && native_getmsg(port) == &first &&
+          native_getmsg(port) == &last && list_is_empty(&port->mp_MsgList),
+          "SendIO retires only the middle reply and preserves both neighbours");
+    complete_req(s, 0);
+    CHECK(native_getmsg(port) == &m->native->io_Message, "remove the native node outside the bridge");
+    s->on_reply_queue = FALSE;
+    struct Message other = {0};
+    list_addtail(&port->mp_MsgList, &other.mn_Node);
+    other.mn_Node.ln_Succ = &other.mn_Node;
+    CHECK(do_io(&ctx, addr) == IOERR_NOCMD && m->queued &&
+          m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG &&
+          other.mn_Node.ln_Succ == &other.mn_Node,
+          "a cycle stops the search without reusing the request");
+    other.mn_Node.ln_Succ = (struct Node *)&port->mp_MsgList.lh_Tail;
+    send_io(&ctx, addr);
+    CHECK(s->in_flight && native_getmsg(port) == &other && list_is_empty(&port->mp_MsgList),
+          "stale links are ignored and an unrelated message survives");
+    complete_req(s, IOERR_ABORTED);
+    CHECK(m68k_devices_detach_port(&ctx, port) && !m->queued && !m->pending &&
+          m->result_pending && !m->native->io_Message.mn_ReplyPort &&
+          list_is_empty(&port->mp_MsgList) && wait_io(&ctx, addr) == IOERR_ABORTED &&
+          !m->result_pending && !s->double_removes, "port deletion saves an unpolled completion");
+    close_dev(&ctx, addr);
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
+static void test_audio_write_reuse(BOOL poll)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+    struct FakeCpu cpu = { .a = {0, addr} };
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    ULONG handle = make_68k_port(&ctx, 0x1000, 17);
+    CHECK(!open_dev(&ctx, addr, handle, "audio.device"), "open audio for two writes");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    DevReqState *s = req_state(m->native);
+    struct Message *reply = &m->native->io_Message;
+    struct List *list = &reply->mn_ReplyPort->mp_MsgList;
+    m68k_write16(&ctx, addr + IO_COMMAND, CMD_WRITE);
+    audio_refusals = 0;
+    for (int i = 0; i < 2; i++)
+    {
+        if (poll)
+            send_io(&ctx, addr);
+        else
+            begin_io(&ctx, addr);
+        CHECK(s->in_flight && s->io->io_Command == CMD_WRITE && !s->on_reply_queue &&
+              s->waits == i && list_is_empty(list), "each native write starts with a clear port");
+        if (!s->in_flight)
+            break;
+        complete_req(s, 0);
+        if (poll)
+            CHECK(m68k_CheckIO(&ctx, &cpu) == addr, "CheckIO sees the completed write");
+        CHECK(m->queued && s->on_reply_queue && list->lh_Head == &reply->mn_Node &&
+              reply->mn_Node.ln_Succ == (struct Node *)&list->lh_Tail,
+              "each write leaves exactly one reply on the port");
+    }
+    CHECK(!wait_io(&ctx, addr) && s->waits == 2 && !s->double_removes &&
+          list_is_empty(list) && !audio_refusals, "only the second write remains to collect");
+    close_dev(&ctx, addr);
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
+static void test_audio_pending_result(UWORD command)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+    struct FakeCpu cpu = { .a = {0, addr} };
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    ULONG handle = make_68k_port(&ctx, 0x1000, 17);
+    g_next_open_null_unit = command == ADCMD_ALLOCATE;
+    CHECK(!open_dev(&ctx, addr, handle, "audio.device"), "open audio for a Paula result");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    DevReqState *s = req_state(m->native);
+    m68k_write16(&ctx, addr + IO_COMMAND, command);
+    send_io(&ctx, addr);
+    if (command == ADCMD_ALLOCATE)
+        m->native->io_Unit = &g_unit_real;
+    complete_req(s, 0);
+    m68k_write16(&ctx, addr + IO_COMMAND, CMD_WRITE);
+    audio_refusals = 0;
+    send_io(&ctx, addr);
+    CHECK(audio_refusals == 1 && m->pending && m->queued && s->on_reply_queue &&
+          !s->in_flight && m->native->io_Command == command && !s->waits,
+          "reuse logs once and preserves the previous command and reply for Paula");
+    CHECK(m68k_CheckIO(&ctx, &cpu) == addr && !m->pending && m->queued &&
+          g_paula_holder == (command == ADCMD_ALLOCATE ? m->native : NULL),
+          "polling applies the Paula result without collecting the reply");
+    send_io(&ctx, addr);
+    CHECK(s->in_flight && s->waits == 1 && !s->on_reply_queue && audio_refusals == 1,
+          "the write can replace the published result");
+    if (s->in_flight)
+        complete_req(s, 0);
+    CHECK(!wait_io(&ctx, addr) && !s->double_removes, "collect the replacement write");
+    close_dev(&ctx, addr);
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
 static void test_reopened_input_wait(UWORD command)
 {
     struct M68KEmuContext ctx;
@@ -1925,6 +2150,22 @@ static void test_reopened_input_wait(UWORD command)
     close_dev(&ctx, addr);
     CHECK(s->closes == 1 && !s->waits && !s->double_removes,
           "close leaves an idle handler request unlinked");
+
+    CHECK(m68k_OpenDevice(&ctx, &cpu) == 0, "reopen for handler resubmission");
+    m = io_find(&ctx, addr);
+    s = req_state(m->native);
+    send_io(&ctx, addr);
+    CHECK(m68k_CheckIO(&ctx, &cpu) == addr && m->queued && s->on_reply_queue,
+          "CheckIO leaves the handler reply linked before resubmission");
+    send_io(&ctx, addr);
+    CHECK(m->queued && s->on_reply_queue && s->waits == 1 && !s->double_removes,
+          "resubmission collects the old handler reply before posting the next");
+    struct Message *reply = native_getmsg(m->native->io_Message.mn_ReplyPort);
+    s->on_reply_queue = FALSE;
+    CHECK(reply == &m->native->io_Message && m68k_ioreq_getmsg(&ctx, reply) == addr &&
+          !native_getmsg(m->native->io_Message.mn_ReplyPort) && !m->queued,
+          "GetMsg collects exactly the replacement handler reply");
+    close_dev(&ctx, addr);
     free_remaining_allocs();
     g_cur_task = NULL;
 }
@@ -1983,10 +2224,10 @@ static void run_all_scenarios(void)
 
     CHECK(s1->aborts == 1, "AbortIO called once on the ending task's in-flight request");
     CHECK(s1->waits == 1 && !s1->in_flight && !s1->on_reply_queue,
-          "WaitIO dequeued aborted reply cleanly");
+          "the drain dequeued the aborted reply cleanly");
     CHECK(s1->io->io_Message.mn_Node.ln_Type == NT_FREEMSG, "drained request marked NT_FREEMSG");
     CHECK(g_gil_violations == 0 && g_gil_held == TRUE,
-          "GIL released around AbortIO/Delay and held for final WaitIO dequeue");
+          "GIL released around AbortIO/Delay and held for final dequeue");
     CHECK(s2->aborts == 0 && s2->waits == 0, "idle request untouched by task exit");
     CHECK(!ctx.mem[0x1200 + IO_ERROR] && !m68k_read32(&ctx, 0x1200 + IO_ACTUAL) &&
           !m68k_read32(&ctx, 0x1200 + IO_LENGTH) && !m68k_devices_busy(&ctx),
@@ -2209,7 +2450,7 @@ static void run_all_scenarios(void)
     g_check_gil_held_on_waitio = FALSE;
     CHECK(s7a->aborts == 0 && s7a->waits == 1 && !s7a->on_reply_queue &&
           s7a->io->io_Message.mn_Node.ln_Type == NT_FREEMSG,
-          "already-replied queued request dequeued by WaitIO without AbortIO");
+          "already-replied queued request dequeued without AbortIO");
     CHECK(s7b->aborts == 0 && s7b->waits == 0,
           "request already dequeued via m68k_ioreq_getmsg() is not WaitIO'd again");
 
@@ -3331,6 +3572,12 @@ int main(void)
     test_idle_request();
     test_polled_exit();
     test_doio_release();
+    test_port_deletion();
+    test_unread_reuse();
+    test_audio_write_reuse(TRUE);
+    test_audio_write_reuse(FALSE);
+    test_audio_pending_result(ADCMD_ALLOCATE);
+    test_audio_pending_result(ADCMD_FREE);
     test_reopened_input_wait(IND_ADDHANDLER);
     test_reopened_input_wait(IND_REMHANDLER);
     test_waitio_keeps_waiting();

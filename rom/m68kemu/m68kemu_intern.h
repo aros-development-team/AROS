@@ -330,7 +330,7 @@ struct M68KEmuContext
         /* A close has deferred this binding; a peer cannot submit on it. */
         BOOL close_deferred;
         BOOL lost_process_port; /* DOS can reclaim the reply destination */
-        BOOL retry_reply_port;  /* OpenDevice saw a nonzero port outside program memory */
+        BOOL retry_reply_port;  /* Retry the program port after detach or private queue fallback. */
         struct Task *submitter;
         struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;
@@ -661,6 +661,7 @@ void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
 void  m68k_gt_disp_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+BOOL  m68k_devices_detach_port(struct M68KEmuContext *ctx, struct MsgPort *port);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
 void  m68k_log_info(struct M68KEmuContext *ctx, const char *fmt, ...);

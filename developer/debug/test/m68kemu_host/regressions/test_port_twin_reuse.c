@@ -37,6 +37,9 @@ typedef bool BOOL;
 #define PA_SIGNAL 0
 #define PA_IGNORE 2
 
+#define ADCMD_FREE 9
+#define ADCMD_ALLOCATE 32
+
 #define M68K_LIB_VERSION 20
 #define M68K_LIB_REVISION 22
 struct Device { struct { UWORD lib_Version, lib_Revision; } dd_Library; };
@@ -554,6 +557,9 @@ static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, U
     (void)start;
     (void)end;
 }
+
+static void Disable(void) {}
+static void Enable(void) {}
 
 #include "accessors.inc"
 static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)

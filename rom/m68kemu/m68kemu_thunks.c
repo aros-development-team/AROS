@@ -2465,10 +2465,29 @@ static IPTR thunk_intuition_CloseWindow(struct M68KEmuContext *ctx, void *cpu)
     struct Window *w = (struct Window *)shadow_lookup(ctx, mw);
     if (w)
     {
+        /* Intuition drains the port as IntuiMessages and then deletes it.
+           A shared port cleared by the program stays alive. */
+        ULONG mp = m68k_read32(ctx, mw + M68K_WIN_USERPORT);
+        if (!mp)
+            w->UserPort = NULL;
+        else if (w->UserPort)
+        {
+            if (!m68k_devices_detach_port(ctx, w->UserPort))
+            {
+                m68k_log(ctx, "CloseWindow refused: device reply port still in use");
+                return 0;
+            }
+            /* Do not resolve a later submission to the dead UserPort. */
+            for (UWORD i = 0; i < ctx->num_shadows; i++)
+                if (ctx->shadow_map[i].type == 4 && ctx->shadow_map[i].m68k_addr == mp &&
+                    ctx->shadow_map[i].native_ptr == w->UserPort)
+                {
+                    shadow_destroy(ctx, shadow_find_layout("MsgPort"), mp);
+                    break;
+                }
+        }
         strip_detach_window(ctx, w);
         m68k_write32(ctx, mw + M68K_WIN_MENUSTRIP, 0);
-        /* a shared port the program cleared out of the window stays alive */
-        if (!m68k_read32(ctx, mw + M68K_WIN_USERPORT)) w->UserPort = NULL;
         struct Image *check = w->CheckMark;
         struct DrawInfo *dri = GetScreenDrawInfo(w->WScreen);
         if (dri)
@@ -10010,6 +10029,11 @@ static IPTR thunk_intuition_ModifyIDCMP_p(struct M68KEmuContext *ctx, void *cpu)
 
     if (!w) return FALSE;
     window_userport_in(ctx, mw, w);
+    if (!THUNK_D(0) && w->UserPort && !m68k_devices_detach_port(ctx, w->UserPort))
+    {
+        m68k_log(ctx, "ModifyIDCMP refused: device reply port still in use");
+        return FALSE;
+    }
     r = ModifyIDCMP(w, THUNK_D(0));
     m68k_write32(ctx, mw + M68K_WIN_IDCMPFLAGS, w->IDCMPFlags);
     window_userport_sync(ctx, mw, w);

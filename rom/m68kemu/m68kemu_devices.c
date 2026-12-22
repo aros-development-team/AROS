@@ -507,6 +507,103 @@ static BOOL audio_copy_idle(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     return CheckIO(io) && io->io_Message.mn_Node.ln_Type != NT_REPLYMSG;
 }
 
+/* Only for a completed request's main reply under the program lock. A
+   removed node can still say NT_REPLYMSG and even retain both links.
+   Start at the live port's current head, never at the old neighbours.
+   Serialize the search and removal exactly as Exec serializes GetMsg. */
+static BOOL io_unlink_reply(struct M68KIoMap *m)
+{
+    struct Message *msg = &m->native->io_Message;
+    struct MsgPort *port = msg->mn_ReplyPort;
+
+    if (port && msg->mn_Node.ln_Type == NT_REPLYMSG)
+    {
+#if defined(__AROSEXEC_SMP__)
+        APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+        (void)KernelBase;
+#endif
+        /* A cycle on a shared port must not keep interrupts disabled.
+           On exhaustion the caller must keep both request and port. */
+        ULONG left = 4096;
+        Disable();
+#if defined(__AROSEXEC_SMP__)
+        KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+        struct List *list = &port->mp_MsgList;
+        struct Node *n = list->lh_Head;
+        while (n && n != (struct Node *)&list->lh_Tail && left)
+        {
+            if (n == &msg->mn_Node)
+            {
+                Remove(n);
+                break;
+            }
+            n = n->ln_Succ;
+            left--;
+        }
+        BOOL exhausted = !left && n && n != (struct Node *)&list->lh_Tail;
+#if defined(__AROSEXEC_SMP__)
+        KrnSpinUnLock(&port->mp_SpinLock);
+#endif
+        Enable();
+        if (exhausted)
+            return FALSE;
+    }
+    msg->mn_Node.ln_Type = NT_FREEMSG;
+    m->queued = FALSE;
+    m->submitter = NULL;
+    return TRUE;
+}
+
+/* The caller still owns the port. Check every binding for active users
+   before collecting replies. Never leave a pointer to a deleted port. */
+BOOL m68k_devices_detach_port(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+        struct IORequest *io = m->native;
+
+        if (!io)
+            continue;
+        struct Message *start = m->kind == DEV_AUDIO ? &((struct IOAudio *)io)->ioa_WriteMsg : NULL;
+        BOOL write_port = start && start->mn_ReplyPort == port;
+        if (io->io_Message.mn_ReplyPort != port && !write_port)
+            continue;
+        if (m->waiting || m->draining || m->lost_process_port || !CheckIO(io) ||
+            (start && (m->pending || m->queued)) ||
+            (write_port && start->mn_Node.ln_Type == NT_REPLYMSG))
+            return FALSE;
+    }
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (!m->native)
+            continue;
+        if (m->kind == DEV_AUDIO)
+        {
+            struct Message *start = &((struct IOAudio *)m->native)->ioa_WriteMsg;
+            if (start->mn_ReplyPort == port)
+                start->mn_ReplyPort = NULL;
+        }
+        if (m->native->io_Message.mn_ReplyPort != port)
+            continue;
+        if (m->queued)
+        {
+            if (!io_unlink_reply(m))
+                return FALSE;
+            if (m->pending)
+                m->result_pending = TRUE;
+            m->pending = FALSE;
+            io_slot_done(ctx, m);
+        }
+        m->native->io_Message.mn_ReplyPort = NULL;
+        m->retry_reply_port = TRUE;
+    }
+    return TRUE;
+}
+
 static struct M68KIoMap *io_free_slot(struct M68KEmuContext *ctx)
 {
     struct M68KIoMap *idle = NULL;
@@ -627,8 +724,8 @@ static void io_refresh_reply_port(struct M68KEmuContext *ctx, struct M68KIoMap *
         {
             FreeVec(m->ownport);
             m->ownport = NULL;
-            m->retry_reply_port = FALSE;
         }
+        m->retry_reply_port = FALSE;
     }
 }
 
@@ -645,11 +742,29 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             return NULL;
         if (m->queued)
         {
-            m->queued = FALSE;
-            m->submitter = NULL;
+            /* Paula needs the result of these two commands. */
+            UWORD previous = m->native->io_Command;
+            if (m->kind == DEV_AUDIO && m->pending &&
+                (previous == ADCMD_ALLOCATE || previous == ADCMD_FREE))
+            {
+                m68k_log(ctx, "audio.device: request reuse refused, %s result pending",
+                         previous == ADCMD_ALLOCATE ? "ADCMD_ALLOCATE" : "ADCMD_FREE");
+                return NULL;
+            }
+            if (!io_unlink_reply(m))
+                return NULL;
+            m->pending = FALSE;
         }
-        if (m->kind != DEV_AUDIO)
+        if (m->kind != DEV_AUDIO || m->retry_reply_port)
             io_refresh_reply_port(ctx, m);
+        if (!m->native->io_Message.mn_ReplyPort &&
+            (m->kind != DEV_AUDIO || m->retry_reply_port))
+        {
+            BOOL own;
+            m->retry_reply_port = TRUE;
+            m->ownport = io_reply_port(ctx, 0, &own);
+            m->native->io_Message.mn_ReplyPort = m->ownport;
+        }
         if (!m->native->io_Message.mn_ReplyPort)
             return NULL;
         m->result_pending = FALSE;
@@ -1502,7 +1617,12 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
                 if (port_targets_other(io->io_Message.mn_ReplyPort, task, proc_port))
                     return TRUE;
             }
-            if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+            if (kind != DEV_AUDIO)
+            {
+                if (!io_unlink_reply(m))
+                    return FALSE;
+            }
+            else if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
                 WaitIO(io);
             io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
             if (proc_port && io->io_Message.mn_ReplyPort == proc_port)
@@ -1821,10 +1941,8 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     }
     if (m->queued && io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
     {
-        WaitIO(io);
-        m->queued = FALSE;
-        m->submitter = NULL;
-        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        if (!io_unlink_reply(m))
+            return 0;
         m68k_ioreq_out(ctx, io);
         if (m68k_in_mem(ctx, addr, IO_MSGTYPE + 1))
             ctx->mem[addr + IO_MSGTYPE] = NT_FREEMSG;

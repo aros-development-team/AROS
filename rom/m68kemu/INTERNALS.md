@@ -2305,6 +2305,47 @@ its `WaitIO()` returns `IOERR_NOCMD`. A non-quick handler control sets
 `queued` still reserves the reply for collection. A completed handler
 reply alone does not retain the program arena.
 
+Native `SendIO()` resets the type without removing the previous reply.
+A program's `Remove()` on its own request does not collect the native twin.
+To avoid linking it twice, the bridge retires a completed main reply
+before resubmitting the request. Explicit close and drain
+use the same removal rule. `io_unlink_reply()` checks
+membership from the live port's current head under Exec queue protection.
+It never follows stale links from a removed node or an earlier list.
+The search examines at most 4096 nodes. If it cannot reach the reply or
+the end, the bridge keeps the binding and reply. `DoIO()` returns
+`IOERR_NOCMD`, `SendIO()` and `BeginIO()` post nothing, and automatic
+collection, deletion or close cannot free the request. Collect the old
+reply before retrying. The bound also covers a cycle on a shared port.
+Only a queued completion can take that path. An ordinary submission adds
+no lock, allocation or table scan. A port in program memory has a separate
+native list. Rebuilding the program list alone does not clear the twin.
+
+The program can submit another write on the opened audio request after
+`CheckIO()` reports completion or the port signals the reply. If an
+`ADCMD_ALLOCATE` or `ADCMD_FREE` result is still pending, the bridge logs
+once per refused submission and keeps the reply.
+`CheckIO()`, `WaitIO()` or `GetMsg()` applies the result to Paula.
+An audio copy still requires collection of its final reply before reuse.
+
+Before freeing a port owned through `CreateMsgPort()`, deletion detaches
+completed non-audio replies and releases idle bindings, including both
+reply destinations of idle audio requests. Unpublished results stay
+available to a peer. A waiter, drain, lost binding, active operation,
+outstanding audio request or unread audio start message on that port
+prevents deletion. A refused `DeleteMsgPort()` logs once per call. The
+port and signal remain allocated until the program retries successfully.
+A search that reaches its limit can leave earlier replies collected.
+
+`CloseWindow()` detaches device requests before Intuition drains and frees
+the UserPort and drops its matching window port shadow. A cleared shared
+port stays alive. A failed detach leaves the window open and logs the
+refusal. If the port is busy, `ModifyIDCMP(window, 0)` also logs the
+refusal and returns false. Programs must serialize collection, clear
+shared ports before close, replace stale port addresses before reuse and
+keep other foreign destinations alive. The bridge cannot observe a port
+freed outside these paths or collection by an independent native consumer.
+
 `OpenDevice` does not follow a non-zero `mn_ReplyPort` that is not 34 bytes
 inside the program's memory: a program may store the port only after the
 open, and the field can hold stale bytes until then. Such a request gets the
@@ -2312,23 +2353,22 @@ private queue too, marked `retry_reply_port`, and the next submission that
 finds a port in the program's memory moves the request to it and frees the
 private queue.
 
-A request keeps the native reply port `OpenDevice` resolved, and `io_in()`
-does not copy `mn_ReplyPort`. For a non-audio request, `io_submit_map()`,
-which `BeginIO`, `DoIO` and `SendIO` all go through, calls
-`io_refresh_reply_port()`: if the request was opened with a guest reply port
-or is marked `retry_reply_port`, and is idle (not `pending`, which is set at submit and cleared when the
-result is copied out or a stopped waiter collects it, and complete by
-`CheckIO()`), the guest `mn_ReplyPort`
-is resolved again with `m68k_port_twin()`. A port the program set since, or a
+`io_in()` leaves `mn_ReplyPort` alone. For non-audio opens, `BeginIO`,
+`DoIO` and `SendIO` use `io_submit_map()` to call
+`io_refresh_reply_port()`. If the request started with a program port or
+has `retry_reply_port` set, the bridge resolves `mn_ReplyPort` again with
+`m68k_port_twin()` once `pending` is clear and `CheckIO()` reports completion.
+Asynchronous dispatch sets `pending`. Copy-out or collection by a stopped
+waiter clears it. A port the program set since, or a
 new port built where a freed one was (whose old twin is disarmed), then gets
-the reply. A request in flight, one opened with a zero port, a guest port
-that is zero or outside memory, or a lookup that fails (no memory, shadow
-table full) keeps the native port it has. Copied audio requests re-read the
-port in `audio_copy_reply_port()`; the request that opened `audio.device`
-keeps the one `OpenDevice` gave it.
-If task exit clears the final reply port of an original audio request,
-further submissions fail. A program can close and reopen the request if
-the binding remains usable.
+the reply. A request opened with a zero port keeps its private queue.
+A zero or out-of-range program port or a failed lookup leaves a live
+destination unchanged. After deletion or window detach, an open with
+no usable destination gets a private queue on its next submission and
+retries the program port on later submissions. Allocation failure leaves
+the request unsubmitted. Audio copies use `audio_copy_reply_port()`.
+An audio original normally keeps its open port. After losing a Process
+port on task exit it can require close and reopen.
 
 Audio `DoIO()` holds a waiting mark through collection and any result
 copy. Paula copy-out uses the other mark when it is available, so
@@ -2445,7 +2485,8 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           BeginIO/AbortIO (and timer.device's AddTime, SubTime,
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
-m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
+m68k: DoIO / WaitIO                       DoIO retires a completed main reply and refreshes the
+                                          reply port if idle, then calls io_in
                                           timer DoIO: BeginIO once, quick returns directly
                                           timer waits: service interrupts while pending
                                           lock released around the native call
@@ -2457,8 +2498,8 @@ m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idl
                                           drain or stopped wait, without another removal
                                           After a stopped wait on an audio original, a peer
                                           gets the native error without audio copy-out
-m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
-                                          call; io_out at once for IOF_QUICK
+m68k: SendIO / BeginIO                    retire a completed main reply and refresh the port if idle
+                                          call io_in, then dispatch and use io_out if quick
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
                                           or retained on a departed Process port;
                                           otherwise returns the m68k request (io_out for

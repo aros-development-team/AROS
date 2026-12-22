@@ -873,6 +873,12 @@ void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port)
     if (owned_idx == M68KEMU_MAX_OWNED_PORTS)
         return;
 
+    if (!m68k_devices_detach_port(ctx, native))
+    {
+        m68k_log(ctx, "DeleteMsgPort(%08lx) refused: device reply port still in use",
+                 (unsigned long)m68k_port);
+        return;
+    }
     ctx->owned_ports[owned_idx] = ctx->owned_ports[--ctx->num_owned_ports];
     DeleteMsgPort(native);
     msgport_invalidate_aliases(ctx, layout, native);

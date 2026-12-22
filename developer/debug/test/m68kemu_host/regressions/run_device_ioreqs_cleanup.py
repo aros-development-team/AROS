@@ -45,6 +45,7 @@ def device_functions():
         'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
         'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
         'io_reply_port', 'io_wait_drained', 'audio_copy_idle',
+        'io_unlink_reply', 'm68k_devices_detach_port',
         'io_free_slot', 'io_open_slot',
         'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port',
@@ -76,7 +77,7 @@ def prepare(root, output):
     devices_text = devices.read_text()
 
     constants = definitions(header_text, (
-        'M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_TASKS',
+        'M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_TASKS', 'M68KEMU_MAX_OWNED_PORTS',
         'SIGB_M68KEMU', 'SIGF_M68KEMU', 'IO_DRAIN_TICKS', 'EXEC_REMOVE_WAIT_TICKS',
     ))
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
@@ -106,6 +107,7 @@ def prepare(root, output):
     for fn in device_functions():
         parts.append(extract_function(devices, fn))
 
+    parts.append(extract_function(bridge / 'm68kemu_shadow.c', 'm68k_msgport_destroy'))
     parts.append(extract_function(tasks, 'm68k_ts_drop'))
 
     (output / 'production.inc').write_text('\n'.join(parts) + '\n')

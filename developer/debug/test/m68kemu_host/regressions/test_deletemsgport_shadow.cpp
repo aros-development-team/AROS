@@ -302,6 +302,13 @@ static struct MsgPort *FindPort(CONST_STRPTR name)
     return (it == g_public_ports.end()) ? nullptr : it->second;
 }
 
+/* Device ownership is exercised separately in the request fixture. */
+static bool device_busy;
+static BOOL m68k_devices_detach_port(struct M68KEmuContext *, struct MsgPort *port)
+{
+    return !device_busy && g_live_native_ports.count(port) != 0;
+}
+
 #include "delport_extracted.inc"
 
 static unsigned g_checks = 0;
@@ -426,7 +433,16 @@ int main(void)
         CHECK(g_live_native_ports.size() == 1);
         CHECK(g_task.tc_SigAlloc != 0x0000FFFFU);
 
+        const ULONG allocated = g_task.tc_SigAlloc;
+        device_busy = true;
         call_DeleteMsgPort(&ctx, p1);
+        CHECK(g_log_calls == 1 && g_native_delete_calls == 0);
+        CHECK(ctx.num_owned_ports == 1 && shadow_lookup(&ctx, p1) == ctx.owned_ports[0]);
+        CHECK(g_task.tc_SigAlloc == allocated && g_m68k_live_allocs == 1);
+
+        device_busy = false;
+        call_DeleteMsgPort(&ctx, p1);
+        CHECK(g_log_calls == 1);
         CHECK(ctx.num_shadows == 0);
         CHECK(ctx.num_owned_ports == 0);
         CHECK(shadow_lookup(&ctx, p1) == nullptr);

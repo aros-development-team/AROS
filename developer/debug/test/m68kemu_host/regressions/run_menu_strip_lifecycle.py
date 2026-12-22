@@ -78,7 +78,7 @@ def prepare(root, output):
     for name in ('M68KEMU_MAX_MENUITEMS', 'M68KEMU_MAX_MENUSTRIPS', 'M68KEMU_MAX_GTMENUS'):
         m = re.search(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+([^\n]+)', header_text, re.M)
         consts.append(f'#define {name} {m[1]}\n')
-    for name in ('M68K_WIN_USERPORT',):
+    for name in ('M68K_WIN_USERPORT', 'M68K_WIN_IDCMPFLAGS'):
         m = re.search(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+([^\n]+)', offsets_text, re.M)
         if not m:
             raise ValueError(f'{offsets}: #define {name} not found')
@@ -125,6 +125,7 @@ def prepare(root, output):
                'menus_sync_back', 'imsg_to_m68k'):
         prod += function(thunks, fn)
 
+    prod += function(thunks, 'thunk_intuition_ModifyIDCMP_p')
     prod += function(thunks, 'thunk_intuition_CloseWindow')
     prod += function(thunks, 'thunk_intuition_SetMenuStrip_t')
     prod += function(thunks, 'thunk_intuition_ClearMenuStrip_t')
