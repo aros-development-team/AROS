@@ -603,6 +603,9 @@ static BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     abort();                            /* no copies here */
 }
 
+static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+
 #include "production.inc"
 
 /* -- Fixture helpers -- */

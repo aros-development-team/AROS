@@ -736,6 +736,9 @@ static BYTE DoIO(struct IORequest *io)
 /* Declared in m68kemu_intern.h. */
 BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 
+static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+
 #include "io_copy_bridge.inc"
 
 /* ---- the program ---- */

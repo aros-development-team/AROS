@@ -89,8 +89,9 @@ struct M68KEmuContext
     struct M68KTaskState state;
     BOOL low_guard, faulted, forbid, disable, removed;
     struct MsgPort *retired_twins, *owned_ports[M68KEMU_MAX_OWNED_PORTS];
+    struct IntuiMessage *publishing;
     struct Message *wb_startup;
-    UWORD num_port_twins, num_owned_ports;
+    UWORD num_port_twins, num_owned_ports, num_requesters;
     ULONG pubports[16];
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
@@ -398,6 +399,7 @@ static void requesters_close_window(const struct M68KEmuContext *ctx, ULONG mw) 
 /* Only the window entry and its port are needed here. */
 static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Window *w);
 static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take);
+BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port);
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
     ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, MEMF_CLEAR);
@@ -763,6 +765,131 @@ static void check_order(void)
     CHECK(num_replied == 2 && replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "ordinary replies unchanged");
 }
 
+static void check_twin_restart(void)
+{
+    struct MsgPort survivor = { 0 };
+    setup_port(TWIN);
+    ULONG keep = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
+    ULONG second = mp + 64;  /* another port in the same heap slot */
+    survivor.mp_SigTask = &owner;
+    enqueue(&msg_a);
+    seed_head();
+    ULONG mi = head();
+    CHECK(shadow_lookup(&ctx, mi) == &msg_a, "the first twin holds a linked copy");
+
+    /* Put both twins after the copy. Dropping the copy moves the last
+       twin behind the cursor, past a survivor already counted. */
+    shadow_remove(&ctx, mp);
+    shadow_register(&ctx, keep, &survivor, SHADOW_PORT_TWIN);
+    ctx.num_port_twins++;
+    shadow_register(&ctx, mp, &twin, SHADOW_PORT_TWIN);
+    shadow_register(&ctx, second, &user_port, SHADOW_PORT_TWIN);
+    ctx.num_port_twins++;
+    M68KEmu_HeapFree(&ctx, mp, SLOT_SIZE);
+    CHECK(!shadow_lookup(&ctx, mp) && !shadow_lookup(&ctx, second) &&
+          twin.mp_Flags == PA_IGNORE && user_port.mp_Flags == PA_IGNORE &&
+          !twin.mp_SigTask && !user_port.mp_SigTask,
+          "the restarted walk disarms both twins in the released slot");
+    CHECK(ctx.num_port_twins == 1 && shadow_lookup(&ctx, keep) == &survivor &&
+          survivor.mp_SigTask == &owner && replies_of(&msg_a) == 1 &&
+          !shadow_lookup(&ctx, mi) && heap_is_free(mi),
+          "the restart counts the survivor once and retires the linked copy once");
+}
+
+static void check_teardown(void)
+{
+    for (int clear = 0; clear < 2; clear++)
+    {
+        setup_port(TWIN);
+        enqueue(&msg_a);
+        seed_head();
+        ULONG old_head = head();
+        ULONG replacement_port = clear ? 0 : m68k_msgport_own(&ctx, &user_port);
+        m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, replacement_port);
+        CHECK(change(0, IDCMP_MOUSEBUTTONS) && win[0].UserPort == (clear ? NULL : &user_port),
+              "the window has left the original port");
+        close_window(0);
+        CHECK(empty() && !shadow_lookup(&ctx, old_head) && replies_of(&msg_a) == 1 && !deletes,
+              "close retires the window's publication on its previous port");
+    }
+
+    for (int close = 0; close < 2; close++)
+    {
+        setup_port(COPIED);
+        enqueue(&msg_a);
+        seed_head();
+        ULONG mi = head();
+        CHECK(change(0, IDCMP_MENUVERIFY) && head() == mi, "a nonzero mask preserves the head");
+        busy = TRUE;
+        if (close) close_window(0); else CHECK(!change(0, 0), "busy disable is refused");
+        CHECK(!closes && !deletes && !num_replied && head() == mi && shadow_lookup(&ctx, mi) == &msg_a,
+              "device refusal leaves the publication intact");
+        busy = FALSE;
+        if (close) close_window(0); else CHECK(change(0, 0), "disable succeeds after device release");
+        CHECK(closes == close && deletes == 1 && replies_at_delete == 1 && replies_of(&msg_a) == 1 &&
+              !shadow_lookup(&ctx, mi) && !shadow_lookup(&ctx, mp) && empty(),
+              "close or disable unlinks and replies before the private port is deleted");
+    }
+
+    /* A store to the window copy alone has not replaced the native port. */
+    setup_port(COPIED);
+    enqueue(&msg_a);
+    seed_head();
+    ULONG other = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
+    BOOL own;
+    CHECK(m68k_port_twin(&ctx, other, &own) == &twin, "separate program port");
+    m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, other);
+    close_window(0);
+    CHECK(detaches == 1 && deletes == 1 && drains == 1 && !shadow_lookup(&ctx, mp) &&
+          shadow_lookup(&ctx, other) == &twin, "close drains the actual private port and preserves the unrelated twin");
+
+    setup_port(TWIN);
+    enqueue(&msg_b); enqueue(&msg_a);
+    seed_head();
+    ULONG mi = head();
+    busy = TRUE;
+    CHECK(change(0, 0) && !detaches && !deletes && head() == mi && !replies_of(&msg_b) && replies_of(&msg_a) == 1,
+          "disabling one window strips its queued message and preserves the other window's head");
+    close_window(1);
+    CHECK(empty() && !detaches && !deletes && replies_of(&msg_b) == 1 && shadow_lookup(&ctx, mp) == &twin,
+          "closing the second window retires its head and leaves the program port alive");
+
+    setup_port(TWIN);
+    enqueue(&msg_a); enqueue(&msg_b);
+    seed_head();
+    ctx.forbid = TRUE;
+    mi = head();
+    regs_a[1] = mi;
+    thunk_exec_Remove_m(&ctx, NULL);
+    reply_msg(mi);
+    m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, 0);
+    CHECK(change(0, 0) && empty() && !deletes, "strip, reply and clear UserPort under Forbid");
+    ctx.forbid = FALSE;
+    close_window(0);
+    CHECK(replies_of(&msg_a) == 1 && !replies_of(&msg_b) && shadow_lookup(&ctx, mp) == &twin,
+          "safe close leaves the other window attached without replying twice");
+    seed_head();
+    mi = head();
+    CHECK(shadow_lookup(&ctx, mi) == &msg_b, "the surviving window publishes again");
+    regs_a[1] = mp;
+    thunk_exec_FreeVec(&ctx, NULL);
+    CHECK(empty() && !ctx.num_port_twins && !shadow_lookup(&ctx, mp) && !shadow_lookup(&ctx, mi) &&
+          !win[1].UserPort && replies_of(&msg_b) == 1 && twin.mp_Flags == PA_IGNORE,
+          "freeing the twin's storage unlinks and replies before reuse");
+
+    setup_port(OWNED);
+    enqueue(&msg_a);
+    seed_head();
+    mi = head();
+    busy = TRUE;
+    m68k_msgport_destroy(&ctx, mp);
+    CHECK(!num_replied && shadow_lookup(&ctx, mi) == &msg_a, "refused DeleteMsgPort keeps the head");
+    busy = FALSE;
+    m68k_msgport_destroy(&ctx, mp);
+    CHECK(deletes == 1 && replies_at_delete == 1 && empty() && !win[0].UserPort &&
+          !shadow_lookup(&ctx, mi) && !shadow_lookup(&ctx, mp), "owned port deletion retires its publication");
+}
+
 static void check_filter(void)
 {
     setup_port(COPIED);
@@ -907,6 +1034,8 @@ int main(void)
     check_broken_queue();
     check_linked_copy();
     check_order();
+    check_twin_restart();
+    check_teardown();
     check_filter();
     CHECK(!bad_frees && !lock_depth, "balanced native locks and valid frees");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);

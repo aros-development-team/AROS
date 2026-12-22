@@ -314,6 +314,9 @@ static BOOL m68k_devices_detach_port(struct M68KEmuContext *, struct MsgPort *po
     return !device_busy && g_live_native_ports.count(port) != 0;
 }
 
+static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+
 #include "delport_extracted.inc"
 
 static unsigned g_checks = 0;

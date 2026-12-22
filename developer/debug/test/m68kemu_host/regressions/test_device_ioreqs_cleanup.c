@@ -905,6 +905,9 @@ static void msgport_invalidate_aliases(struct M68KEmuContext *ctx,
     ctx->num_shadows = 0;
 }
 
+static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+
 #include "production.inc"
 
 /* ---- Test assertions ---- */

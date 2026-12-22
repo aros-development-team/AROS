@@ -51,6 +51,9 @@ void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
     assert(0);
 }
 
+BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+
 #include "wait.inc"
 #undef ForeachNode
 

@@ -434,6 +434,13 @@ void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
         {
             struct MsgPort *port = (struct MsgPort *)ctx->shadow_map[i].native_ptr;
 
+            /* Dropping the message can move this or another twin into
+               an earlier slot. Start over only when the table changed. */
+            if (port && m68k_idcmp_delete(ctx, port))
+            {
+                i = left = 0;
+                continue;
+            }
             ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
             if (port)
             {

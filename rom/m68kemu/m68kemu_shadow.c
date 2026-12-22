@@ -884,6 +884,7 @@ void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port)
                  (unsigned long)m68k_port);
         return;
     }
+    m68k_idcmp_delete(ctx, native);
     ctx->owned_ports[owned_idx] = ctx->owned_ports[--ctx->num_owned_ports];
     DeleteMsgPort(native);
     msgport_invalidate_aliases(ctx, layout, native);

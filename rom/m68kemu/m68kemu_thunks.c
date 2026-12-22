@@ -3478,6 +3478,30 @@ static BOOL idcmp_retire(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL 
     return TRUE;
 }
 
+/* The program may have changed UserPort since publication. Return only
+   the current private port's head to Intuition for its close drain. */
+static void idcmp_retire_window(struct M68KEmuContext *ctx, struct Window *w, struct MsgPort *drain)
+{
+    UWORD i = 0;
+    while (i < ctx->num_shadows)
+    {
+        ULONG mp = ctx->shadow_map[i].idcmp_port;
+        struct IntuiMessage *im = ctx->shadow_map[i].native_ptr;
+        if (!mp || im->IDCMPWindow != w || !idcmp_linked(ctx, i, TRUE))
+        {
+            i++;
+            continue;
+        }
+        ULONG mi = ctx->shadow_map[i].m68k_addr;
+        shadow_destroy(ctx, shadow_find_layout("IntuiMessage"), mi);
+        if (drain && shadow_lookup(ctx, mp) == drain)
+            idcmp_restore(drain, im);
+        else
+            ReplyMsg(&im->ExecMessage);
+        /* The last slot moved to i. */
+    }
+}
+
 /* DeleteMsgPort does not drain. Cancel discarded verify requests as in
    CloseWindow so the reply cannot start an action on a live window. */
 static void idcmp_strip(struct MsgPort *port, struct Window *w)
@@ -3518,7 +3542,11 @@ static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Wi
         if (port && other && other != w && other->UserPort == port)
             shared = TRUE;
     }
-    if (!port) return TRUE;
+    if (!port)
+    {
+        if (program) idcmp_retire_window(ctx, w, NULL);
+        return TRUE;
+    }
     if (!mp || (program && shared))
     {
         w->UserPort = NULL;
@@ -3532,12 +3560,31 @@ static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Wi
            ModifyIDCMP sees NULL and window_userport_sync frees the copy. */
         BOOL deleting = !closing && !shared && preferred && copy == preferred;
         if (deleting) w->UserPort = NULL;
+        idcmp_retire_window(ctx, w, closing && !shared ? port : NULL);
         if (!closing || shared) idcmp_strip(port, w);
         if (deleting) DeleteMsgPort(port);
     }
     if (closing && w->UserPort && copy && (program || copy == mp))
         shadow_destroy(ctx, shadow_find_layout("MsgPort"), copy);
     return TRUE;
+}
+
+/* A twin walk must restart when shadow_destroy moved an entry. */
+BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    BOOL moved = idcmp_retire(ctx, port, FALSE);
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].program_window)
+        {
+            struct Window *w = ctx->shadow_map[i].native_ptr;
+            if (w->UserPort == port)
+            {
+                w->UserPort = NULL;
+                m68k_write32(ctx, ctx->shadow_map[i].m68k_addr + M68K_WIN_USERPORT, 0);
+                idcmp_strip(port, w);
+            }
+        }
+    return moved;
 }
 
 /* ── dos.library thunks ──────────────────────────────────────────── */
@@ -7913,6 +7960,14 @@ static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)
     return FALSE;
 }
 
+static BOOL requester_names_gadget(struct M68KClassicRequester *twin, struct IntuiMessage *im)
+{
+    if (im && im->IDCMPWindow == twin->owner)
+        for (struct Gadget *g = twin->native.ReqGadget; g; g = g->NextGadget)
+            if (im->IAddress == g) return TRUE;
+    return FALSE;
+}
+
 /* Whether a message still waiting on the window's port names one of the
    twin's gadgets. Every window's WindowPort is Intuition's one reply
    port (openwindow.c), and Intuition frees each message that comes back
@@ -7924,7 +7979,7 @@ static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g)
    spinlock, so the walk also holds that lock for reading, as Intuition's
    own walks of a UserPort do (inputhandler.c). Nothing in the walk waits
    or calls out. */
-static BOOL requester_named_by_queued(struct M68KClassicRequester *twin)
+static BOOL requester_named_by_queued(struct M68KEmuContext *ctx, struct M68KClassicRequester *twin)
 {
     struct Window *w = twin->owner;
     struct MsgPort *port;
@@ -7943,17 +7998,20 @@ static BOOL requester_named_by_queued(struct M68KClassicRequester *twin)
         for (n = port->mp_MsgList.lh_Head; n->ln_Succ && !named; n = n->ln_Succ)
         {
             struct IntuiMessage *im = (struct IntuiMessage *)n;
-            if (im->ExecMessage.mn_ReplyPort != w->WindowPort || im->IDCMPWindow != w)
-                continue;
-            for (struct Gadget *g = twin->native.ReqGadget; g && !named; g = g->NextGadget)
-                named = im->IAddress == g;
+            if (im->ExecMessage.mn_ReplyPort == w->WindowPort)
+                named = requester_names_gadget(twin, im);
         }
 #if defined(__AROSEXEC_SMP__)
         if (ExecLockBase) ReleaseLock(&port->mp_SpinLock, 0);
 #endif
     }
     Permit();
-    return named;
+    /* gadgets_sync_back can retire a requester before the copy is linked. */
+    if (named || requester_names_gadget(twin, ctx->publishing)) return TRUE;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].idcmp_port && requester_names_gadget(twin, ctx->shadow_map[i].native_ptr))
+            return TRUE;
+    return FALSE;
 }
 
 /* A twin that is no longer shown and is not the window's double-menu
@@ -7971,10 +8029,13 @@ static BOOL requester_retire(struct M68KEmuContext *ctx, UWORD i, BOOL wait)
     struct M68KClassicRequester *twin = ctx->shadow_map[i].native_ptr;
     if (!twin->ended)
     {
+        /* A program can hold a layer or Intuition lock across the wait.
+           Leave the final state to ordinary message conversion. */
+        if (ctx->publishing) return FALSE;
         if (wait) requester_wait_input(twin->owner);
         requester_end_state(ctx, ctx->shadow_map[i].m68k_addr, twin);
     }
-    if (requester_named_by_queued(twin))
+    if (requester_named_by_queued(ctx, twin))
         return FALSE;
     requester_remove(ctx, i);
     return TRUE;
@@ -8020,7 +8081,7 @@ static void requesters_drop_ended(struct M68KEmuContext *ctx)
    the requester stays. Other gadget kinds do not end a requester. */
 static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
 {
-    if (!ctx->num_requesters || imsg->Class != IDCMP_GADGETUP || !imsg->IAddress)
+    if (ctx->publishing || !ctx->num_requesters || imsg->Class != IDCMP_GADGETUP || !imsg->IAddress)
         return;
     for (UWORD i = 0; i < ctx->num_shadows; i++)
     {

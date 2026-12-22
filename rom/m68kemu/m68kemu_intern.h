@@ -533,6 +533,7 @@ struct M68KEmuContext
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 
+    struct IntuiMessage *publishing;   /* protects requester gadgets during conversion */
     struct M68KSysRequestText *sysrequest_texts;
 
     /* Native MsgPorts created by CreateMsgPort() in this context, tracked
@@ -739,6 +740,7 @@ struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *ow
 BOOL  m68k_port_has_twin(struct M68KEmuContext *ctx, ULONG mport);
 BOOL  m68k_port_is_twin(const struct M68KEmuContext *ctx, const struct MsgPort *port);
 void  m68k_port_twin_pin(struct M68KEmuContext *ctx, struct MsgPort *port);
+BOOL  m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port);
 void  m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 void  m68k_port_twins_cleanup(struct M68KEmuContext *ctx);
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m);
