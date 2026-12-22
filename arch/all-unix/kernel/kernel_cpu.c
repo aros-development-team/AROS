@@ -26,6 +26,14 @@ extern UQUAD getIETPriv1(struct Task *);
 extern void setIETPriv1(struct Task *, UQUAD);
 extern void setIETPrivTime(struct Task *, ULONG, ULONG, ULONG);
 
+#define INVALID_CPU_STAMP (~0ULL)
+static clockid_t task_clock = CLOCK_PROCESS_CPUTIME_ID;
+
+static int *context_errno(struct PlatformData *pd)
+{
+    return pd->errnoPtr;
+}
+
 /*
  * Task exception handler.
  * Exceptions work in a way similar to MinGW32 port. We can't manipulate stack inside
@@ -85,16 +93,24 @@ void cpu_Switch(regs_t *regs)
     D(bug("[KRN] cpu_Switch(), task %p (%s)\n", task, task->tc_Node.ln_Name));
     D(PRINT_SC(regs));
 
-    HostIFace->host_GetTime(CLOCK_PROCESS_CPUTIME_ID, &seconds, &ns);
+    int saved_errno = *context_errno(KernelBase->kb_PlatformData);
+    int accounted = HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0;
 
     SAVEREGS(ctx, regs);
-    ctx->errno_backup = *KernelBase->kb_PlatformData->errnoPtr;
+    ctx->errno_backup = saved_errno;
     task->tc_SPReg = (APTR)SP(regs);
 
     tp1 = getIETPriv1(task);
-    diff = BILLION * (seconds - (tp1 >> 32)) + ns - (tp1 & 0xFFFFFFFF);
-
-    setIETPrivTime(task, diff, diff / BILLION, diff % BILLION);
+    if (accounted && tp1 != INVALID_CPU_STAMP)
+    {
+        UQUAD now = BILLION * seconds + ns;
+        UQUAD then = BILLION * (tp1 >> 32) + (tp1 & 0xFFFFFFFF);
+        if (now >= then)
+        {
+            diff = now - then;
+            setIETPrivTime(task, diff, diff / BILLION, diff % BILLION);
+        }
+    }
 
     core_Switch();
 }
@@ -122,8 +138,12 @@ void cpu_Dispatch(regs_t *regs)
 
     D(bug("[KRN] cpu_Dispatch(), task %p (%s)\n", task, task->tc_Node.ln_Name));
 
-    HostIFace->host_GetTime(CLOCK_PROCESS_CPUTIME_ID, &seconds, &ns);
-    setIETPriv1(task, ((seconds << 32) | ns));
+    if (HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0)
+    {
+        setIETPriv1(task, (seconds << 32) | ns);
+    }
+    else
+        setIETPriv1(task, INVALID_CPU_STAMP);
 
     cpu_DispatchContext(task, regs, pd);
 }
@@ -133,7 +153,7 @@ void cpu_DispatchContext(struct Task *task, regs_t *regs, struct PlatformData *p
     struct AROSCPUContext *ctx = task->tc_UnionETask.tc_ETask->et_RegFrame;
 
     RESTOREREGS(ctx, regs);
-    *pd->errnoPtr = ctx->errno_backup;
+    *context_errno(pd) = ctx->errno_backup;
 
     D(PRINT_SC(regs));
 
