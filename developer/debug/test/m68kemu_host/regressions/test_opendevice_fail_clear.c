@@ -34,6 +34,7 @@ typedef int       BOOL;
 struct M68KThunkEntry { UWORD lvo; IPTR (*fn)(void *, void *); };
 
 #include "declarations.inc"
+#include "console_window.h"
 
 struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
 struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
@@ -80,13 +81,19 @@ struct M68KIoMap {
     struct M68KIoMap *audio_owner;
     struct M68KIoMap *copy_owner;
     ULONG open_device, open_unit;
+    APTR console_window;
+    ULONG console_window_addr;
 };
 
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG  mem_size;
     UWORD  num_libs;
+    UWORD num_shadows;
+    struct { ULONG m68k_addr; UWORD type; APTR native_ptr; } shadow_map[1];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    UWORD num_console_units;
+    BOOL console_blocks[4];
     char   program_name[32];
 };
 
@@ -97,7 +104,11 @@ static const struct M68KThunkEntry dev_timer_tab[7];
 static const struct M68KThunkEntry dev_console_tab[3];
 
 static struct Device g_dev;
-static struct Unit g_unit;
+static int native_window;
+#include "console_heap.h"
+#define M68KEmu_HeapAlloc console_heap_alloc
+#define M68KEmu_HeapFree console_heap_free
+static struct ConUnit g_unit;
 static struct MsgPort g_port;
 static struct Task g_task;
 static BOOL g_fail_slot = FALSE;
@@ -154,11 +165,12 @@ static struct M68KIoMap *io_open_slot(struct M68KEmuContext *ctx, ULONG mio)
 
 static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG flags)
 {
-    (void)name; (void)unit; (void)flags;
+    if (unit || ((struct IOStdReq *)io)->io_Data != &native_window)
+        return IOERR_OPENFAIL;
     if (g_native_err)
         return g_native_err;
     io->io_Device = &g_dev;
-    io->io_Unit = &g_unit;
+    io->io_Unit = (struct Unit *)&g_unit;
     return 0;
 }
 
@@ -175,7 +187,16 @@ static ULONG m68k_read32(struct M68KEmuContext *ctx, ULONG addr)
            ((ULONG)ctx->mem[addr + 2] << 8) | (ULONG)ctx->mem[addr + 3];
 }
 
+/* A failed open can free its request, never this borrowed reply port. */
+static void free_open_storage(APTR p)
+{
+    if (p == &g_port)
+        abort();
+    FreeVec(p);
+}
+#define FreeVec free_open_storage
 #include "definitions.inc"
+#undef FreeVec
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -192,6 +213,11 @@ static UBYTE g_arena[0x4000];
 
 static void seed_io(struct M68KEmuContext *ctx, ULONG mio)
 {
+    ctx->num_shadows = 1;
+    ctx->shadow_map[0].m68k_addr = 0x1800;
+    ctx->shadow_map[0].type = 1;
+    ctx->shadow_map[0].native_ptr = &native_window;
+    m68k_write32(ctx, mio + IO_DATA, 0x1800);
     m68k_write32(ctx, mio + IO_DEVICE, 0x11223344u);
     m68k_write32(ctx, mio + IO_UNIT,   0x55667788u);
     ctx->mem[mio + IO_ERROR] = 0;

@@ -21,7 +21,10 @@ def destroy_requesters(directory, manual):
     call = destroy.find('m68k_sysrequest_cleanup(ctx);')
     # before the kept-engine return and before the program's memory is freed
     in_time = 0 <= call < destroy.find('ctx->eng_kept') and call < destroy.find('FreeMem(ctx->mem')
-    return (extract_function(manual, 'm68k_sysrequest_cleanup') +
+    devices = (directory / 'm68kemu_devices.c').read_text()
+    return (re.search(r'^enum \{[^}]*\bDEV_AUDIO\b[^}]*\};\n', devices, re.M)[0] +
+            extract_function(devices, 'm68k_devices_need_window', 'm68kemu_devices.c') +
+            extract_function(manual, 'm68k_sysrequest_cleanup') +
             f'#define FX_DESTROY_ORDER_OK {int(in_time)}\n'
             'static void fx_destroy_requesters(struct M68KEmuContext *ctx)\n'
             '{ m68k_sysrequest_cleanup(ctx); }\n')

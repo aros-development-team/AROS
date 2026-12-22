@@ -422,6 +422,9 @@ static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Wi
 static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take);
 static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi);
 BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port);
+/* No window here has a console unit. */
+static BOOL m68k_console_close_window(const struct M68KEmuContext *ctx, const void *window) { (void)ctx; (void)window; return TRUE; }
+static void m68k_console_refresh(const struct M68KEmuContext *ctx) { (void)ctx; }
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
     ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, MEMF_CLEAR);

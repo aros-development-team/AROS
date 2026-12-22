@@ -2336,10 +2336,48 @@ A peer opens an equal timer and closes the original while another
 close waits on a copy. The copy must accept a fresh command on the
 surviving open as soon as the waiter collects the abort.
 
+For `console.device` the runner extracts the typed Window lookup. The
+fixture passes a mapped Window to units 0, 1 and 3,
+writes while a copied read waits, and collects the input byte. It checks
+missing and wrong-type entries, a Window known only to another context,
+the DOS sentinel, native rejection of unit 2 with a valid Window and
+the ignored payload on unit -1.
+
+The production `CloseWindow` thunk drains units on the selected Window.
+Cases cover an original or copied read, another window, a stall after
+one unit has closed, explicit retry and late `CloseDevice`. The delay hook
+models a peer finishing a synchronous write or collecting the abort with
+`WaitIO` and closing the device or the same window. Reopening on another
+window reuses the slot and both request addresses, and in one case the
+copy's slot and native allocation too. The second read must
+remain pending. When a keyboard read still uses the Window's UserPort,
+closure must defer after draining the console. Retry detaches the
+completed keyboard reply and preserves its result.
+
+`FreeSysRequest` keeps a busy requester mapped and drains its console
+before a successful retry frees the window. If a peer frees it during
+the drain, the first caller must skip the native free. The requester
+fixture also checks that the text list survives refusal and that
+teardown keeps the texts and Window while a live unit still names it or
+a request replies to its port, the start message of an audio write
+included. A keyboard read on that port defers
+`FreeSysRequest` as it does `CloseWindow`.
+
+The `Wait`, `WaitPort` and `GetMsg` thunks show how the closing task
+can consume the read reply. `RawKeyConvert` runs with and without a
+separate unit -1 open across window closure.
+
 The key map query and installation cases exercise local
-`IOERR_BADLENGTH` on unit -1 and its copy
+`IOERR_BADLENGTH` on a window unit, unit -1 and their copies
 through `DoIO`, `SendIO` and quick and non-quick `BeginIO`. They check
 the reply, the untouched buffer and count, and absence of native dispatch.
+
+The runner takes the public `ConUnit` declaration and the production
+one-way copy. The fixture checks the 68k offsets, array contents, hidden
+pointers, shared and independent units, allocation failure, storage reuse
+and teardown. It checks cursor updates before reply collection, idle,
+incomplete and complete `CheckIO` polls, collection through `WaitIO` and `GetMsg`,
+an empty `GetMsg` and a resize during `Wait`.
 
 ## audio-write-start-reply
 

@@ -11,6 +11,7 @@ import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
 from device_commands import device_commands
+from run_device_ioreqs_cleanup import console_units, definitions, extract_function
 
 
 def device_bridge(source, intern):
@@ -36,9 +37,22 @@ def prepare(root, output):
                        for name in ('CMD_READ', 'CMD_WRITE', 'CMD_UPDATE', 'CMD_CLEAR',
                                     'CMD_START'))
     (output / 'io_copy_map.inc').write_text(commands + device_commands(root) + fields + ';\n')
-    (output / 'io_copy_bridge.inc').write_text(device_bridge(source, intern))
+    bridge = root / 'rom/m68kemu'
+    lookup = ''.join(extract_function(bridge / 'm68kemu_shadow.c', name)
+                     for name in ('is_window_shadow', 'm68k_windowptr_in'))
+    (output / 'io_copy_bridge.inc').write_text(
+        lookup + console_units(root, output) + device_bridge(source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     shadow = (root / 'rom/m68kemu/m68kemu_shadow.c').read_text()
+    offsets = definitions((bridge / 'm68kemu_offsets.h').read_text(),
+                          ('M68K_WIN_MENUSTRIP', 'M68K_WIN_USERPORT',
+                           'M68K_WIN_FLAGS', 'M68K_WIN_FLAGS_SYNC'))
+    offsets += definitions(thunks, ('M68K_WIN_PROGRAM_FLAGS',))
+    (output / 'console_thunks.inc').write_text(
+        offsets + ''.join(extract_function(bridge / 'm68kemu_thunks.c', name) for name in (
+            'thunk_intuition_CloseWindow', 'm68k_window_flags_in', 'thunk_exec_GetMsg',
+            'thunk_exec_Wait_m', 'thunk_exec_WaitPort', 'sysrequest_window',
+            'thunk_intuition_FreeSysRequest_m')))
     lifecycle = thunks[thunks.index('static IPTR thunk_exec_CreateIORequest_m('):
                        thunks.index('/* -282: AddTask(')]
     lifecycle += re.search(r'^#define ML_NATIVE.*$', thunks, re.M)[0] + '\n'

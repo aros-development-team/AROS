@@ -180,6 +180,7 @@ struct M68KTaskState {
 
 #include "constants.inc"
 #include "iomap.inc"
+#include "console_window.h"
 
 struct M68KEmuContext {
     UBYTE *mem;
@@ -200,6 +201,8 @@ struct M68KEmuContext {
     BOOL shadow_full_logged;
     UWORD num_libs;
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    UWORD num_console_units;
+    BOOL console_blocks[4];
     struct M68KChild *held_children;
     struct M68KHoldWaiter *hold_exiting;
     BOOL eng_kept;
@@ -464,7 +467,12 @@ static DevReqState *req_state(struct IORequest *io)
 }
 
 static struct Device g_dev_timer, g_dev_console, g_dev_clip, g_dev_audio;
+#include "console_heap.h"
+#define M68KEmu_HeapAlloc console_heap_alloc
+#define M68KEmu_HeapFree console_heap_free
 static struct Unit g_unit_real;
+static struct ConUnit console_units[32];
+static int native_window;
 static BOOL g_next_open_ignore_abort = FALSE;
 static BOOL g_next_open_null_unit = FALSE;
 static int  g_next_open_abort_delay = 0;
@@ -506,12 +514,17 @@ static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
     if (!strcmp(name, "timer.device"))
         io->io_Device = &g_dev_timer;
     else if (!strcmp(name, "console.device"))
+    {
+        assert(!unit && ((struct IOStdReq *)io)->io_Data == &native_window);
         io->io_Device = &g_dev_console;
+    }
     else if (!strcmp(name, "audio.device"))
         io->io_Device = &g_dev_audio;
     else
         io->io_Device = &g_dev_clip;
     io->io_Unit = g_next_open_null_unit ? NULL : &g_unit_real;
+    if (io->io_Device == &g_dev_console)
+        io->io_Unit = (struct Unit *)&console_units[g_nreqs - 1];
     io->io_Error = 0;
     g_next_open_ignore_abort = FALSE;
     g_next_open_null_unit = FALSE;
@@ -886,13 +899,6 @@ static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
 { (void)ctx; (void)task; abort(); }
 
 /* One owned shadow. Alias handling has its own lifecycle fixture. */
-struct M68KStructLayout { UWORD shadow_type; };
-static const struct M68KStructLayout *shadow_find_layout(const char *name)
-{
-    static const struct M68KStructLayout layout = { 193 };
-    assert(!strcmp(name, "MsgPort"));
-    return &layout;
-}
 static void DeleteMsgPort(struct MsgPort *port)
 {
     assert(list_is_empty(&port->mp_MsgList));
@@ -902,8 +908,14 @@ static void msgport_invalidate_aliases(struct M68KEmuContext *ctx,
                                        const struct M68KStructLayout *layout,
                                        const struct MsgPort *port)
 {
-    assert(ctx->num_shadows == 1 && ctx->shadow_map[0].native_ptr == port);
-    ctx->num_shadows = 0;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].native_ptr == port)
+        {
+            assert(ctx->shadow_map[i].type == layout->shadow_type);
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            return;
+        }
+    abort();
 }
 
 static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
@@ -1003,6 +1015,12 @@ static ULONG open_dev(struct M68KEmuContext *ctx, ULONG io_addr, ULONG port_addr
     snprintf((char *)(ctx->mem + name_addr), 64, "%s", name);
     memset(ctx->mem + io_addr, 0, 64);
     m68k_write32(ctx, io_addr + IO_REPLYPORT, port_addr);
+    if (!strcmp(name, "console.device"))
+    {
+        if (!shadow_lookup(ctx, 0xe000))
+            shadow_register(ctx, 0xe000, &native_window, 1);
+        m68k_write32(ctx, io_addr + IO_DATA, 0xe000);
+    }
     memset(&cpu, 0, sizeof(cpu));
     cpu.a[0] = name_addr;
     cpu.a[1] = io_addr;

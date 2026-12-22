@@ -128,6 +128,7 @@ struct InputEvent {
 };
 
 #include "io_copy_map.inc"
+#include "console_window.h"
 struct M68KChild;
 struct M68KHoldWaiter {
     struct M68KHoldWaiter *next;
@@ -137,9 +138,13 @@ struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size;
     struct { ULONG depth; } gil;
-    BOOL eng_kept, trace_calls, trace_end;
+    BOOL eng_kept, trace_calls, trace_end, faulted;
     char program_name[32];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    UWORD num_console_units;
+    BOOL console_blocks[4];
+    struct M68KSysRequestText *sysrequest_texts;
+    struct Message *wb_startup;
     struct M68KChild *held_children;
     struct M68KHoldWaiter *hold_exiting;
     struct MsgPort *retired_twins;
@@ -149,13 +154,15 @@ struct M68KEmuContext {
     UWORD num_owned_ports;
     ULONG pubports[4];
     ULONG num_shadows;
-    struct { ULONG m68k_addr; UWORD type; APTR native_ptr; } shadow_map[32];
+    struct { ULONG m68k_addr; UWORD type; APTR native_ptr; BOOL saved_addr_only; } shadow_map[32];
 };
 struct M68KThunkEntry {
     int vector;
     IPTR (*handler)(struct M68KEmuContext *, void *);
 };
 struct Cpu { ULONG a[2], d[2]; };
+
+#include "console_heap.h"
 
 static unsigned checks, failures;
 #define CHECK(test, what) do { \
@@ -169,11 +176,23 @@ enum { LEDGER = 128 };
 static void *live[LEDGER];
 static unsigned live_count, bad_frees, fail_allocation;
 
+/* Reserve freed requests for deterministic reuse, in this order. */
+static APTR recycle_request[2], recycled_request[2];
+
 static APTR AllocVec(size_t size, ULONG flags)
 {
     if (fail_allocation && !--fail_allocation)
         return NULL;
-    void *p = calloc(1, size);
+    void *p;
+    const unsigned next = !recycled_request[0];
+    if (recycled_request[next] && size == sizeof(struct IOStdReq))
+    {
+        p = recycled_request[next];
+        recycled_request[next] = NULL;
+        memset(p, 0, size);
+    }
+    else
+        p = calloc(1, size);
 
     if (!p || live_count == LEDGER)
         abort();
@@ -189,7 +208,14 @@ static void FreeVec(APTR p)
         if (live[i] == p)
         {
             live[i] = live[--live_count];
-            free(p);
+            const unsigned n = p != recycle_request[0];
+            if (p == recycle_request[n])
+            {
+                recycled_request[n] = p;
+                recycle_request[n] = NULL;
+            }
+            else
+                free(p);
             return;
         }
     bad_frees++;
@@ -385,7 +411,13 @@ static void SubTime(const struct timeval *d, const struct timeval *s) {}
 static LONG CmpTime(const struct timeval *d, const struct timeval *s) { return 0; }
 static void GetSysTime(struct timeval *t) { memset(t, 0, sizeof(*t)); }
 static ULONG ReadEClock(struct EClockVal *e) { memset(e, 0, sizeof(*e)); return 0; }
-static LONG RawKeyConvert(const struct InputEvent *event, STRPTR str, LONG len, APTR map) { return 0; }
+static LONG RawKeyConvert(const struct InputEvent *event, STRPTR str, LONG len, const void *map)
+{
+    if (len != 1 || map)
+        abort();
+    *str = 'k';
+    return 1;
+}
 
 /* Handler installation is outside this fixture: count removals by open. */
 static unsigned handler_removals;
@@ -409,10 +441,15 @@ static const ULONG device_bases[DEVICES] = { 0x200, 0x240, 0x280, 0x2c0, 0x300, 
 static const ULONG device_actual[DEVICES] = { 0, 7, 9, 0, 13, 0 };
 static struct Device devices[DEVICES];
 static struct Unit units[DEVICES];
+static struct ConUnit console_units[4];
+static BOOL console_live[4];
 static BOOL set_up[DEVICES];
 static unsigned opens[DEVICES], closes[DEVICES], begins, aborts;
 static unsigned closed_in_flight, freed_io_calls, bad_waits;
 static struct IORequest *last_begin;
+static APTR open_window;
+static ULONG open_unit;
+static unsigned console_calls;
 static BOOL ignore_abort, reads_wait;
 static struct IORequest *in_flight[8];
 
@@ -466,7 +503,15 @@ static LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
 {
     int i = device_named(name);
 
-    if (i < 0 || (i != TIMER && unit && !(i == CONSOLE && unit == (ULONG)-1)) ||
+    if (i == CONSOLE)
+    {
+        console_calls++;
+        open_window = ((struct IOStdReq *)io)->io_Data;
+        open_unit = unit;
+        if (unit != (ULONG)-1 && unit != 0 && unit != 1 && unit != 3)
+            return IOERR_OPENFAIL;
+    }
+    if (i < 0 || (i != TIMER && i != CONSOLE && unit) ||
         (i == CLIPBOARD && io->io_Message.mn_Length < sizeof(struct IOClipReq)))
         return IOERR_OPENFAIL;
     io->io_Device = &devices[i];
@@ -474,6 +519,55 @@ static LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
     io->io_Unit = i == TIMER || i == AUDIO ? (struct Unit *)(IPTR)unit : &units[i];
     if (i == CONSOLE && unit == (ULONG)-1)
         io->io_Unit = (struct Unit *)(intptr_t)-1;
+    else if (i == CONSOLE)
+    {
+        unsigned n = 0;
+        while (n < 4 && console_live[n])
+            n++;
+        if (n == 4)
+            abort();
+        console_live[n] = TRUE;
+        struct ConUnit *u = &console_units[n];
+        memset(u, 0, sizeof(*u));
+        u->cu_Window = open_window;
+        u->cu_XMax = 79;
+        u->cu_YMax = 24;
+        u->cu_XRSize = 8;
+        u->cu_YRSize = 16;
+        u->cu_XROrigin = 4;
+        u->cu_YROrigin = 12;
+        u->cu_XRExtant = 0x1234;
+        u->cu_YRExtant = 0x2345;
+        u->cu_XMinShrink = 0x3456;
+        u->cu_YMinShrink = 0x4567;
+        u->cu_XCCP = 0x5678;
+        u->cu_YCCP = 0x6789;
+        for (unsigned j = 0; j < MAXTABS; j++)
+            u->cu_TabStops[j] = 0x1200 + j;
+        u->cu_Mask = -2;
+        u->cu_FgPen = 7;
+        u->cu_BgPen = 8;
+        u->cu_AOLPen = 9;
+        u->cu_DrawMode = 10;
+        u->cu_Obsolete1 = 11;
+        u->cu_Obsolete2 = open_window;
+        for (unsigned j = 0; j < 8; j++)
+            u->cu_Minterms[j] = 0x80 + j;
+        u->cu_AlgoStyle = 0x91;
+        u->cu_TxFlags = 0x92;
+        u->cu_TxHeight = 0x102;
+        u->cu_TxWidth = 0x203;
+        u->cu_TxBaseline = 0x304;
+        u->cu_TxSpacing = -3;
+        for (unsigned j = 0; j < 3; j++)
+        {
+            u->cu_Modes[j] = 0x40 + j;
+            u->cu_RawEvents[j] = 0x60 + j;
+        }
+        u->cu_KeyMapStruct.km_LoCapsable = (const UBYTE *)open_window;
+        u->cu_Font = (struct TextFont *)open_window;
+        io->io_Unit = (struct Unit *)u;
+    }
     opens[i]++;
     return 0;
 }
@@ -501,6 +595,13 @@ static void CloseDevice(struct IORequest *io)
     if (!CheckIO(io) || take_in_flight(io))
         closed_in_flight++;
     closes[device_of(io)]++;
+    if (device_of(io) == CONSOLE && io->io_Unit != (struct Unit *)(intptr_t)-1)
+    {
+        const unsigned n = (unsigned)((struct ConUnit *)io->io_Unit - console_units);
+        if (n >= 4 || !console_live[n])
+            abort();
+        console_live[n] = FALSE;
+    }
 }
 
 /* The device finishes a request it kept. */
@@ -661,6 +762,13 @@ static void BeginIO(struct IORequest *io)
        would remove a node that is on no list. */
     if (dev == CONSOLE && io->io_Command == CMD_READ)
         CHECK(lock_held, "no peer can abort a console read before it is queued");
+    if (dev == CONSOLE && io->io_Command == CMD_WRITE)
+    {
+        struct ConUnit *u = (struct ConUnit *)io->io_Unit;
+        u->cu_XCP += 3;
+        u->cu_YCP++;
+        u->cu_FgPen = 5;
+    }
     if ((dev == TIMER && io->io_Command == TR_ADDREQUEST) ||
         (dev != TIMER && io->io_Command == read_command(dev) && reads_wait))
     {
@@ -745,8 +853,6 @@ BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
 { (void)ctx; (void)port; return FALSE; }
 
-#include "io_copy_bridge.inc"
-
 /* ---- the program ---- */
 
 #define NAMES 0x100
@@ -757,6 +863,7 @@ static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
 #define REQ3 0x5c0
 #define COPY 0x620
 #define COPY2 0x680
+#define WIN 0x800
 #define BUFFER 0xc00
 #define POOL 0x1000
 #define TR_SIZE 40
@@ -776,7 +883,6 @@ static BOOL m68k_write_allowed(const struct M68KEmuContext *ctx, ULONG addr)
 {
     return m68k_in_mem(ctx, addr, 4);
 }
-struct M68KStructLayout { UWORD shadow_type, m68k_size; };
 static unsigned request_frees;
 /* The fixture frees adjacent program blocks in reverse allocation order.
    As in the bridge heap, each size word includes the eight-byte header. */
@@ -784,6 +890,8 @@ static unsigned request_frees;
 static ULONG heap_next;
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG flags)
 {
+    if (size == 296)
+        return console_heap_alloc(ctx, size, flags);
     ULONG block = HEAP_HEADER + ((size + 7) & ~7U);
     ULONG addr = heap_next + HEAP_HEADER;
     if (!m68k_in_mem(ctx, heap_next, block))
@@ -794,8 +902,13 @@ static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG fla
         memset(ctx->mem + addr, 0, size);
     return addr;
 }
-static void M68KEmu_HeapFree(const struct M68KEmuContext *ctx, ULONG addr, ULONG size)
+static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 {
+    if (size == 296)
+    {
+        console_heap_free(ctx, addr, size);
+        return;
+    }
     if (addr == PORT)
     {
         CHECK(size == 34, "free the owned port shadow");
@@ -808,17 +921,23 @@ static void M68KEmu_HeapFree(const struct M68KEmuContext *ctx, ULONG addr, ULONG
     if (addr == COPY && (size == TR_SIZE || size == STD_SIZE))
         request_frees++;
 }
-static const struct M68KStructLayout *shadow_find_layout(const char *name)
-{
-    static const struct M68KStructLayout port = {193, 34};
-    return !strcmp(name, "MsgPort") ? &port : NULL;
-}
+
+struct Window { APTR UserPort, WScreen; struct Image *CheckMark; ULONG Flags; };
+#include "io_copy_bridge.inc"
+
 static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, APTR p)
 {
     return shadow_register(ctx, PORT, p, layout->shadow_type);
 }
-static void shadow_destroy(const struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, ULONG addr)
+static void shadow_destroy(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout,
+                           ULONG addr)
 {
+    for (ULONG i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr)
+        {
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            return;
+        }
     abort();
 }
 static BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG addr)
@@ -852,6 +971,7 @@ static void reset(struct M68KEmuContext *ctx, struct Cpu *cpu)
     task_stopped = FALSE;
     lock_held = TRUE;
     begins = aborts = delays = handler_removals = 0;
+    console_calls = 0;
     delay_hook = NULL;
     fail_allocation = request_frees = 0;
     ignore_abort = reads_wait = FALSE;
@@ -871,13 +991,17 @@ static void finish_with_owner(struct M68KEmuContext *ctx, const char *what, cons
     for (ULONG i = 0; i < ctx->num_shadows; i++)
         if (is_live(ctx->shadow_map[i].native_ptr))
             twins++;
-    CHECK(live_count == twins, what);
+    CHECK(live_count == twins && !recycle_request[0] && !recycled_request[0] &&
+          !recycle_request[1] && !recycled_request[1], what);
     CHECK(clipboard.owner == owner && clipboard.unit_locks == (owner ? 1 : 0),
           "clipboard lock owner and depth at close");
+    CHECK(!ctx->num_console_units && !memchr(ctx->console_blocks, 1, sizeof(ctx->console_blocks)) &&
+          !memchr(console_live, 1, sizeof(console_live)), "all console copies and native units freed");
     CHECK(bad_frees == 0 && freed_io_calls == 0 && closed_in_flight == 0 &&
           bad_waits == 0 && bad_unlinks == 0, "nothing is freed twice or used after free");
     for (ULONG i = 0; i < ctx->num_shadows; i++)
-        FreeVec(ctx->shadow_map[i].native_ptr);
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN)
+            FreeVec(ctx->shadow_map[i].native_ptr);
     ctx->num_shadows = 0;
 }
 
@@ -1017,11 +1141,17 @@ static void test_equal_opens(void)
     finish(&ctx, "equal opens release all bindings");
 }
 
+struct Image { int unused; };
+struct DrawInfo { struct Image *dri_CheckMark; };
+static struct Window native_window, second_window;
+
 static void test_copy_reuse(void)
 {
     struct M68KEmuContext ctx;
     struct Cpu cpu;
     reset(&ctx, &cpu);
+    shadow_register(&ctx, WIN, &native_window, 1);
+    m68k_write32(&ctx, REQ2 + IO_DATA, WIN);
     CHECK(!open_device(&ctx, &cpu, TIMER, REQ, UNIT_MICROHZ, PORT) &&
           !open_device(&ctx, &cpu, CONSOLE, REQ2, 0, PORT2), "open different devices");
     copy_request(&ctx, COPY, REQ, TR_SIZE);
@@ -2344,7 +2474,7 @@ static void test_peer_takes_awaited_reply(void)
     struct Cpu cpu, peer = { 0 };
 
     reset(&ctx, &cpu);
-    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, 0, PORT), "open console.device");
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open console.device");
     copy_request(&ctx, COPY, REQ, STD_SIZE);
     peer_ctx = &ctx;
     peer_cpu = &peer;
@@ -2373,6 +2503,469 @@ static void test_peer_takes_awaited_reply(void)
     finish(&ctx, "shared replies leave nothing behind");
 }
 
+static unsigned windows_closed, units_at_close, strips_detached;
+
+static void strip_detach_window(const struct M68KEmuContext *ctx, const struct Window *w) { strips_detached++; }
+/* The message copies are outside this fixture. Keep the port checks. */
+static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Window *w,
+                                 struct MsgPort *port, BOOL closing)
+{
+    ULONG mp = m68k_read32(ctx, mw + 86);   /* UserPort */
+    if (!mp) w->UserPort = NULL;
+    if (mp && port && !m68k_devices_detach_port(ctx, port)) return FALSE;
+    if (closing && mp && port) shadow_destroy(ctx, shadow_find_layout("MsgPort"), mp);
+    return TRUE;
+}
+static ULONG idcmp_head(const struct M68KEmuContext *ctx, const struct MsgPort *port, BOOL take) { return 0; }
+static void idcmp_collected(const struct M68KEmuContext *ctx, ULONG mi) {}
+static struct DrawInfo *GetScreenDrawInfo(const void *screen) { return NULL; }
+static void FreeScreenDrawInfo(const void *screen, const struct DrawInfo *info) { abort(); }
+static void image_free(const struct Image *image) { abort(); }
+static void grow_forget(const struct M68KEmuContext *ctx, const struct Window *w) {}
+static void requesters_close_window(const struct M68KEmuContext *ctx, ULONG addr) {}
+static void CloseWindow(const struct Window *w)
+{
+    windows_closed++;
+    units_at_close = closes[CONSOLE];
+}
+#define WFLG_RMBTRAP 1
+#define WFLG_REPORTMOUSE 2
+#define AROS_ATOMIC_OR(field, mask) ((field) |= (mask))
+#define AROS_ATOMIC_AND(field, mask) ((field) &= (mask))
+static void m68k_screen_bitmap_flush(const struct M68KEmuContext *ctx) {}
+static void (*wait_hook)(void);
+static ULONG m68k_port_wait(const struct M68KEmuContext *ctx, ULONG addr) { abort(); }
+static struct Message *WaitPort(const struct MsgPort *port) { abort(); }
+static ULONG m68k_wait_sigs(const struct M68KEmuContext *ctx, ULONG mask)
+{
+    if (wait_hook)
+        wait_hook();
+    else if (console_live[0])
+        console_units[0].cu_YMax = 39;
+    else
+        abort();
+    return mask;
+}
+struct IntuiMessage { struct Message ExecMessage; };
+struct NotifyMessage { struct Message message; ULONG nm_Class, nm_Code; };
+#define NOTIFY_CLASS 1
+#define NOTIFY_CODE 2
+static BOOL m68k_port_is_68k(const struct M68KEmuContext *ctx, ULONG addr) { return FALSE; }
+static ULONG m68k_port_getmsg(const struct M68KEmuContext *ctx, ULONG addr) { abort(); }
+static ULONG m68k_msg_from_native(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
+static ULONG m68k_wbstartup_in(const struct M68KEmuContext *ctx, const struct Message *msg) { abort(); }
+static ULONG notifymsg_to_m68k(const struct M68KEmuContext *ctx, const struct NotifyMessage *msg) { abort(); }
+static ULONG imsg_to_m68k(const struct M68KEmuContext *ctx, const struct IntuiMessage *msg) { abort(); }
+struct M68KSysRequestText { struct M68KSysRequestText *next; ULONG window; };
+static void free_sysrequest_text(const struct M68KSysRequestText *texts) { abort(); }
+static const struct Window *requester = &native_window;
+static void FreeSysRequest(const struct Window *w)
+{
+    CHECK(w == requester, "free the mapped requester");
+    windows_closed++;
+    units_at_close = closes[CONSOLE];
+}
+#include "console_thunks.inc"
+
+static void test_console_open(void)
+{
+    struct M68KEmuContext ctx, other = {0};
+    struct Cpu cpu;
+    int foreign_window;
+    const ULONG invalid[] = { 0, (ULONG)-1, WIN + 4, WIN + 8, WIN + 12 };
+    const ULONG numbers[] = { 0, 1, 3 };
+
+    reset(&ctx, &cpu);
+    shadow_register(&other, WIN + 8, &foreign_window, 1);
+    shadow_register(&ctx, WIN + 12, &task, 2);
+    shadow_register(&ctx, WIN, &native_window, 1);
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    {
+        m68k_write32(&ctx, REQ + IO_DATA, invalid[i]);
+        m68k_write32(&ctx, REQ + IO_DEVICE, 123);
+        m68k_write32(&ctx, REQ + IO_UNIT, 456);
+        CHECK(open_device(&ctx, &cpu, CONSOLE, REQ, 0, PORT) == IOERR_OPENFAIL &&
+              !console_calls && !io_find(&ctx, REQ) &&
+              !m68k_read32(&ctx, REQ + IO_DEVICE) && !m68k_read32(&ctx, REQ + IO_UNIT) &&
+              (BYTE)memory[REQ + IO_ERROR] == IOERR_OPENFAIL &&
+              m68k_read32(&ctx, REQ + IO_DATA) == invalid[i],
+              "unknown, other-context, sentinel and non-Window addresses fail before native open");
+    }
+    m68k_write32(&ctx, REQ + IO_DATA, WIN);
+    m68k_write32(&ctx, REQ + IO_DEVICE, 123);
+    m68k_write32(&ctx, REQ + IO_UNIT, 456);
+    CHECK(open_device(&ctx, &cpu, CONSOLE, REQ, 2, 0) == IOERR_OPENFAIL &&
+          console_calls == 1 && open_unit == 2 && open_window == &native_window &&
+          !live_count && !io_find(&ctx, REQ) && !closes[CONSOLE] &&
+          !m68k_read32(&ctx, REQ + IO_DEVICE) && !m68k_read32(&ctx, REQ + IO_UNIT) &&
+          (BYTE)memory[REQ + IO_ERROR] == IOERR_OPENFAIL && m68k_read32(&ctx, REQ + IO_DATA) == WIN,
+          "native unit rejection releases the request and its private port");
+    m68k_write32(&ctx, REQ + IO_DATA, 0xdeadbeef);
+    CHECK(open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT) == 0 &&
+          open_unit == (ULONG)-1 && !open_window && !ctx.num_console_units &&
+          m68k_read32(&ctx, REQ + IO_UNIT) == (ULONG)-1 &&
+          m68k_read32(&ctx, REQ + IO_DATA) == 0xdeadbeef, "library ignores io_Data");
+    close_device(&ctx, &cpu, REQ);
+    m68k_write32(&ctx, REQ + IO_DATA, WIN);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT) && !open_window,
+          "the library unit ignores even a valid Window address");
+    close_device(&ctx, &cpu, REQ);
+    const ULONG short_req = sizeof(memory) - 32;
+    CHECK(open_device(&ctx, &cpu, CONSOLE, short_req, 0, PORT) == IOERR_OPENFAIL &&
+          !open_device(&ctx, &cpu, CONSOLE, short_req, (ULONG)-1, PORT) && !open_window,
+          "only the library unit can open without space for io_Data");
+    close_device(&ctx, &cpu, short_req);
+    for (unsigned i = 0; i < sizeof(numbers) / sizeof(*numbers); i++)
+    {
+        m68k_write32(&ctx, REQ + IO_DATA, WIN);
+        CHECK(open_device(&ctx, &cpu, CONSOLE, REQ, numbers[i], PORT) == 0 &&
+              open_unit == numbers[i] && open_window == &native_window &&
+              m68k_read32(&ctx, REQ + IO_DATA) == WIN, "native open receives the Window twin");
+        copy_request(&ctx, COPY, REQ, STD_SIZE);
+        command(&ctx, COPY, CMD_READ);
+        m68k_write32(&ctx, COPY + IO_DATA, BUFFER);
+        m68k_write32(&ctx, COPY + IO_LENGTH, 1);
+        reads_wait = TRUE;
+        send_io(&ctx, &cpu, COPY);
+        CHECK(last_begin && !CheckIO(last_begin) &&
+              last_begin->io_Unit == io_find(&ctx, REQ)->native->io_Unit &&
+              ((struct IOStdReq *)last_begin)->io_Data == memory + BUFFER,
+              "the copy reads bytes from the same native unit");
+        if (last_begin && !CheckIO(last_begin))
+        {
+            struct IORequest *pending = last_begin;
+            struct IOStdReq *read = (struct IOStdReq *)pending;
+            command(&ctx, REQ, CMD_WRITE);
+            m68k_write32(&ctx, REQ + IO_DATA, BUFFER + 8);
+            m68k_write32(&ctx, REQ + IO_LENGTH, 1);
+            memory[BUFFER + 8] = '?';
+            CHECK(do_io(&ctx, &cpu, REQ) == 0 && last_begin != pending &&
+                  last_begin->io_Unit == pending->io_Unit && !CheckIO(pending),
+                  "the owner can write while the copy waits for a key");
+            *(UBYTE *)read->io_Data = 'k';
+            read->io_Actual = 1;
+            complete(pending, 0);
+        }
+        CHECK(wait_io(&ctx, &cpu, COPY) == 0 && memory[BUFFER] == 'k' &&
+              m68k_read32(&ctx, COPY + IO_ACTUAL) == 1, "read completes on the copy");
+        last_begin = NULL;
+        close_device(&ctx, &cpu, REQ);
+    }
+    finish(&ctx, "console opens release their requests");
+}
+
+static void test_console_close(BOOL stall)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    windows_closed = units_at_close = strips_detached = 0;
+    shadow_register(&ctx, WIN, &native_window, 1);
+    shadow_register(&ctx, WIN + 256, &second_window, 1);
+    m68k_write32(&ctx, REQ + IO_DATA, WIN);
+    m68k_write32(&ctx, REQ2 + IO_DATA, WIN + 256);
+    m68k_write32(&ctx, REQ3 + IO_DATA, WIN);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ3, 3, PORT) &&
+          !open_device(&ctx, &cpu, CONSOLE, REQ2, 0, PORT2) &&
+          !open_device(&ctx, &cpu, CONSOLE, REQ, 1, PORT), "open units on separate windows");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    command(&ctx, COPY, CMD_READ);
+    m68k_write32(&ctx, COPY + IO_DATA, BUFFER);
+    m68k_write32(&ctx, COPY + IO_LENGTH, 1);
+    reads_wait = TRUE;
+    ignore_abort = stall;
+    send_io(&ctx, &cpu, COPY);
+    CHECK(last_begin && !CheckIO(last_begin), "copied read pending before window close");
+    /* A program can reuse io_Data before it closes the window. */
+    m68k_write32(&ctx, REQ + IO_DATA, BUFFER + 8);
+    m68k_write32(&ctx, m68k_read32(&ctx, REQ + IO_UNIT) + 34, WIN + 256);
+    cpu.a[0] = WIN;
+    thunk_intuition_CloseWindow(&ctx, &cpu);
+    if (stall)
+    {
+        CHECK(!windows_closed && !strips_detached && closes[CONSOLE] == 1 &&
+              !io_find(&ctx, REQ3) && io_find(&ctx, REQ) &&
+              shadow_lookup(&ctx, WIN) == &native_window && io_find(&ctx, COPY) &&
+              delays == IO_DRAIN_TICKS, "one unit closed before the stall, the window stays open");
+        ignore_abort = FALSE;
+        thunk_intuition_CloseWindow(&ctx, &cpu);
+    }
+    CHECK(aborts && (BYTE)memory[COPY + IO_ERROR] == IOERR_ABORTED &&
+          memory[COPY + IO_MSGTYPE] == NT_FREEMSG &&
+          IsListEmpty(&((struct MsgPort *)shadow_lookup(&ctx, PORT))->mp_MsgList),
+          "the pending read was aborted and its reply collected");
+    CHECK(windows_closed == 1 && units_at_close == 2 && !shadow_lookup(&ctx, WIN) &&
+          !io_find(&ctx, REQ) && !io_find(&ctx, REQ3) && !io_find(&ctx, COPY) &&
+          io_find(&ctx, REQ2), "only this window's units closed before native CloseWindow");
+    close_device(&ctx, &cpu, REQ);
+    close_device(&ctx, &cpu, COPY);
+    CHECK(closes[CONSOLE] == 2, "late closes are harmless");
+    CHECK(do_io(&ctx, &cpu, COPY) == IOERR_NOCMD, "the retired copy cannot submit again");
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "window close releases the copied read");
+}
+
+static void open_console_window(struct M68KEmuContext *ctx, struct Cpu *cpu)
+{
+    reset(ctx, cpu);
+    windows_closed = units_at_close = strips_detached = 0;
+    shadow_register(ctx, WIN, &native_window, 1);
+    m68k_write32(ctx, REQ + IO_DATA, WIN);
+    CHECK(!open_device(ctx, cpu, CONSOLE, REQ, 0, PORT), "open window unit");
+}
+
+static void pending_read(struct M68KEmuContext *ctx, struct Cpu *cpu, ULONG addr)
+{
+    command(ctx, addr, read_command(m68k_read32(ctx, addr + IO_DEVICE) == device_bases[KEYBOARD] ?
+                                    KEYBOARD : CONSOLE));
+    m68k_write32(ctx, addr + IO_DATA, BUFFER);
+    m68k_write32(ctx, addr + IO_LENGTH, 1);
+    reads_wait = TRUE;
+    send_io(ctx, cpu, addr);
+    CHECK(last_begin && !CheckIO(last_begin), "read waits for input");
+}
+
+static void peer_frees_requester(void)
+{
+    delay_hook = NULL;
+    CHECK(wait_io(peer_ctx, peer_cpu, REQ) == IOERR_ABORTED, "peer collects the requester read");
+    peer_cpu->a[0] = WIN;
+    thunk_intuition_FreeSysRequest_m(peer_ctx, peer_cpu);
+}
+
+static void test_console_requester(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    open_console_window(&ctx, &cpu);
+    pending_read(&ctx, &cpu, REQ);
+    cpu.a[0] = WIN;
+    ignore_abort = TRUE;
+    CHECK(!thunk_intuition_FreeSysRequest_m(&ctx, &cpu) && !windows_closed &&
+          !closes[CONSOLE] && io_find(&ctx, REQ) && shadow_lookup(&ctx, WIN) == &native_window,
+          "FreeSysRequest leaves a busy requester mapped");
+    ignore_abort = FALSE;
+    CHECK(!thunk_intuition_FreeSysRequest_m(&ctx, &cpu) && windows_closed == 1 &&
+          units_at_close == 1 && !io_find(&ctx, REQ) && !shadow_lookup(&ctx, WIN),
+          "retry drains the read and closes the unit before freeing the requester");
+    finish(&ctx, "requester released after retry");
+
+    struct Cpu peer = { 0 };
+    open_console_window(&ctx, &cpu);
+    pending_read(&ctx, &peer, REQ);
+    io_find(&ctx, REQ)->waiting = TRUE;
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    delay_hook = peer_frees_requester;
+    cpu.a[0] = WIN;
+    thunk_intuition_FreeSysRequest_m(&ctx, &cpu);
+    CHECK(!delay_hook && windows_closed == 1 && units_at_close == 1 &&
+          !shadow_lookup(&ctx, WIN), "peer free during drain prevents a second free");
+    finish(&ctx, "peer released the requester");
+}
+
+/* A second device can keep the Window's UserPort busy after the console
+   has drained. Retry without closing the same unit twice. */
+static void test_console_userport(BOOL sysrequest)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    windows_closed = units_at_close = strips_detached = 0;
+    struct MsgPort *port = CreateMsgPort();
+    struct Window w = { .UserPort = port };
+    shadow_register(&ctx, WIN, &w, 1);
+    shadow_register(&ctx, PORT, port, 4);
+    m68k_write32(&ctx, WIN + M68K_WIN_USERPORT, PORT);
+    m68k_write32(&ctx, REQ + IO_DATA, WIN);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, 0, PORT) &&
+          !open_device(&ctx, &cpu, KEYBOARD, REQ2, 0, PORT), "share the Window's UserPort");
+    pending_read(&ctx, &cpu, REQ);
+    pending_read(&ctx, &cpu, REQ2);
+    IPTR (*const close)(struct M68KEmuContext *, void *) =
+        sysrequest ? thunk_intuition_FreeSysRequest_m : thunk_intuition_CloseWindow;
+    requester = &w;
+    cpu.a[0] = WIN;
+    close(&ctx, &cpu);
+    CHECK(!windows_closed && !strips_detached && closes[CONSOLE] == 1 &&
+          !ctx.num_console_units && !io_find(&ctx, REQ) && aborts == 1 &&
+          shadow_lookup(&ctx, WIN) == &w && shadow_lookup(&ctx, PORT) == port &&
+          !CheckIO(last_begin), "the keyboard keeps the UserPort and Window live");
+    complete(last_begin, 0);
+    close(&ctx, &cpu);
+    requester = &native_window;
+    CHECK(windows_closed == 1 && strips_detached == !sysrequest && closes[CONSOLE] == 1 &&
+          !shadow_lookup(&ctx, PORT) && !shadow_lookup(&ctx, WIN) &&
+          !io_find(&ctx, REQ2)->native->io_Message.mn_ReplyPort &&
+          IsListEmpty(&port->mp_MsgList), "retry detaches the completed keyboard reply");
+    DeleteMsgPort(port);
+    CHECK(!wait_io(&ctx, &cpu, REQ2), "the saved keyboard result survives port deletion");
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "shared UserPort released after retry");
+}
+
+/* Model the interval in which the peer has released the program lock
+   for WaitIO, or has finished a quick DoIO and is waiting for the lock. */
+enum peer_action { CLOSE_DEVICE, CLOSE_WINDOW, FINISH_WRITE, REOPEN_ORIGINAL, REOPEN_COPY, REOPEN_BOTH };
+static enum peer_action action;
+static void peer_finishes_io(void)
+{
+    delay_hook = NULL;
+    CHECK(!windows_closed && !closes[CONSOLE], "close waits for the peer");
+    if (action == FINISH_WRITE)
+    {
+        io_find(peer_ctx, REQ)->waiting = FALSE;
+        return;
+    }
+    peer_result = wait_io(peer_ctx, peer_cpu, action == REOPEN_ORIGINAL ? REQ : COPY);
+    if (action >= REOPEN_ORIGINAL)
+    {
+        const struct M68KIoMap *slot = io_find(peer_ctx, REQ), *copy = io_find(peer_ctx, COPY);
+        struct IORequest *io = slot->native, *copied = action == REOPEN_BOTH ? copy->native : NULL;
+        recycle_request[0] = io;
+        recycle_request[1] = copied;
+        close_device(peer_ctx, peer_cpu, REQ);
+        m68k_write32(peer_ctx, REQ + IO_DATA, WIN + 256);
+        CHECK(!open_device(peer_ctx, peer_cpu, CONSOLE, REQ, 0, PORT) &&
+              io_find(peer_ctx, REQ) == slot && slot->native == io,
+              "peer reuses the slot and both request addresses on another window");
+        if (action == REOPEN_BOTH)
+            copy_request(peer_ctx, COPY, REQ, STD_SIZE);
+        pending_read(peer_ctx, peer_cpu, action == REOPEN_BOTH ? COPY : REQ);
+        CHECK(action != REOPEN_BOTH || (io_find(peer_ctx, COPY) == copy && copy->native == copied),
+              "the new copy reuses the old copy's slot and allocation");
+    }
+    else if (action == CLOSE_DEVICE)
+        close_device(peer_ctx, peer_cpu, REQ);
+    else
+    {
+        peer_cpu->a[0] = WIN;
+        thunk_intuition_CloseWindow(peer_ctx, peer_cpu);
+    }
+}
+
+static void test_console_peer(enum peer_action what)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    open_console_window(&ctx, &cpu);
+    if (what == FINISH_WRITE)
+    {
+        command(&ctx, REQ, CMD_WRITE);
+        m68k_write32(&ctx, REQ + IO_DATA, BUFFER);
+        m68k_write32(&ctx, REQ + IO_LENGTH, 1);
+        CHECK(!do_io(&ctx, &peer, REQ), "peer writes synchronously");
+        io_find(&ctx, REQ)->waiting = TRUE;
+    }
+    else if (what == REOPEN_ORIGINAL)
+    {
+        pending_read(&ctx, &peer, REQ);
+        io_find(&ctx, REQ)->waiting = TRUE;
+    }
+    else
+    {
+        copy_request(&ctx, COPY, REQ, STD_SIZE);
+        pending_read(&ctx, &peer, COPY);
+        io_find(&ctx, COPY)->waiting = TRUE;
+    }
+    if (what >= REOPEN_ORIGINAL)
+        shadow_register(&ctx, WIN + 256, &second_window, 1);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    peer_result = 0;
+    action = what;
+    delay_hook = peer_finishes_io;
+    cpu.a[0] = WIN;
+    thunk_intuition_CloseWindow(&ctx, &cpu);
+    if (what >= REOPEN_ORIGINAL)
+    {
+        const struct M68KIoMap *m = io_find(&ctx, REQ), *copy = io_find(&ctx, COPY);
+        const struct M68KIoMap *reader = what == REOPEN_BOTH ? copy : m;
+        CHECK(delays == 1 && !delay_hook && peer_result == IOERR_ABORTED &&
+              windows_closed == 1 && units_at_close == 1 && closes[CONSOLE] == 1 &&
+              !shadow_lookup(&ctx, WIN) && shadow_lookup(&ctx, WIN + 256) == &second_window &&
+              !copy == (what != REOPEN_BOTH) && (!copy || copy->copy_owner == m) &&
+              m && m->console_window == &second_window && !m->close_deferred &&
+              reader && !reader->close_deferred && reader->queued && !CheckIO(reader->native) && aborts == 1,
+              "closing the first window leaves the second window's read pending");
+        close_device(&ctx, &peer, REQ);
+        CHECK(closes[CONSOLE] == 2 && aborts == 2, "only the peer's close aborts the new read");
+        finish(&ctx, "reopened request released");
+        return;
+    }
+    CHECK(delays == 1 && !delay_hook && windows_closed == 1 && strips_detached == 1 &&
+          units_at_close == 1 && closes[CONSOLE] == 1 && !shadow_lookup(&ctx, WIN) &&
+          !io_find(&ctx, REQ) && !io_find(&ctx, COPY), "peer and closer retire the window once");
+    CHECK(what == FINISH_WRITE ? !aborts :
+          aborts == 1 && peer_result == IOERR_ABORTED && (BYTE)memory[COPY + IO_ERROR] == IOERR_ABORTED,
+          "only a pending read is aborted and the peer collects it");
+    finish(&ctx, "peer close leaves no requests");
+}
+
+static void peer_posts_other_reply(void)
+{
+    wait_hook = NULL;
+    command(peer_ctx, REQ2, CMD_WRITE);
+    send_io(peer_ctx, peer_cpu, REQ2);
+}
+
+static void peer_closes_window(void)
+{
+    wait_hook = peer_posts_other_reply;
+    peer_cpu->a[0] = WIN;
+    thunk_intuition_CloseWindow(peer_ctx, peer_cpu);
+}
+
+static void test_console_port_wait(BOOL wait_port)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    open_console_window(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, KEYBOARD, REQ2, 0, PORT), "another device shares the port");
+    pending_read(&ctx, &cpu, REQ);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    wait_hook = peer_closes_window;
+    cpu.a[0] = PORT;
+    cpu.d[0] = 1UL << memory[PORT + 15];
+    if (wait_port)
+    {
+        CHECK(thunk_exec_WaitPort(&ctx, &cpu) == REQ2 && !wait_hook &&
+              thunk_exec_GetMsg(&ctx, &cpu) == REQ2, "WaitPort waits again for an unrelated reply");
+    }
+    else
+        CHECK(thunk_exec_Wait_m(&ctx, &cpu) == cpu.d[0] && wait_hook == peer_posts_other_reply,
+              "Wait can wake on the port signal");
+    wait_hook = NULL;
+    CHECK(windows_closed == 1 && units_at_close == 1 && aborts == 1 &&
+          (BYTE)memory[REQ + IO_ERROR] == IOERR_ABORTED && !thunk_exec_GetMsg(&ctx, &cpu) &&
+          wait_io(&ctx, &cpu, REQ) == IOERR_NOCMD, "close consumed the original read's reply");
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "port waiter leaves no requests");
+}
+
+static void test_console_convert(BOOL library)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    open_console_window(&ctx, &cpu);
+    if (library)
+        CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ2, (ULONG)-1, PORT2), "keep the library open");
+    cpu.a[0] = BUFFER;
+    cpu.a[1] = BUFFER + 32;
+    cpu.d[1] = 1;
+    CHECK(con_RawKeyConvert(&ctx, &cpu) == 1 && memory[BUFFER + 32] == 'k', "live console base");
+    cpu.a[0] = WIN;
+    thunk_intuition_CloseWindow(&ctx, &cpu);
+    cpu.a[0] = BUFFER;
+    memory[BUFFER + 32] = 0;
+    CHECK(con_RawKeyConvert(&ctx, &cpu) == (library ? 1 : (IPTR)-1) &&
+          memory[BUFFER + 32] == (library ? 'k' : 0), "conversion needs a surviving console open");
+    if (library)
+        close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "conversion leaves no console open");
+}
+
 static void test_console_keymaps(ULONG unit)
 {
     struct M68KEmuContext ctx;
@@ -2380,6 +2973,8 @@ static void test_console_keymaps(ULONG unit)
     const UWORD commands[] = { CD_ASKKEYMAP, CD_ASKDEFAULTKEYMAP, CD_SETKEYMAP, CD_SETDEFAULTKEYMAP };
     UBYTE pattern[64];
     reset(&ctx, &cpu);
+    shadow_register(&ctx, WIN, &native_window, 1);
+    m68k_write32(&ctx, REQ + IO_DATA, WIN);
     CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, unit, PORT), "open for keymap commands");
     copy_request(&ctx, COPY, REQ, STD_SIZE);
     memset(pattern, 0x5a, sizeof(pattern));
@@ -2416,6 +3011,115 @@ static void test_console_keymaps(ULONG unit)
     finish(&ctx, "keymap refusal leaves no reply behind");
 }
 
+static void test_console_unit(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    shadow_register(&ctx, WIN, &native_window, shadow_find_layout("Window")->shadow_type);
+    m68k_write32(&ctx, REQ + IO_DATA, WIN);
+    fail_console_alloc = TRUE;
+    CHECK(open_device(&ctx, &cpu, CONSOLE, REQ, 0, PORT) == IOERR_OPENFAIL &&
+          opens[CONSOLE] == 1 && closes[CONSOLE] == 1 && !ctx.num_console_units &&
+          !io_find(&ctx, REQ) && !m68k_read32(&ctx, REQ + IO_UNIT) &&
+          !m68k_read32(&ctx, REQ + IO_DEVICE) && (BYTE)memory[REQ + IO_ERROR] == IOERR_OPENFAIL,
+          "out of program memory closes the native unit and fails the open");
+    fail_console_alloc = FALSE;
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, 0, PORT), "open after allocation failure");
+    const ULONG a = m68k_read32(&ctx, REQ + IO_UNIT);
+    CHECK(m68k_in_mem(&ctx, a, 296), "ConUnit is readable in program memory");
+    if (!m68k_in_mem(&ctx, a, 296))
+        return;
+    CHECK(m68k_read32(&ctx, a + 34) == WIN &&
+          m68k_read16(&ctx, a + 42) == 79 && m68k_read16(&ctx, a + 44) == 24 &&
+          m68k_read16(&ctx, a + 46) == 8 && m68k_read16(&ctx, a + 48) == 16 &&
+          m68k_read16(&ctx, a + 50) == 4 && m68k_read16(&ctx, a + 52) == 12,
+          "window, grid, cell and origin are in 68k layout");
+    CHECK(m68k_read16(&ctx, a + 54) == 0x1234 && m68k_read16(&ctx, a + 56) == 0x2345 &&
+          m68k_read16(&ctx, a + 58) == 0x3456 && m68k_read16(&ctx, a + 60) == 0x4567 &&
+          m68k_read16(&ctx, a + 62) == 0x5678 && m68k_read16(&ctx, a + 64) == 0x6789,
+          "raster extent, minimum shrink and character cursor");
+    for (unsigned j = 0; j < 80; j++)
+        CHECK(m68k_read16(&ctx, a + 98 + 2 * j) == 0x1200 + j, "tab stops in order");
+    CHECK(memory[a + 258] == 0xfe && memory[a + 259] == 7 && memory[a + 260] == 8 &&
+          memory[a + 261] == 9 && memory[a + 262] == 10, "mask, pens and draw mode");
+    CHECK(!memory[a + 263] && !m68k_read32(&ctx, a + 264) &&
+          !m68k_read32(&ctx, a + 74) && !m68k_read32(&ctx, a + 276),
+          "obsolete fields and native keymap and font addresses are hidden");
+    CHECK(memory[a + 280] == 0x91 && memory[a + 281] == 0x92 &&
+          m68k_read16(&ctx, a + 282) == 0x102 && m68k_read16(&ctx, a + 284) == 0x203 &&
+          m68k_read16(&ctx, a + 286) == 0x304 && m68k_read16(&ctx, a + 288) == 0xfffd,
+          "style, flags, height, width, baseline and signed spacing");
+    for (unsigned j = 0; j < 8; j++)
+        CHECK(memory[a + 268 + j] == 0x80 + j, "minterms");
+    for (unsigned j = 0; j < 3; j++)
+        CHECK(memory[a + 290 + j] == 0x40 + j && memory[a + 293 + j] == 0x60 + j,
+              "modes and raw events");
+    m68k_write32(&ctx, REQ2 + IO_DATA, WIN);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ2, 3, PORT2), "second unit on same window");
+    const ULONG b = m68k_read32(&ctx, REQ2 + IO_UNIT);
+    CHECK(a != b && ctx.num_console_units == 2 && io_find(&ctx, REQ)->open_unit == a &&
+          io_find(&ctx, REQ2)->open_unit == b, "the opens save independent unit addresses");
+
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + IO_DATA, BUFFER);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 3);
+    memcpy(memory + BUFFER, "abc", 3);
+    send_io(&ctx, &cpu, REQ);
+    CHECK(m68k_read16(&ctx, a + 38) == 3 && m68k_read16(&ctx, a + 40) == 1 &&
+          memory[a + 259] == 5 && m68k_read32(&ctx, a + 34) == WIN &&
+          !m68k_read16(&ctx, b + 38), "SendIO publishes the cursor before collection");
+    console_units[0].cu_XCP = 7;
+    CHECK(wait_io(&ctx, &cpu, REQ) == 0 && m68k_read16(&ctx, a + 38) == 7,
+          "WaitIO refreshes the same unit again");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    cpu.a[1] = COPY;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(m68k_read16(&ctx, a + 38) == 10 && m68k_read16(&ctx, a + 40) == 2,
+          "non-quick copied BeginIO updates its owner before GetMsg");
+    console_units[0].cu_XCP = 11;
+    cpu.a[0] = PORT;
+    CHECK(thunk_exec_GetMsg(&ctx, &cpu) == COPY && m68k_read16(&ctx, a + 38) == 11,
+          "GetMsg collects the copied reply");
+    memory[COPY + IO_FLAGS] = IOF_QUICK;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(m68k_read16(&ctx, a + 38) == 14 && !io_find(&ctx, COPY)->queued,
+          "quick copied BeginIO refreshes at completion");
+    CHECK(!do_io(&ctx, &cpu, REQ) && m68k_read16(&ctx, a + 38) == 17,
+          "DoIO completion publishes the cursor");
+    console_units[0].cu_XMax = 99;
+    CHECK(check_io(&ctx, &cpu, REQ) == REQ && m68k_read16(&ctx, a + 42) == 79,
+          "an idle poll has no result to copy out");
+    memory[a + 66] = 0xff;
+    CHECK(!thunk_exec_GetMsg(&ctx, &cpu) && m68k_read16(&ctx, a + 42) == 99 &&
+          !memory[a + 66], "even an empty GetMsg refreshes units and erases program edits");
+    cpu.d[0] = 0x100;
+    CHECK(thunk_exec_Wait_m(&ctx, &cpu) == 0x100 && m68k_read16(&ctx, a + 44) == 39,
+          "Wait sees a resize during the native wait and preserves its mask");
+    pending_read(&ctx, &cpu, COPY);
+    console_units[0].cu_XMax = 101;
+    CHECK(!check_io(&ctx, &cpu, COPY) && m68k_read16(&ctx, a + 42) == 99,
+          "an unfinished poll does not refresh the unit");
+    complete(last_begin, 0);
+    CHECK(check_io(&ctx, &cpu, COPY) == COPY && m68k_read16(&ctx, a + 42) == 101 &&
+          !wait_io(&ctx, &cpu, COPY), "a completed poll refreshes without consuming the reply");
+    close_device(&ctx, &cpu, COPY);
+    CHECK(ctx.num_console_units == 2, "the copy cannot free its owner's unit");
+    close_device(&ctx, &cpu, REQ);
+    CHECK(ctx.num_console_units == 1 && !console_live[0], "only the closed unit was released");
+    shadow_register(&ctx, WIN + 256, &second_window, 1);
+    m68k_write32(&ctx, REQ3 + IO_DATA, WIN + 256);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ3, 1, PORT) &&
+          m68k_read32(&ctx, REQ3 + IO_UNIT) == a && !m68k_read16(&ctx, a + 38) &&
+          m68k_read32(&ctx, a + 34) == WIN + 256 && m68k_read16(&ctx, a + 44) == 24,
+          "reused native and program storage gets fresh state for a different window");
+    CHECK(!io_find(&ctx, COPY) && io_find(&ctx, REQ3) &&
+          io_copy_owner(&ctx, COPY) == io_find(&ctx, REQ3),
+          "a retired copy can have the same device and unit as the new open");
+    m68k_devices_cleanup(&ctx);
+    finish(&ctx, "context teardown frees the remaining units");
+}
+
 static void test_other_kinds(void)
 {
     struct M68KEmuContext ctx;
@@ -2424,6 +3128,8 @@ static void test_other_kinds(void)
     static const ULONG opens_at[] = { REQ, REQ2, REQ3 };
 
     reset(&ctx, &cpu);
+    shadow_register(&ctx, WIN, &native_window, 1);
+    m68k_write32(&ctx, REQ2 + IO_DATA, WIN);
     for (int k = 0; k < 3; k++)
     {
         int dev = kinds[k];
@@ -2652,7 +3358,25 @@ int main(void)
     test_copy_during_close();
     test_peer_takes_awaited_reply();
     test_other_kinds();
+    test_console_open();
+    test_console_close(FALSE);
+    test_console_close(TRUE);
+    test_console_userport(FALSE);
+    test_console_userport(TRUE);
+    test_console_requester();
+    test_console_peer(CLOSE_DEVICE);
+    test_console_peer(CLOSE_WINDOW);
+    test_console_peer(FINISH_WRITE);
+    test_console_peer(REOPEN_ORIGINAL);
+    test_console_peer(REOPEN_COPY);
+    test_console_peer(REOPEN_BOTH);
+    test_console_port_wait(FALSE);
+    test_console_port_wait(TRUE);
+    test_console_convert(FALSE);
+    test_console_convert(TRUE);
+    test_console_keymaps(0);
     test_console_keymaps((ULONG)-1);
+    test_console_unit();
     test_input_error();
     test_input_intervals();
     test_quick_flag();

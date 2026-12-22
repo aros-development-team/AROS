@@ -31,6 +31,7 @@ static void AddTail(struct List *list, struct Node *node)
 }
 
 static void window_flags_in(struct M68KEmuContext *ctx) {}
+void m68k_console_refresh(struct M68KEmuContext *ctx) { assert(!ctx->num_console_units); }
 static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
 { (void)ctx; (void)mproc; (void)task; }
 
@@ -87,4 +88,5 @@ void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
 { (void)ctx; (void)slot; }
 static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];
 
+#include "no_console_window.h"
 #include "devices.inc"

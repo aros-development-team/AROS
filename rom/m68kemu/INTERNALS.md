@@ -2019,7 +2019,7 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | Process | 228B | 51 | exec |
 | Preferences | 232B | 48 | intuition |
 | Locale | 168B | 42 | locale |
-| ConUnit | 296B | 42 | devices |
+| ConUnit | 296B | 42 | devices, dedicated one-way copy for console units |
 | MonitorSpec | 160B | 41 | graphics |
 | PrtInfo | 128B | 37 | devices |
 | PrinterData | 6842B | 31 | devices |
@@ -2147,7 +2147,7 @@ memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
 (`struct M68KIoMap { m68k, native, kind, refused, pending, queued, result_pending,
 waiting, draining, close_deferred, lost_process_port, retry_reply_port, private_clip, submitter, departed, ownport,
-audio_owner, copy_owner, open_device, open_unit }`).
+audio_owner, copy_owner, open_device, open_unit, console_window, console_window_addr }`).
 For a submission, `io_prepare()` reads `io_Command` and checks it against
 the device kind saved at open. For commands that pass, `io_in()` copies
 `io_Flags` and, according to the kind, `tr_time`, the `IOAudio` fields or
@@ -2210,6 +2210,54 @@ keeps the returned ID and offset across chunks. `CMD_UPDATE` ends a write
 with ID -1. Reset both fields to zero before reading and continue through
 the zero-byte read that ends the read with ID -1. `CBD_CURRENTREADID` and
 `CBD_CURRENTWRITEID` both return the native unit's write ID on this device.
+
+For `console.device` units 0, 1 and 3, `io_Data` must identify a Window
+mapped in this program. After acquiring the request slot, open looks
+up a manual or generated Window entry in the program's shadow table.
+The native device gets the native Window. The program keeps its original
+address. Missing or wrong-type entries and the DOS -1 sentinel fail with
+`IOERR_OPENFAIL`. The native device rejects unsupported unit numbers.
+Unit -1 ignores the payload and returns -1 in `io_Unit`.
+Window units read and write ordinary byte buffers,
+including on a copy of the opened request.
+
+On a window unit, `io_Unit` points to a 296-byte public `ConUnit` in
+program memory. The open saves this address in `open_unit` until native
+close. A copied request shares it. If allocation fails the bridge closes
+the native unit and fails the open.
+`m68k_console_unit_out()` in `m68kemu_shadow.c` writes
+the program's Window address, both axes of the cursor, grid limits,
+cell size, raster origin and extent, minimum shrink and character
+cursor, plus tab stops, mask, pens, draw mode, minterms, algorithmic
+style, text flags and metrics, modes and raw event bits. It clears
+`cu_MP` (no public reply port here), `cu_KeyMapStruct` and `cu_Font`
+(no converted pointer tables or font), and the obsolete fields.
+Some native fields, including the text metrics, can themselves be zero.
+
+The bridge refreshes the copy on open, when native console writes
+return even before reply collection, and on request copy-out. This
+includes a `CheckIO` that finds a completed submission, a `WaitIO`
+that copies out a result and message collection. Polling an idle or
+unfinished request leaves the copy alone. Window synchronization on
+`GetMsg`, `WaitPort`, `Wait`, `Delay` and `WaitTOF` refreshes all open
+units. Each iteration of the `WaitSelect` loop refreshes them too.
+`Wait` also refreshes after waking. A native resize can still finish
+after a refresh.
+
+`CloseWindow` drains the console units bound to the native Window
+before the existing UserPort and menu cleanup. The bridge collects
+copies before their open. If a peer closes a request while the program
+lock is released, the scan starts again. Reusing both request addresses
+on another Window leaves that open alone. `CloseWindow` rechecks the
+Window mapping before native close. A later `CloseDevice` on an
+unmapped request does nothing.
+
+`FreeSysRequest` drains the requester window's units and checks the
+mapping again. It then detaches device requests from the window's
+`UserPort` as `CloseWindow` does, before unlinking the texts or freeing
+the requester. At program exit, device cleanup runs first. If a surviving
+unit still names a tracked system requester or a request still replies
+to its port, its Window and borrowed texts stay allocated.
 
 `OpenDevice()` takes no command payload from the program for clipboard,
 trackdisk or keyboard. On both the opened request and its copies,
@@ -2633,6 +2681,7 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           BeginIO/AbortIO (and timer.device's AddTime, SubTime,
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
+                                          (ConUnit address or -1 for console)
 m68k: DoIO / WaitIO                       DoIO retires a completed main reply and refreshes the
                                           reply port if idle. If io_prepare refuses the command,
                                           DoIO returns the refusal's error. Otherwise io_prepare
@@ -3104,6 +3153,34 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
+- A mapped Window can belong to another program.
+  A close outside the bridged paths above bypasses console cleanup.
+  Close units explicitly before closing a Window through BOOPSI.
+  Keep the native Window live until the unit is closed.
+- When tasks of the same program close the same Window through
+  `CloseWindow` or `FreeSysRequest`, the later close can match a
+  replacement Window that reuses its native and program addresses.
+- A stalled drain, repeated new opens or a busy UserPort can defer window closure.
+  Earlier units may already be closed. A stalled unit marked
+  `close_deferred` refuses further commands on the open and its copies.
+  `CloseWindow` and `FreeSysRequest` return no status
+  to signal refusal. The program must retry a deferred close itself.
+  Once a request has lost its Process port (`lost_process_port`), the
+  drain cannot succeed on retry.
+- Finish reads before closing the window. A close can abort a pending
+  read and consume its reply, leaving `IOERR_ABORTED` in the request.
+  A task in `Wait` may wake to an empty port and `WaitPort` may keep
+  waiting. A reader already in `WaitIO` can collect the abort itself.
+  After the binding is gone, `WaitIO` returns `IOERR_NOCMD`.
+- `RawKeyConvert` returns -1 once window closure removes the last
+  console open, even through a saved `io_Device`. Keep unit -1
+  (`CONU_LIBRARY`) open for independent conversion. `CDInputHandler`
+  has no thunk and the normal unsupported vector returns zero.
+- The console unit copy can lag native changes. Refresh discards
+  program edits. Close invalidates the copy. Discard the old request
+  and all its copies before reusing a unit. If a later open reuses the
+  same `ConUnit` address, the stale `io_Device` and `io_Unit` pair can
+  match that open and direct I/O to its window.
 - On a console open or a copy, including unit -1, the bridge refuses
   `CD_ASKKEYMAP`, `CD_ASKDEFAULTKEYMAP`, `CD_SETKEYMAP` and
   `CD_SETDEFAULTKEYMAP` locally with `IOERR_BADLENGTH` for any size. The

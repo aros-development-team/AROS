@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from device_commands import clipboard_request
+from run_device_ioreqs_cleanup import console_units
 
 
 def masked(source):
@@ -58,6 +59,9 @@ def prepare(root, output):
     (output / 'declarations.inc').write_text('\n'.join(constants) + '\n' + dev_enum[0] + '\n')
 
     defs = [known[0], extract_function(intern, 'm68k_read16')]
+    defs.append(console_units(root, output))
+    for name in ('is_window_shadow', 'm68k_windowptr_in'):
+        defs.append(extract_function(bridge / 'm68kemu_shadow.c', name))
     for name in ('io_find', 'm68k_OpenDevice'):
         fn = extract_function(devices, name)
         if fn is None:

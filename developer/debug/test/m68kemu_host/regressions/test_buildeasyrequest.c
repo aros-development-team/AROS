@@ -43,8 +43,14 @@ struct IntuiText {
 };
 struct MsgPort { UBYTE mp_Flags, mp_SigBit; };
 struct Window { CONST_STRPTR Title; struct MsgPort *UserPort; };
+struct Message { struct MsgPort *mn_ReplyPort; };
+struct IORequest { struct Message io_Message; };
+struct IOAudio { struct IORequest ioa_Request; struct Message ioa_WriteMsg; };
+struct M68KIoMap { struct IORequest *native; struct Window *console_window; UBYTE kind; };
 struct FixtureShadow { ULONG m68k_addr; APTR native_ptr; UWORD type; };
+#define M68KEMU_MAX_IOREQS 2
 struct M68KEmuContext {
+    struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
     UBYTE *mem;
     ULONG mem_size, num_handles;
     IPTR *handles;
@@ -241,6 +247,25 @@ static void FreeSysRequest(struct Window *request)
     }
 }
 
+static BOOL fx_refuse_close;
+static BOOL m68k_console_close_window(const struct M68KEmuContext *ctx, const void *window)
+{
+    CHECK(window == &fixture_req || window == &fx_sys_req);
+    if (fx_refuse_close)
+        CHECK(ctx->sysrequest_texts && !fx_sys_frees);
+    return !fx_refuse_close;
+}
+static BOOL fx_port_busy;
+static BOOL idcmp_release_window(const struct M68KEmuContext *ctx, ULONG addr, const struct Window *window,
+                                 const struct MsgPort *port, BOOL closing)
+{
+    CHECK(addr && window->UserPort == port && closing);
+    if (fx_port_busy)
+        CHECK(ctx->sysrequest_texts && !fx_sys_frees);
+    return !fx_port_busy;
+}
+static void m68k_log(const struct M68KEmuContext *ctx, const char *format, ...) { (void)ctx; (void)format; }
+
 #include "buildeasyrequest.inc"
 
 static IPTR call(struct M68KEmuContext *fixture_ctx, struct Registers *regs, ULONG lvo)
@@ -294,6 +319,16 @@ static void fx_test_sysrequest(struct M68KEmuContext *fx_ctx)
         CHECK(shadow_lookup(fx_ctx, fx_window) == &fx_sys_req);
         fx_regs.a[0] = fx_window;
         const unsigned fx_before = fx_frees;
+        fx_refuse_close = TRUE;
+        CHECK(!call(fx_ctx, &fx_regs, 372) && !fx_sys_frees && !fixture_destroyed);
+        CHECK(fx_frees == fx_before && fx_ctx->sysrequest_texts &&
+              shadow_lookup(fx_ctx, fx_window) == &fx_sys_req);
+        fx_refuse_close = FALSE;
+        fx_port_busy = TRUE;
+        CHECK(!call(fx_ctx, &fx_regs, 372) && !fx_sys_frees && !fixture_destroyed);
+        CHECK(fx_frees == fx_before && fx_ctx->sysrequest_texts &&
+              shadow_lookup(fx_ctx, fx_window) == &fx_sys_req);
+        fx_port_busy = FALSE;
         call(fx_ctx, &fx_regs, 372);
         CHECK(fx_sys_frees == 1 && fixture_destroyed == 1 && fx_ctx->num_shadows == 1);
         CHECK(fx_frees - fx_before == 6 && fx_allocs == fx_frees && !fx_ctx->sysrequest_texts);
@@ -313,6 +348,24 @@ static void fx_test_sysrequest(struct M68KEmuContext *fx_ctx)
     /* the program ends with the requester still open */
     CHECK(call(fx_ctx, &fx_regs, 360) == FIX_HEAP && fx_ctx->sysrequest_texts);
     CHECK(FX_DESTROY_ORDER_OK);
+    struct IORequest request = { { NULL } };
+    fx_ctx->ioreqs[1].native = &request;
+    fx_ctx->ioreqs[1].console_window = &fx_sys_req;
+    fx_destroy_requesters(fx_ctx);
+    CHECK(fx_sys_frees == 2 && fx_ctx->sysrequest_texts && fx_allocs - fx_frees == 6);
+    /* another device still replies to the requester's port */
+    fx_ctx->ioreqs[1].console_window = NULL;
+    request.io_Message.mn_ReplyPort = fx_sys_req.UserPort;
+    fx_destroy_requesters(fx_ctx);
+    CHECK(fx_sys_frees == 2 && fx_ctx->sysrequest_texts && fx_allocs - fx_frees == 6);
+    /* so does the start message of an audio write with another main port */
+    struct MsgPort fx_main_port = { 0 };
+    struct IOAudio fx_write = { { { &fx_main_port } }, { fx_sys_req.UserPort } };
+    fx_ctx->ioreqs[1].native = &fx_write.ioa_Request;
+    fx_ctx->ioreqs[1].kind = DEV_AUDIO;
+    fx_destroy_requesters(fx_ctx);
+    CHECK(fx_sys_frees == 2 && fx_ctx->sysrequest_texts && fx_allocs - fx_frees == 6);
+    fx_ctx->ioreqs[1].native = NULL;
     fx_destroy_requesters(fx_ctx);
     CHECK(fx_sys_frees == 3 && fixture_freed == &fx_sys_req && !fx_closed);
     CHECK(fx_allocs == fx_frees && !fx_ctx->sysrequest_texts);

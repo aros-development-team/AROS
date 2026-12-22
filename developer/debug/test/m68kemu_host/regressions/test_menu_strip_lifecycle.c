@@ -634,6 +634,13 @@ static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Wi
     return TRUE;
 }
 
+/* No device requests in the menu fixture. */
+static BOOL m68k_console_close_window(const struct M68KEmuContext *ctx, const void *window)
+{
+    (void)ctx;
+    (void)window;
+    return TRUE;
+}
 #include "production.inc"
 
 static int g_checks = 0;

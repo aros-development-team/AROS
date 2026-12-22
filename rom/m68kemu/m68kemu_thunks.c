@@ -2484,7 +2484,7 @@ static IPTR thunk_intuition_CloseWindow(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mw = THUNK_A(0);
     struct Window *w = (struct Window *)shadow_lookup(ctx, mw);
-    if (w)
+    if (w && m68k_console_close_window(ctx, w) && shadow_lookup(ctx, mw) == w)
     {
         if (!idcmp_release_window(ctx, mw, w, w->UserPort, TRUE))
         {
@@ -2562,6 +2562,7 @@ static ULONG notifymsg_to_m68k(struct M68KEmuContext *ctx, struct NotifyMessage 
 #define M68K_WIN_PROGRAM_FLAGS (WFLG_RMBTRAP | WFLG_REPORTMOUSE)
 void m68k_window_flags_in(struct M68KEmuContext *ctx)
 {
+    m68k_console_refresh(ctx);
     for (UWORD i = 0; i < ctx->num_shadows; i++)
     {
         struct Window *w = (struct Window *)ctx->shadow_map[i].native_ptr;
@@ -2762,7 +2763,9 @@ static IPTR thunk_exec_Wait_m(struct M68KEmuContext *ctx, void *cpu)
     ULONG sigs = THUNK_D(0);
 
     m68k_window_flags_in(ctx);
-    return m68k_wait_sigs(ctx, sigs);
+    const ULONG received = m68k_wait_sigs(ctx, sigs);
+    m68k_console_refresh(ctx);
+    return received;
 }
 
 /* ── DOS notification: the request the handler sees is a native copy ──
@@ -6783,6 +6786,13 @@ static IPTR thunk_intuition_FreeSysRequest_m(struct M68KEmuContext *ctx, void *c
 
     if ((IPTR)req > 1)
     {
+        if (!m68k_console_close_window(ctx, req) || sysrequest_window(ctx, mw) != req)
+            return 0;
+        if (!idcmp_release_window(ctx, mw, req, req->UserPort, TRUE))
+        {
+            m68k_log(ctx, "FreeSysRequest refused: device reply port still in use");
+            return 0;
+        }
         struct M68KSysRequestText **entry = &ctx->sysrequest_texts;
         while (*entry && (*entry)->window != mw)
             entry = &(*entry)->next;
@@ -6802,12 +6812,21 @@ static IPTR thunk_intuition_FreeSysRequest_m(struct M68KEmuContext *ctx, void *c
    freed as a requester, then its texts. */
 void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx)
 {
-    while (ctx->sysrequest_texts)
+    struct M68KSysRequestText **entry = &ctx->sysrequest_texts;
+    while (*entry)
     {
-        struct M68KSysRequestText *texts = ctx->sysrequest_texts;
+        struct M68KSysRequestText *texts = *entry;
         struct Window *req = (struct Window *)shadow_lookup(ctx, texts->window);
 
-        ctx->sysrequest_texts = texts->next;
+        /* Device cleanup can leave a stalled unit live, or a request that
+           still replies to this window's port. Keep the Window and the
+           texts Intuition borrows, without starting another wait. */
+        if (req && m68k_devices_need_window(ctx, req))
+        {
+            entry = &texts->next;
+            continue;
+        }
+        *entry = texts->next;
         if (req)
             FreeSysRequest(req);
         free_sysrequest_text(texts);

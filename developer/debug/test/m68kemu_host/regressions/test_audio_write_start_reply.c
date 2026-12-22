@@ -435,6 +435,7 @@ static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL t
 { (void)ctx; (void)port; (void)take; return 0; }
 static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
 
+#include "no_console_window.h"
 #include "audio_bridge.inc"
 
 

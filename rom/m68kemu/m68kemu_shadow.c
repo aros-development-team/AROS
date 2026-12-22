@@ -7,6 +7,7 @@
 #include <exec/types.h>
 #include <exec/ports.h>
 #include <exec/execbase.h>
+#include <devices/conunit.h>
 #include <dos/dosextens.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -1538,6 +1539,85 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
     m68k_execbase_private(ctx, m68k_base);
 
     return m68k_base;
+}
+
+/* Public devices/conunit.h, 68k offsets in m68k_offsets.txt. The generic
+   layout omits arrays and treats pointers as LONGs on 32-bit hosts. Keep
+   this one-way copy on the open, outside the generic pointer table. */
+#define M68K_CONUNIT_SIZE 296
+void m68k_console_unit_out(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    if (m->copy_owner)
+        m = m->copy_owner;
+    if (!m->console_window || !m->open_unit)
+        return; /* library unit or open still in progress */
+    const ULONG a = m->open_unit;
+    const struct ConUnit *u = (const struct ConUnit *)m->native->io_Unit;
+    UBYTE *p = ctx->mem + a;
+
+    /* No usable port, keymap, obsolete fields or native font pointer. */
+    memset(p, 0, M68K_CONUNIT_SIZE);
+    m68k_write32(ctx, a + 34, m->console_window_addr);
+    m68k_write16(ctx, a + 38, u->cu_XCP);
+    m68k_write16(ctx, a + 40, u->cu_YCP);
+    m68k_write16(ctx, a + 42, u->cu_XMax);
+    m68k_write16(ctx, a + 44, u->cu_YMax);
+    m68k_write16(ctx, a + 46, u->cu_XRSize);
+    m68k_write16(ctx, a + 48, u->cu_YRSize);
+    m68k_write16(ctx, a + 50, u->cu_XROrigin);
+    m68k_write16(ctx, a + 52, u->cu_YROrigin);
+    m68k_write16(ctx, a + 54, u->cu_XRExtant);
+    m68k_write16(ctx, a + 56, u->cu_YRExtant);
+    m68k_write16(ctx, a + 58, u->cu_XMinShrink);
+    m68k_write16(ctx, a + 60, u->cu_YMinShrink);
+    m68k_write16(ctx, a + 62, u->cu_XCCP);
+    m68k_write16(ctx, a + 64, u->cu_YCCP);
+    for (ULONG i = 0; i < MAXTABS && i < 80; i++)
+        m68k_write16(ctx, a + 98 + 2 * i, u->cu_TabStops[i]);
+    p[258] = u->cu_Mask;
+    p[259] = u->cu_FgPen;
+    p[260] = u->cu_BgPen;
+    p[261] = u->cu_AOLPen;
+    p[262] = u->cu_DrawMode;
+    memcpy(p + 268, u->cu_Minterms, sizeof(u->cu_Minterms));
+    p[280] = u->cu_AlgoStyle;
+    p[281] = u->cu_TxFlags;
+    m68k_write16(ctx, a + 282, u->cu_TxHeight);
+    m68k_write16(ctx, a + 284, u->cu_TxWidth);
+    m68k_write16(ctx, a + 286, u->cu_TxBaseline);
+    m68k_write16(ctx, a + 288, u->cu_TxSpacing);
+    for (ULONG i = 0; i < sizeof(u->cu_Modes) && i < 3; i++)
+        p[290 + i] = u->cu_Modes[i];
+    for (ULONG i = 0; i < sizeof(u->cu_RawEvents) && i < M68K_CONUNIT_SIZE - 293; i++)
+        p[293 + i] = u->cu_RawEvents[i];
+}
+
+BOOL m68k_console_unit_create(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    if (!m->native->io_Unit || m->native->io_Unit == (struct Unit *)(SIPTR)-1)
+        return FALSE;
+    m->open_unit = M68KEmu_HeapAlloc(ctx, M68K_CONUNIT_SIZE, 0);
+    if (!m->open_unit)
+        return FALSE;
+    ctx->num_console_units++;
+    m68k_console_unit_out(ctx, m);
+    return TRUE;
+}
+
+void m68k_console_unit_free(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    M68KEmu_HeapFree(ctx, m->open_unit, M68K_CONUNIT_SIZE);
+    m->open_unit = 0;
+    ctx->num_console_units--;
+}
+
+void m68k_console_refresh(struct M68KEmuContext *ctx)
+{
+    if (!ctx->num_console_units)
+        return;
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        if (ctx->ioreqs[i].native && ctx->ioreqs[i].console_window)
+            m68k_console_unit_out(ctx, &ctx->ioreqs[i]);
 }
 
 static BOOL is_window_shadow(UWORD type)

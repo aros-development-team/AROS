@@ -646,6 +646,7 @@ static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
     abort();
 }
 
+#include "no_console_window.h"
 #include "production.inc"
 
 static int g_checks = 0;

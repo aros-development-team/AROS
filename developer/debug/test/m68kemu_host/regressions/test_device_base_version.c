@@ -84,14 +84,20 @@ struct M68KIoMap {
     struct M68KIoMap *audio_owner;
     struct M68KIoMap *copy_owner;
     ULONG open_device, open_unit;
+    APTR console_window;
+    ULONG console_window_addr;
 };
 
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG  mem_size;
     UWORD  num_libs;
+    UWORD num_shadows;
+    struct { ULONG m68k_addr; UWORD type; APTR native_ptr; } shadow_map[1];
     struct M68KFakeLibBase libs[M68KEMU_MAX_LIBS];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    UWORD num_console_units;
+    BOOL console_blocks[4];
     char   program_name[32];
 };
 
@@ -103,7 +109,13 @@ static const struct M68KThunkEntry dev_std_tab[2];
 static const struct M68KThunkEntry dev_timer_tab[7];
 static const struct M68KThunkEntry dev_console_tab[3];
 
+typedef intptr_t SIPTR;
+#include "console_heap.h"
+#define M68KEmu_HeapAlloc console_heap_alloc
+#define M68KEmu_HeapFree console_heap_free
+static struct ConUnit console_unit;
 static struct Device g_console_dev;
+static int native_window;
 static struct Device g_timer_dev;
 static struct Unit   g_unit;
 /* Heap storage: the open path may free a port it owns, never this one. */
@@ -132,9 +144,22 @@ static struct Library *OpenLibrary(CONST_STRPTR name, ULONG ver)
     return (ver == 0 && !strcmp(name, "fixture.library")) ? &native_lib : NULL;
 }
 static void CloseLibrary(struct Library *lib) { (void)lib; }
-static const struct M68KStructLayout *shadow_find_layout(const char *n) { (void)n; return NULL; }
+static const struct M68KStructLayout *shadow_find_layout(const char *n)
+{
+    static const struct M68KStructLayout window = { "Window", 136, 101, NULL };
+    return !strcmp(n, "Window") ? &window : NULL;
+}
 static ULONG shadow_register(struct M68KEmuContext *ctx, ULONG a, void *p, UWORD t)
-{ (void)ctx; (void)a; (void)p; (void)t; return a; }
+{
+    if (t == 1)
+    {
+        ctx->num_shadows = 1;
+        ctx->shadow_map[0].m68k_addr = a;
+        ctx->shadow_map[0].native_ptr = p;
+        ctx->shadow_map[0].type = t;
+    }
+    return a;
+}
 static void shadow_sync(struct M68KEmuContext *ctx, const struct M68KStructLayout *l, ULONG a, void *p)
 { (void)ctx; (void)l; (void)a; (void)p; }
 static void m68k_engine_invalidate(struct M68KEmuContext *ctx) { (void)ctx; }
@@ -172,7 +197,9 @@ static struct M68KIoMap *io_open_slot(struct M68KEmuContext *ctx, ULONG mio)
 
 static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG flags)
 {
-    (void)unit; (void)flags;
+    if (!strcmp(name, "console.device") &&
+        ((struct IOStdReq *)io)->io_Data != (unit == (ULONG)-1 ? NULL : &native_window))
+        return IOERR_OPENFAIL;
     if (g_next_open_err)
     {
         BYTE e = g_next_open_err;
@@ -190,7 +217,7 @@ static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
         io->io_Device = &g_timer_dev;
     else
         return IOERR_OPENFAIL;
-    io->io_Unit = &g_unit;
+    io->io_Unit = !strcmp(name, "console.device") ? (struct Unit *)&console_unit : &g_unit;
     return 0;
 }
 
@@ -240,6 +267,7 @@ static void init_ctx(struct M68KEmuContext *ctx)
     memset(g_arena, 0, sizeof(g_arena));
     ctx->mem = g_arena;
     ctx->mem_size = sizeof(g_arena);
+    shadow_register(ctx, 0x1800, &native_window, 1);
 }
 
 static void cleanup_ioreqs(struct M68KEmuContext *ctx)
@@ -320,6 +348,7 @@ int main(void)
           "timer.device 68k base lib_Version/lib_Revision == 41.12");
 
     /* 3. Re-opening console.device reuses the base and keeps version/revision */
+    m68k_write32(&ctx, io2 + 0x100 + IO_DATA, 0x1800);
     cpu.a[0] = name_addr;
     cpu.d[0] = 0;
     cpu.a[1] = io2 + 0x100;
@@ -336,6 +365,7 @@ int main(void)
     /* 4. Full library table (devbase == 0): must not write to low memory */
     init_ctx(&ctx);
     ctx.num_libs = M68KEMU_MAX_LIBS;
+    m68k_write32(&ctx, io1 + IO_DATA, 0x1800);
     snprintf((char *)(ctx.mem + name_addr), 32, "%s", "console.device");
     cpu.a[0] = name_addr;
     cpu.d[0] = 0;
@@ -351,6 +381,7 @@ int main(void)
     init_ctx(&ctx);
     snprintf((char *)(ctx.mem + name_addr), 32, "%s", "console.device");
     g_next_null_device = TRUE;
+    m68k_write32(&ctx, io1 + IO_DATA, 0x1800);
     cpu.a[0] = name_addr;
     cpu.d[0] = 0;
     cpu.a[1] = io1;

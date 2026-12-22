@@ -224,6 +224,8 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     ctx->ioreqs[i].result_pending = FALSE;
     ctx->mem[a + IO_ERROR] = (UBYTE)io->io_Error;
     ctx->mem[a + IO_FLAGS] = io->io_Flags;
+    if (ctx->ioreqs[i].kind == DEV_CONSOLE)
+        m68k_console_unit_out(ctx, &ctx->ioreqs[i]);
     if (io_takes_time(&ctx->ioreqs[i]))
     {
         struct timerequest *tr = (struct timerequest *)io;
@@ -669,6 +671,25 @@ BOOL m68k_devices_detach_port(struct M68KEmuContext *ctx, struct MsgPort *port)
         m->retry_reply_port = TRUE;
     }
     return TRUE;
+}
+
+/* Whether a request left after cleanup still has a console unit on this
+   window, or replies to the window's port. An audio request has a second
+   port, for its start message. */
+BOOL m68k_devices_need_window(const struct M68KEmuContext *ctx, const struct Window *w)
+{
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        const struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (m->native &&
+            (m->console_window == w ||
+             (w->UserPort && (m->native->io_Message.mn_ReplyPort == w->UserPort ||
+              (m->kind == DEV_AUDIO &&
+               ((const struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort == w->UserPort)))))
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* A non-audio copy can be freed when nothing refers to its native request:
@@ -1356,8 +1377,12 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
         io_slot_done(ctx, m);
     }
     else
+    {
         /* The device clears the quick bit of a request it keeps. */
         ctx->mem[m->m68k + IO_FLAGS] = m->native->io_Flags;
+        if (m->kind == DEV_CONSOLE && m->native->io_Command == CMD_WRITE)
+            m68k_console_unit_out(ctx, m);
+    }
     return 0;
 }
 
@@ -1495,6 +1520,9 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *slot;
     struct IORequest *io;
     ULONG i, kind, size, devbase, mport;
+    const ULONG unit = M68KEmu_GetD(cpu, 0);
+    ULONG mw = 0;
+    APTR window = NULL;
     BOOL own;
     BYTE err;
 
@@ -1523,6 +1551,22 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     {
         err = IOERR_OPENFAIL;
         goto fail;
+    }
+
+    /* io_open_slot can drop the program lock. Only afterwards look up
+       a window this program has a copy of. Unit -1 needs no payload. */
+    if (kind == DEV_CONSOLE && unit != (ULONG)-1)
+    {
+        mw = m68k_in_mem(ctx, mio, IO_DATA + 4) ? m68k_read32(ctx, mio + IO_DATA) : 0;
+        if (mw && mw != (ULONG)-1)
+            window = m68k_windowptr_in(ctx, mw);
+        if (!window)
+        {
+            m68k_log(ctx, "%s: console.device needs a registered Window",
+                     ctx->program_name[0] ? ctx->program_name : "68k program");
+            err = IOERR_OPENFAIL;
+            goto fail;
+        }
     }
 
     io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
@@ -1564,10 +1608,17 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->departed = NULL;
     slot->audio_owner = NULL;
     slot->copy_owner = NULL;
+    slot->console_window = window;
+    slot->console_window_addr = mw;
+    slot->open_unit = kind == DEV_CONSOLE && !window ? (ULONG)-1 : 0;
     /* These opens need no command payload. A program can already have
        filled in a hook, interrupt or post port for its first submission. */
-    if (kind == DEV_CLIPBOARD || kind == DEV_TRACKDISK || kind == DEV_KEYBOARD)
+    if (kind == DEV_CONSOLE || kind == DEV_CLIPBOARD || kind == DEV_TRACKDISK || kind == DEV_KEYBOARD)
+    {
         io->io_Flags = ctx->mem[mio + IO_FLAGS];
+        if (kind == DEV_CONSOLE)
+            ((struct IOStdReq *)io)->io_Data = window;
+    }
     else
     {
         io->io_Command = m68k_read16(ctx, mio + IO_COMMAND);
@@ -1576,8 +1627,13 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
 
     if (own)
         io_port_task(port, FindTask(NULL));
-    err = OpenDevice((CONST_STRPTR)name, M68KEmu_GetD(cpu, 0), io, M68KEmu_GetD(cpu, 1));
-    if (!err && kind != DEV_AUDIO)
+    err = OpenDevice((CONST_STRPTR)name, unit, io, M68KEmu_GetD(cpu, 1));
+    if (!err && window && !m68k_console_unit_create(ctx, slot))
+    {
+        CloseDevice(io);
+        err = IOERR_OPENFAIL;
+    }
+    if (!err && kind != DEV_CONSOLE && kind != DEV_AUDIO)
     {
         /* Copies name their open by this handle. Without one the unit
            would look like the null unit of another open. */
@@ -1592,11 +1648,9 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
         io_port_task(port, NULL);
     if (err)
     {
-        slot->native = NULL;
-        slot->m68k = 0;
+        memset(slot, 0, sizeof(*slot));
         FreeVec(io);
         if (own) FreeVec(port);
-        slot->ownport = NULL;
         goto fail;
     }
     /* the program calls the device through io_Device: an m68k base with thunks */
@@ -2261,6 +2315,8 @@ void m68k_devices_cleanup(struct M68KEmuContext *ctx)
         if (m->ownport)
             io_port_task(m->ownport, FindTask(NULL));
         CloseDevice(io);
+        if (m->console_window)
+            m68k_console_unit_free(ctx, m);
         if (m->ownport)
             io_port_task(m->ownport, NULL);
         io_release(ctx, m);
@@ -2275,6 +2331,7 @@ static BOOL io_close_ready(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     ULONG addr = m->m68k;
     struct IORequest *io = m->native;
     const struct M68KIoMap *owner = m->copy_owner;
+    const void *window = owner ? owner->console_window : m->console_window;
     BOOL has_unit = m->kind == DEV_TIMER || io->io_Unit != NULL;
     BOOL aborted = FALSE;
     ULONG ticks = 0;
@@ -2340,7 +2397,10 @@ static BOOL io_close_ready(struct M68KEmuContext *ctx, struct M68KIoMap *m)
         m68k_gil_release(ctx);
         Delay(1);
         m68k_gil_obtain(ctx);
-        if (m->native != io || m->m68k != addr || m->copy_owner != owner)
+        /* A peer can reuse both request addresses on another window.
+           Check before collecting a reply or aborting any more work. */
+        if (m->native != io || m->m68k != addr || m->copy_owner != owner ||
+            (owner ? owner->console_window : m->console_window) != window)
             return FALSE;
     }
     if (m->queued && io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
@@ -2375,11 +2435,12 @@ static struct M68KIoMap *io_equal_open(struct M68KEmuContext *ctx, struct M68KIo
     return NULL;
 }
 
-/* Collect the copies and the open together. */
+/* Collect the copies and the open together, also for CloseWindow. */
 static BOOL io_close_open(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     const ULONG addr = m->m68k;
     struct IORequest *io = m->native;
+    const void *window = m->console_window;
     BOOL ready;
 
     do
@@ -2403,20 +2464,54 @@ static BOOL io_close_open(struct M68KEmuContext *ctx, struct M68KIoMap *m)
                 continue;
             }
             const BOOL collected = io_close_ready(ctx, copy);
-            if (m->native != io || m->m68k != addr)
+            if (m->native != io || m->m68k != addr || m->console_window != window)
                 return FALSE;
             if (collected)
                 io_release(ctx, copy);
             else if (copy->copy_owner == m)
                 ready = FALSE;
         }
-        if (!ready || !io_close_ready(ctx, m))
+        if (!ready || !io_close_ready(ctx, m) || m->console_window != window)
             return FALSE;
         /* The open's own collection can release the program lock. */
     } while (io_has_copy(ctx, m));
     CloseDevice(io);
+    if (m->console_window)
+        m68k_console_unit_free(ctx, m);
     io_release(ctx, m);
     return TRUE;
+}
+
+/* A drain can drop the lock. Look again from the beginning in case a
+   peer opened another unit in a lower slot. Bound churn as well. */
+BOOL m68k_console_close_window(struct M68KEmuContext *ctx, const void *window)
+{
+    ULONG attempts = 0;
+    for (;;)
+    {
+        ULONG i;
+        for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        {
+            const struct M68KIoMap *m = &ctx->ioreqs[i];
+            if (m->native && m->kind == DEV_CONSOLE && !m->copy_owner &&
+                m->console_window == window)
+                break;
+        }
+        if (i == M68KEMU_MAX_IOREQS)
+            return TRUE;
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+        const struct IORequest *io = m->native;
+        const ULONG addr = m->m68k;
+        /* A peer can collect the abort and close the open during a
+           drain. Only the original binding can still be busy. */
+        if (attempts++ == M68KEMU_MAX_IOREQS ||
+            (!io_close_open(ctx, m) && m->native == io && m->m68k == addr &&
+             m->console_window == window))
+        {
+            m68k_log(ctx, "CloseWindow deferred while console.device is busy");
+            return FALSE;
+        }
+    }
 }
 
 /* exec -450: CloseDevice(A1=ioRequest) */
@@ -2424,7 +2519,7 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
 
-    /* A copy does not own the open: closing it leaves the device open. */
+    /* A copy does not own the open. CloseWindow may already have closed it. */
     if (!m || m->copy_owner)
         return 0;
     if (m->kind == DEV_AUDIO)
@@ -3302,6 +3397,9 @@ IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
             return 0;
     }
     ctx->mem[m->m68k + IO_FLAGS] = m->native->io_Flags;
+    /* console.device writes inline even when the reply is queued. */
+    if (m->kind == DEV_CONSOLE && m->native->io_Command == CMD_WRITE)
+        m68k_console_unit_out(ctx, m);
     return 0;
 }
 

@@ -801,6 +801,17 @@ static void Disable(void) {}
 static void Enable(void) {}
 static void Remove(struct Node *node) { (void)REMOVE(node); }
 
+/* The console slot here is only a library base for RawKeyConvert. */
+static void m68k_console_unit_out(const struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx; (void)m;
+    abort();
+}
+static void m68k_console_unit_free(const struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx; (void)m;
+    abort();
+}
 #include "input_bridge.inc"
 
 static void wait_during_control(void)

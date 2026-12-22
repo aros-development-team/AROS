@@ -40,6 +40,30 @@ def definitions(source, names):
     return ''.join(out)
 
 
+def console_types(root, output):
+    """Public native unit declaration for the console device double."""
+    public = root / 'rom/devs/console/include'
+    devices = root / 'compiler/include/devices'
+    unit = (public / 'conunit.h').read_text(encoding='latin1')
+    keymap = (devices / 'keymap.h').read_text(encoding='latin1')
+    types = definitions((public / 'console.h').read_text(encoding='latin1'), ('M_LNM',))
+    types += definitions((devices / 'inputevent.h').read_text(encoding='latin1'), ('IECLASS_MAX',))
+    types += definitions(unit, ('PMB_ASM', 'PMB_AWM', 'MAXTABS'))
+    types += re.search(r'^struct KeyMap\s*\{[^}]*\};', keymap, re.M)[0].replace('CONST ', 'const ') + '\n'
+    types += re.search(r'^struct ConUnit\s*\{[^}]*\};', unit, re.M)[0] + '\n'
+    (output / 'console_types.inc').write_text(types)
+
+
+def console_units(root, output):
+    """Public unit types and the production 68k copy."""
+    console_types(root, output)
+    shadow = root / 'rom/m68kemu/m68kemu_shadow.c'
+    size = definitions(shadow.read_text(), ('M68K_CONUNIT_SIZE',))
+    return size + ''.join(extract_function(shadow, name) for name in (
+        'm68k_console_unit_out', 'm68k_console_unit_create',
+        'm68k_console_unit_free', 'm68k_console_refresh'))
+
+
 def device_functions():
     return (
         'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_takes_time',
@@ -101,6 +125,9 @@ def prepare(root, output):
 
     for fn in ('shadow_register', 'shadow_lookup', 'shadow_remove'):
         parts.append(extract_function(thunks, fn))
+    for fn in ('is_window_shadow', 'm68k_windowptr_in'):
+        parts.append(extract_function(bridge / 'm68kemu_shadow.c', fn))
+    parts.append(console_units(root, output))
 
     parts.append('static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];\n')
     parts.append('static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')

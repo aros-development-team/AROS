@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from device_commands import clipboard_request
+from run_device_ioreqs_cleanup import console_units
 
 
 def masked(source):
@@ -69,6 +70,7 @@ def prepare(root, output):
     mem = memory.read_text(encoding='latin1')
     start = mem.index('\n}', mem.index('ULONG M68KEmu_LoadHunks(')) + 2
     defs = [known[0], mem[start:mem.index('ULONG M68KEmu_FindLibBase(', start)]]
+    defs.append(console_units(root, output))
     # Vector sizing needs the real LVOs. The program never calls the CIA handlers here.
     source = thunks.read_text(encoding='latin1')
     for tab in ('cia_a_tab', 'cia_b_tab'):
@@ -79,6 +81,8 @@ def prepare(root, output):
         (memory, 'M68KEmu_FindLibBase'),
         (thunks, 'm68k_lib_vectors'),
         (thunks, 'thunk_exec_OpenResource'),
+        (bridge / 'm68kemu_shadow.c', 'is_window_shadow'),
+        (bridge / 'm68kemu_shadow.c', 'm68k_windowptr_in'),
         (devices, 'io_find'),
         (devices, 'm68k_OpenDevice'),
     ):

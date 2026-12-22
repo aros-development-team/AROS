@@ -225,6 +225,7 @@ static struct M68KIoMap *io_open_slot(struct M68KEmuContext *ctx, ULONG addr)
     return NULL;
 }
 
+#include "no_console_window.h"
 #include "audio_bridge.inc"
 
 

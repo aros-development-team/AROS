@@ -15,6 +15,7 @@
 #include "m68kemu_engine.h"            /* the interface of the optional engine (m68kemu_engine.c) */
 
 struct TextFont;
+struct Window;
 
 struct M68KEmuLibBase
 {
@@ -339,7 +340,10 @@ struct M68KEmuContext
         struct M68KIoMap *audio_owner;
         struct M68KIoMap *copy_owner; /* open that a non-audio copy shares */
         ULONG open_device, open_unit; /* program values published at open */
+        APTR console_window; /* native Window retained by a console open */
+        ULONG console_window_addr; /* program Window address for cu_Window */
     } ioreqs[M68KEMU_MAX_IOREQS];
+    UWORD num_console_units;
     struct M68KChild *held_children; /* exited children awaiting their own I/O */
     struct M68KHoldWaiter *hold_exiting; /* children inside m68k_ts_drop() taking holds */
     struct MsgPort *retired_twins;  /* disarmed port twins kept until context teardown */
@@ -664,12 +668,18 @@ void  m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot);
 void  m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem);
 BOOL m68k_devices_busy(const struct M68KEmuContext *ctx);
 void  m68k_devices_cleanup(struct M68KEmuContext *ctx);
+BOOL  m68k_console_close_window(struct M68KEmuContext *ctx, const void *window);
+BOOL  m68k_console_unit_create(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+void  m68k_console_unit_out(struct M68KEmuContext *ctx, const struct M68KIoMap *m);
+void  m68k_console_unit_free(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+void  m68k_console_refresh(struct M68KEmuContext *ctx);
 void  m68k_input_init(struct M68KEmuContext *ctx);
 void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
 void  m68k_gt_disp_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 BOOL  m68k_devices_detach_port(struct M68KEmuContext *ctx, struct MsgPort *port);
+BOOL  m68k_devices_need_window(const struct M68KEmuContext *ctx, const struct Window *w);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
 void  m68k_log_info(struct M68KEmuContext *ctx, const char *fmt, ...);
