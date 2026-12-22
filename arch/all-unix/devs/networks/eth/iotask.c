@@ -39,8 +39,10 @@ static void eth_receive(struct eth_base *ETHBase, struct eth_unit *unit)
         return;
     }
 
+    ObtainSemaphore(&unit->lock);
     if (!(unit->flags & eu_ONLINE)) {
         D(bug("[eth] [io:%d] we're offline, dropping it\n", unit->num));
+        ReleaseSemaphore(&unit->lock);
         return;
     }
 
@@ -78,7 +80,6 @@ static void eth_receive(struct eth_base *ETHBase, struct eth_unit *unit)
         struct eth_mcast *wanted;
         BOOL found = FALSE;
 
-        Disable();
         for (wanted = (struct eth_mcast *) unit->mcasts.mlh_Head;
              wanted->node.mln_Succ != NULL;
              wanted = (struct eth_mcast *) wanted->node.mln_Succ) {
@@ -87,10 +88,10 @@ static void eth_receive(struct eth_base *ETHBase, struct eth_unit *unit)
                 break;
             }
         }
-        Enable();
 
         if (!found) {
             D(bug("[eth] [io:%d] multicast address nobody asked for, dropping it\n", unit->num));
+            ReleaseSemaphore(&unit->lock);
             return;
         }
     }
@@ -153,9 +154,7 @@ static void eth_receive(struct eth_base *ETHBase, struct eth_unit *unit)
                     D(bug("[eth] [io:%d] packet copied successfully\n", unit->num));
                 }
 
-                Disable();
                 Remove((APTR) req);
-                Enable();
                 ReplyMsg((APTR) req);
 
                 accepted = TRUE;
@@ -189,6 +188,7 @@ static void eth_receive(struct eth_base *ETHBase, struct eth_unit *unit)
     unit->stats.PacketsReceived ++;
     if (! accepted)
         unit->stats.UnknownTypesReceived ++;
+    ReleaseSemaphore(&unit->lock);
 }
 
 /* this fires whenever we can write to the eth descriptor */
@@ -202,8 +202,11 @@ static void eth_send(struct eth_base *ETHBase, struct eth_unit *unit)
     int ioerr, nwritten = 0;
     struct eth_tracker *tracker, *tracker_next;
 
-    if (!unit->write_queue->mp_MsgList.lh_Head->ln_Succ)
+    ObtainSemaphore(&unit->lock);
+    if (!unit->write_queue->mp_MsgList.lh_Head->ln_Succ) {
+        ReleaseSemaphore(&unit->lock);
         return;
+    }
 
     /* grab the first pending request */
     req = (struct IOSana2Req *) unit->write_queue->mp_MsgList.lh_Head;
@@ -282,11 +285,10 @@ static void eth_send(struct eth_base *ETHBase, struct eth_unit *unit)
         unit->stats.PacketsSent ++;
     }
 
-    /* remove and reply to the request */
-    Disable();
+    /* remove and reply to the request, under the lock: see eth.h */
     Remove((APTR) req);
-    Enable();
     ReplyMsg((APTR) req);
+    ReleaseSemaphore(&unit->lock);
 };
 
 static void IOHandler(int fd, int mode, void *data)

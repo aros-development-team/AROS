@@ -168,9 +168,7 @@ static BOOL eth_track_type(struct IOSana2Req *req, struct eth_unit *unit) {
     tracker->refcount = 1;
     tracker->packet_type = packet_type;
 
-    Disable();
     AddTail((APTR) &(unit->trackers), (APTR) tracker);
-    Enable();
 
     D(bug("[eth] [%d] now tracking\n", unit->num));
 
@@ -191,9 +189,7 @@ static BOOL eth_untrack_type(struct IOSana2Req *req, struct eth_unit *unit) {
             if (tracker->refcount == 0) {
                 D(bug("[eth] [%d] refcount is 0, not tracking any longer\n", unit->num));
 
-                Disable();
                 Remove((APTR) tracker);
-                Enable();
 
                 FreeVec(tracker);
             }
@@ -281,9 +277,7 @@ static BOOL eth_add_mcast(struct IOSana2Req *req, struct eth_unit *unit) {
     mcast->refcount = 1;
     CopyMem(req->ios2_SrcAddr, mcast->addr, sizeof(mcast->addr));
 
-    Disable();
     AddTail((APTR) &(unit->mcasts), (APTR) mcast);
-    Enable();
 
     return TRUE;
 }
@@ -298,9 +292,7 @@ static BOOL eth_del_mcast(struct IOSana2Req *req, struct eth_unit *unit) {
     }
 
     if (-- mcast->refcount == 0) {
-        Disable();
         Remove((APTR) mcast);
-        Enable();
 
         FreeVec(mcast);
     }
@@ -321,6 +313,7 @@ void eth_handle_request(struct IOSana2Req *req) {
     struct eth_unit *unit = (struct eth_unit *) req->ios2_Req.io_Unit;
     BOOL completed = FALSE;
 
+    ObtainSemaphore(&unit->lock);
     switch (req->ios2_Req.io_Command) {
 #if NEWSTYLE_DEVICE
         case NSCMD_DEVICEQUERY:
@@ -435,6 +428,7 @@ void eth_handle_request(struct IOSana2Req *req) {
             completed = TRUE;
             break;
     }
+    ReleaseSemaphore(&unit->lock);
 
     if (completed && ! (req->ios2_Req.io_Flags & IOF_QUICK))
         ReplyMsg((APTR) req);

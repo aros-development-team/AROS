@@ -35,8 +35,11 @@ static int GM_UNIQUENAME(init)(LIBBASETYPEPTR LIBBASE)
         return FALSE;
     }
 
-    for (i = 0; i < MAX_ETH_UNITS; i ++)
+    InitSemaphore(&LIBBASE->lock);
+    for (i = 0; i < MAX_ETH_UNITS; i ++) {
         LIBBASE->unit[i].num = i;
+        InitSemaphore(&LIBBASE->unit[i].lock);
+    }
 
     return TRUE;
 }
@@ -83,6 +86,8 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
             flags & SANA2OPF_MINE ? " SANA2OPF_MINE" : ""));
     
     req->ios2_Req.io_Unit = NULL;
+
+    ObtainSemaphore(&LIBBASE->lock);
 
     /* remember the callers buffer management functions */
     tags = req->ios2_BufferManagement;
@@ -209,9 +214,9 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
     if (error == 0) {
         req->ios2_Req.io_Unit = (APTR) unit;
 
-        Disable();
+        ObtainSemaphore(&unit->lock);
         AddTail((APTR) &(unit->openers), (APTR) opener);
-        Enable();
+        ReleaseSemaphore(&unit->lock);
 
         unit->refcount ++;
 
@@ -244,6 +249,7 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
             /* fastest way to kill it */
             memset(unit, 0, sizeof(struct eth_unit));
             unit->num = unitnum;
+            InitSemaphore(&unit->lock);
         }
 
         /* free the opener structure too */
@@ -251,6 +257,7 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
     }
 
     req->ios2_Req.io_Error = error;
+    ReleaseSemaphore(&LIBBASE->lock);
 
     D(bug("[eth] open returning %d\n", error));
 
@@ -265,6 +272,13 @@ static int GM_UNIQUENAME(close)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req) 
     ULONG unitnum = unit->num;
 
     D(bug("[eth] in close\n"));
+
+    ObtainSemaphore(&LIBBASE->lock);
+
+    /* the opener leaves the unit before the unit may go */
+    ObtainSemaphore(&unit->lock);
+    Remove((APTR) opener);
+    ReleaseSemaphore(&unit->lock);
 
     unit->refcount --;
 
@@ -300,17 +314,16 @@ static int GM_UNIQUENAME(close)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req) 
         /* fastest way to kill it */
         memset(unit, 0, sizeof(struct eth_unit));
         unit->num = unitnum;
+        InitSemaphore(&unit->lock);
     }
 
-    /* cleanup the opener structure too */
-    Disable();
-    Remove((APTR) opener);
-    Enable();
+    /* cleanup the opener structure too: it is off the unit's list */
     FreeVec(opener);
 
     req->ios2_Req.io_Unit = NULL;
     req->ios2_BufferManagement = NULL;
 
+    ReleaseSemaphore(&LIBBASE->lock);
     return TRUE;
 }
 
@@ -334,8 +347,14 @@ AROS_LH1(long, abort_io, AROS_LHA(struct IOSana2Req *, req, A1), LIBBASETYPEPTR,
     AROS_LIBFUNC_INIT
 
     /* reads and writes wait on a list until the iotask replies them. take
-     * the request off and return it, unless it has already been replied */
-    Disable();
+     * the request off and return it, unless it has already been replied:
+     * under the unit's lock a request is NT_MESSAGE exactly while it is on
+     * one of the unit's lists (eth.h) */
+    struct eth_unit *unit = (struct eth_unit *) req->ios2_Req.io_Unit;
+
+    if (unit == NULL)
+        return 0;
+    ObtainSemaphore(&unit->lock);
     if (req->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE &&
         ! (req->ios2_Req.io_Flags & IOF_QUICK)) {
         Remove((APTR) req);
@@ -343,7 +362,7 @@ AROS_LH1(long, abort_io, AROS_LHA(struct IOSana2Req *, req, A1), LIBBASETYPEPTR,
         req->ios2_WireError = S2WERR_GENERIC_ERROR;
         ReplyMsg((APTR) req);
     }
-    Enable();
+    ReleaseSemaphore(&unit->lock);
 
     return 0;
 

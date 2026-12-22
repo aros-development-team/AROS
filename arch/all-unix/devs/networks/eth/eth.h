@@ -86,10 +86,29 @@ struct eth_tracker {
     struct Sana2PacketTypeStats stats;
 };
 
+/*
+ * Concurrency. A unit's state (its openers and their pending reads, the
+ * write queue, type trackers, multicast addresses, flags and statistics)
+ * is shared by the tasks that send commands, abort them and open and close
+ * the unit, and by the unit's I/O task. No interrupt touches it (the
+ * unixio handler only signals the I/O task), so a semaphore guards it:
+ * unit->lock, held by every one of them while it reads or changes that
+ * state, and by the I/O task from taking a request off its list until it
+ * has replied it, so that a request is NT_MESSAGE exactly while it is on
+ * one of the unit's lists. Opening and closing are serialised by
+ * eth_base->lock. Commands must come from tasks, as SANA-II has them.
+ *
+ * Disable() used to guard the changes, and the I/O task, at priority 50,
+ * walked the lists unguarded: on one CPU the senders could not run while
+ * it did. With more than one CPU neither holds, and a request could be
+ * replied twice (an abort and a reception on two CPUs).
+ */
 struct eth_unit
 {
     ULONG                       num;
     ULONG                       refcount;
+
+    struct SignalSemaphore      lock;           /* the unit's state, see above */
 
     APTR                        pd;
     int                         fd;
@@ -121,6 +140,7 @@ struct eth_unit
 struct eth_base
 {
     struct Device           eth_device;
+    struct SignalSemaphore  lock;               /* open and close */
     struct eth_unit         unit[MAX_ETH_UNITS];
     OOP_AttrBase	    UnixIOAttrBase;
     OOP_Object		   *unixio;
