@@ -1886,6 +1886,7 @@ struct {
     ULONG stream_handle[3];     /* ... and the handles they had */
     UBYTE exec_task;            /* a Task the program started with AddTask() */
     UBYTE program_window;       /* opened through an OpenWindow vector */
+    ULONG idcmp_port;           /* program port holding this linked IntuiMessage */
 } shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
 UWORD num_shadows;
 ```

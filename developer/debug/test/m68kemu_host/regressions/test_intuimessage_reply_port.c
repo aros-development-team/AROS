@@ -94,7 +94,7 @@ struct M68KEmuContext
     ULONG pubports[16];
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
-        UBYTE saved_addr_only, streams_valid, program_window;
+        UBYTE saved_addr_only, streams_valid, program_window; ULONG idcmp_port;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
@@ -690,6 +690,69 @@ static void check_replaced_port(void)
           "closing after replacing UserPort leaves the program's port alive");
 }
 
+/* Link a copy in the fixture until the wait thunks publish it. */
+static void seed_head(void)
+{
+    if (!empty()) return;
+    for (unsigned w = 0; w < 2; w++)
+    {
+        if (!win[w].UserPort) continue;
+        struct IntuiMessage *im = idcmp_take(win[w].UserPort, &win[w], FALSE);
+        if (!im) continue;
+        ULONG mi = imsg_to_m68k(&ctx, im);
+        for (UWORD i = 0; mi && i < ctx.num_shadows; i++)
+            if (ctx.shadow_map[i].m68k_addr == mi)
+            {
+                ctx.shadow_map[i].idcmp_port = mp;
+                ml_addtail(&ctx, mp + 20, mi);
+                return;
+            }
+        CHECK(FALSE, "the fixture could not link the native head");
+        return;
+    }
+}
+
+static void check_filter(void)
+{
+    for (int published = 0; published < 2; published++)
+    {
+        setup_port(COPIED);
+        enqueue(&msg_a);
+        if (published) seed_head();
+        CHECK(empty() == !published, "conversion failure starts on the selected queue");
+        fail_conversion = TRUE;
+        regs_a[0] = mp;
+        CHECK(!thunk_gadtools_GT_GetIMsg_t(&ctx, NULL) && empty() &&
+              filtered == &msg_a && num_replied == 1 && replies_of(&msg_a) == 1,
+              "a failed copy of the filtered message replies the original");
+    }
+
+    setup_port(COPIED);
+    enqueue(&msg_a); enqueue(&msg_b);
+    seed_head();
+    regs_a[0] = mp;
+    ULONG mi = thunk_gadtools_GT_GetIMsg_t(&ctx, NULL);
+    CHECK(filtered == &msg_a && shadow_lookup(&ctx, mi) == &replacement &&
+          m68k_read16(&ctx, mi + 24) == 1 && empty() && native_gets == 1,
+          "GadTools filters the published head and hands back its replacement first");
+    regs_a[1] = mi;
+    thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
+    CHECK(replies_of(&msg_a) == 1 && !replies_of(&msg_b), "GadTools replies the replacement's original");
+    reply_msg(get());
+
+    setup_port(COPIED);
+    consumed = &msg_a;
+    enqueue(&msg_a); enqueue(&msg_b);
+    seed_head();
+    regs_a[0] = mp;
+    mi = thunk_gadtools_GT_GetIMsg_t(&ctx, NULL);
+    CHECK(replies_of(&msg_a) == 1 && filtered == &msg_b && shadow_lookup(&ctx, mi) == &replacement,
+          "GadTools replies a consumed head and continues with the next native message");
+    regs_a[1] = mi;
+    thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
+    CHECK(num_replied == 2 && replies_of(&msg_b) == 1, "filter loop leaves neither original outstanding");
+}
+
 int main(void)
 {
     ULONG ma, mb, mc, md, me, mf, plain, rp;
@@ -782,6 +845,7 @@ int main(void)
     check_shared_copy();
     check_cleared_userport();
     check_broken_queue();
+    check_filter();
     CHECK(!bad_frees && !lock_depth, "balanced native locks and valid frees");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;

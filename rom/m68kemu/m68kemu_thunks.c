@@ -3390,6 +3390,57 @@ static struct IntuiMessage *idcmp_take(struct MsgPort *port, struct Window *w, B
     return (struct IntuiMessage *)first;
 }
 
+static void idcmp_restore(struct MsgPort *port, struct IntuiMessage *im)
+{
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;
+#endif
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    AddHead(&port->mp_MsgList, &im->ExecMessage.mn_Node);
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+#endif
+    Enable();
+}
+
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
+{
+    ULONG mp = ctx->shadow_map[slot].idcmp_port;
+    ULONG mi = ctx->shadow_map[slot].m68k_addr;
+    if (!mp) return FALSE;
+    /* A program node can precede the copy. Follow reciprocal links back
+       to this port, so a copy moved to a different list stays there. */
+    ULONG n = mi;
+    while (n != mp + 20 && ml_guest_linked(ctx, n))
+    {
+        n = m68k_read32(ctx, n + 4);
+        if (n == mi) break;
+    }
+    BOOL linked = n == mp + 20;
+    if (!linked || take)
+        ctx->shadow_map[slot].idcmp_port = 0;
+    if (linked && take)
+    {
+        ml_remove(ctx, mi);
+        m68k_write32(ctx, mi, 0);
+        m68k_write32(ctx, mi + 4, 0);
+    }
+    return linked;
+}
+
+static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].idcmp_port && shadow_lookup(ctx, ctx->shadow_map[i].idcmp_port) == port &&
+            idcmp_linked(ctx, i, take))
+            return ctx->shadow_map[i].m68k_addr;
+    return 0;
+}
+
 /* The program may have written another address to UserPort. Only the
    native port tells whose it is. */
 static BOOL idcmp_program_port(struct M68KEmuContext *ctx, struct MsgPort *port)
@@ -3400,6 +3451,20 @@ static BOOL idcmp_program_port(struct M68KEmuContext *ctx, struct MsgPort *port)
         if (ctx->owned_ports[i] == port)
             return TRUE;
     return FALSE;
+}
+
+/* Return the head for GadTools or reply before deleting its port. */
+static BOOL idcmp_retire(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL restore)
+{
+    ULONG mi = idcmp_head(ctx, port, TRUE);
+    struct IntuiMessage *im = mi ? shadow_lookup(ctx, mi) : NULL;
+    if (!im) return FALSE;
+    shadow_destroy(ctx, shadow_find_layout("IntuiMessage"), mi);
+    if (restore)
+        idcmp_restore(port, im);
+    else
+        ReplyMsg(&im->ExecMessage);
+    return TRUE;
 }
 
 /* DeleteMsgPort does not drain. Cancel discarded verify requests as in
@@ -9301,8 +9366,11 @@ static IPTR thunk_gadtools_GT_GetIMsg_t(struct M68KEmuContext *ctx, void *cpu)
     struct MsgPort *port = (struct MsgPort *)shadow_lookup(ctx, THUNK_A(0));
     struct IntuiMessage *imsg;
     if (!port) return 0;
+    idcmp_retire(ctx, port, TRUE);
     imsg = GT_GetIMsg(port);
-    return imsg ? imsg_to_m68k(ctx, imsg) : 0;
+    ULONG mi = imsg ? imsg_to_m68k(ctx, imsg) : 0;
+    if (imsg && !mi) GT_ReplyIMsg(imsg);
+    return mi;
 }
 
 static IPTR thunk_gadtools_GT_ReplyIMsg_t(struct M68KEmuContext *ctx, void *cpu)

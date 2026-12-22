@@ -528,6 +528,7 @@ struct M68KEmuContext
         BPTR  curdir_native;
         UBYTE exec_task;               /* program-owned Task backed by a native Process */
         UBYTE program_window;         /* opened through an OpenWindow vector */
+        ULONG idcmp_port;             /* IntuiMessage linked on this program port */
         ULONG child_stack_lower, child_stack_upper;   /* a 68k child's allocated stack */
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
