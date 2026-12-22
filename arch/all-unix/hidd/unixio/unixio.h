@@ -21,6 +21,9 @@
 #include <hidd/unixio.h>
 #include <oop/oop.h>
 #include <proto/exec.h>
+#if defined(__AROSEXEC_SMP__)
+#include <aros/types/spinlock_s.h>
+#endif
 
 #include "../../include/host_vacall.h"
 
@@ -85,6 +88,12 @@ struct unixio_base
     struct LibCInterface  *SysIFace;		/* Our libc interface				*/
     pid_t		   aros_PID;		/* PID of AROS process (for F_SETOWN fcntl)	*/
     struct MinList	   intList;		/* User's interrupts list			*/
+#if defined(__AROSEXEC_SMP__)
+    spinlock_t		   intLock;		/* intList against the SIGIO walk on CPU 0	*/
+    struct uioInterrupt   *intCurrent;		/* Node whose handler the walk is in		*/
+    struct uioInterrupt   *intNext;		/* Node the walk goes to next			*/
+    LONG		   intWalkCPU;		/* CPU of the walk in progress, or -1		*/
+#endif
     struct SignalSemaphore lock;		/* Singleton creation lock			*/
 };
 
