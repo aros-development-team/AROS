@@ -2916,3 +2916,17 @@ diff -ruN mesa-26.3.0/src/vulkan/runtime/vk_image.h mesa-26.3.0.aros/src/vulkan/
     /* VK_EXT_drm_format_modifier
      *
      * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
+diff -ruN mesa-26.3.0/src/gallium/drivers/llvmpipe/lp_fence.c mesa-26.3.0.aros/src/gallium/drivers/llvmpipe/lp_fence.c
+--- mesa-26.3.0/src/gallium/drivers/llvmpipe/lp_fence.c	2026-11-09 22:57:02
++++ mesa-26.3.0.aros/src/gallium/drivers/llvmpipe/lp_fence.c	2026-12-16 16:53:02
+@@ -127,6 +127,10 @@
+       debug_printf("%s %d\n", __func__, fence->id);
+ 
+    if (fence->type == LP_FENCE_TYPE_SW) {
++      /* The last signaller may still hold the mutex: lp_fence_signalled()
++       * reads count unlocked, so the fence can go before it unlocks */
++      mtx_lock(&fence->mutex);
++      mtx_unlock(&fence->mutex);
+       mtx_destroy(&fence->mutex);
+       cnd_destroy(&fence->signalled);
+    }
