@@ -6253,6 +6253,22 @@ re-running configure" "$LINENO" 5
 fi
         { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $LOC" >&5
 printf "%s\n" "$LOC" >&6; }
+        # Response files use $(file ...), introduced in GNU make 4.0.
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for GNU make 4 or newer for MetaMake" >&5
+printf %s "checking for GNU make 4 or newer for MetaMake... " >&6; }
+        aros_host_make=
+        for aros_make in make gmake; do
+            case `"$aros_make" --version 2>/dev/null` in
+                "GNU Make "[0-3].*) ;;
+                "GNU Make "*) aros_host_make=$aros_make; break ;;
+            esac
+        done
+        if test -z "$aros_host_make"
+then :
+  as_fn_error $? "GNU make 4 or newer is required as make or gmake" "$LINENO" 5
+fi
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_host_make" >&5
+printf "%s\n" "$aros_host_make" >&6; }
         aros_host_arch="darwin"
         host_cc_elf=no
         if [ -z ${SED+x} ]; then
