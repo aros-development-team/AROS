@@ -11,9 +11,9 @@ USER_CFLAGS += -ffixed-r2 -ffixed-r14 -ffixed-r29 -Wall $(CFLAGS_NO_BUILTIN) -no
 OPTIMIZATION_CFLAGS := -O2
 
 #MM parthenope-sam440:
-parthenope-sam440: $(AROSDIR)/Parthenope
+parthenope-sam440: $(AROSARCHDIR)/Parthenope
 
-$(AROSDIR)/Parthenope: $(OBJS) $(DEPS)
+$(AROSARCHDIR)/Parthenope: $(OBJS) $(DEPS)
 	$(KERNEL_LD) -N --entry=bootstrap --script=$(SRCDIR)/$(CURDIR)/ldscript.lds $(OBJS) -o $@
 
 $(TARGETDIR)/%.o : %.c
