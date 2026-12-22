@@ -41,6 +41,14 @@ SECTIONS
     .data : {
         . = ALIGN(16);
         __data_start = .;
+        /* RP2350_SRAMCODE/SRAMDATA (kernel_intern.h): first, so the
+           code runs from SRAM in both images */
+        __sramtext_start = .;
+        *(.sramtext*)
+        . = ALIGN(4);
+        __sramtext_end = .;
+        *(.sramdata*)
+        . = ALIGN(4);
         *(.data*)                   /* wildcard for "gcc -fdata-sections" */
         *(.gnu.linkonce.d.*)
         . = ALIGN(16);
