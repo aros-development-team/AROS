@@ -2142,10 +2142,11 @@ stay at their original guest addresses. The table is freed at context teardown.
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
-(`struct M68KIoMap { m68k, native, kind, pending, queued, result_pending,
+(`struct M68KIoMap { m68k, native, kind, refused, pending, queued, result_pending,
 waiting, draining, close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
 audio_owner }`).
-Before each call `io_in()` copies `io_Command`,
+For a submission, `io_prepare()` reads `io_Command` and checks it against
+the device kind saved at open. For commands that pass, `io_in()` copies
 `io_Flags` and, according to the kind, `tr_time`, the `IOAudio` fields or
 `io_Actual/io_Length/io_Data/io_Offset`. After the call `m68k_ioreq_out()`
 copies back `io_Error`, `io_Flags` and the count, time or audio key and
@@ -2160,6 +2161,23 @@ by setting only `io_Error` leaves the program's count intact. If the device
 sets `io_Actual` even on error, the program receives that value. The device
 uses the buffer directly. Successful native query structures and their
 command pointers have no 68k conversion.
+
+`OpenDevice()` takes no command payload from the program for clipboard,
+trackdisk or keyboard. On the opened request,
+`DoIO()`, `SendIO()` and the device's `BeginIO()` refuse the
+commands listed under [Known Bugs and Limitations](#known-bugs-and-limitations)
+before `io_in()`.
+
+On a local refusal the bridge leaves the program's hook, interrupt or
+clipboard post port alone. The `refused` flag keeps completion from
+copying an old `io_Actual` out of the twin.
+Only `io_Error` (`IOERR_NOCMD`), `io_Flags` and the message type are
+updated. `DoIO()` returns the error immediately. `SendIO()` posts a reply.
+`BeginIO()` preserves the supplied flags and replies unless `IOF_QUICK`
+is set. `CheckIO()` reports completion without consuming the reply.
+`WaitIO()`, `GetMsg()` or the normal close or exit drain can collect it.
+An unread refusal follows the same reuse rule as any completed non-audio
+reply, including on a private queue.
 
 The main task and 68k children drain eligible async submissions as they
 leave. The drain checks both native reply destinations for the embedded
@@ -2241,7 +2259,10 @@ request, or a slot marked `waiting` or `draining`) holds only that child's
 stack, owned code copy and owned seglist record on `ctx->held_children` until
 those slots are collected, released or resubmitted after completion, or until
 context teardown; in-flight requests of other tasks do not hold back an
-exiting child's storage. At teardown, if a stuck request, a retained Process
+exiting child's storage. An unread local refusal on a private or peer
+port can also retain child storage. Collection can still write the
+program's request, even though no native device holds its data pointer.
+At teardown, if a stuck request, a retained Process
 binding or a retained engine domain (`ctx->eng_kept`) keeps the program arena
 allocated, the child's 68k blocks stay untouched in that arena while its
 native seglist record and child record are freed.
@@ -2284,7 +2305,8 @@ released and calls native `WaitIO` to remove the completed reply.
 On an idle open, `WaitIO()` returns the program's signed `io_Error` at
 once. This also applies after collection with `GetMsg()` or `WaitIO()`.
 An idle `CheckIO()` returns the address without overwriting fields prepared
-for the next submission.
+for the next submission. A local refusal has already copied out its error,
+so draining its reply at task exit leaves no result to publish.
 A non-audio task-exit drain or a stopped non-audio waiter can collect the
 reply without copying out the result. The slot then has `result_pending`
 set. A surviving task's `WaitIO()` copies the native result and returns
@@ -2489,7 +2511,8 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO retires a completed main reply and refreshes the
-                                          reply port if idle, then calls io_in
+                                          reply port if idle. If io_prepare refuses the command,
+                                          DoIO returns IOERR_NOCMD. Otherwise io_prepare calls io_in
                                           timer DoIO: BeginIO once, quick returns directly
                                           timer waits: service interrupts while pending
                                           lock released around the native call
@@ -2502,7 +2525,9 @@ m68k: DoIO / WaitIO                       DoIO retires a completed main reply an
                                           After a stopped wait on an audio original, a peer
                                           gets the native error without audio copy-out
 m68k: SendIO / BeginIO                    retire a completed main reply and refresh the port if idle
-                                          call io_in, then dispatch and use io_out if quick
+                                          io_prepare completes refusals with IOERR_NOCMD
+                                          and replies unless quick. Accepted commands go
+                                          through io_in and dispatch, io_out at once if quick
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
                                           or retained on a departed Process port;
                                           otherwise returns the m68k request (io_out for
@@ -2524,6 +2549,8 @@ m68k: CloseDevice(io)                     aborts an in-flight non-audio request 
                                           The last native audio close waits for worker exit.
 ```
 
+For `IND_ADDHANDLER` and `IND_REMHANDLER` the twin's `io_Data` stays null.
+The bridge sends its own request pointing to its own native interrupt.
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
 The input task tries the program lock and runs the handler on a dedicated
 interpreter CPU and guest stack. The handler gets the guest event chain in
@@ -2917,6 +2944,19 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
+- `clipboard.device` refuses `CBD_CHANGEHOOK` with `IOERR_NOCMD` for both
+  installation and removal. Clipboard changes cannot invoke a program hook.
+- `clipboard.device` refuses `CBD_POST` with `IOERR_NOCMD`. Deferred writes
+  would let a later reader send a native message to a program port that
+  may no longer exist. Programs can still write directly with `CMD_WRITE`.
+- `trackdisk.device` refuses `TD_ADDCHANGEINT` and `TD_REMCHANGEINT` with
+  `IOERR_NOCMD`. No disk change interrupt is installed.
+- `trackdisk.device` refuses `TD_REMOVE` with `IOERR_NOCMD` when `io_Data`
+  is nonzero. A null `io_Data` leaves the result to the native driver.
+- `keyboard.device` refuses `KBD_ADDRESETHANDLER` and `KBD_REMRESETHANDLER`
+  with `IOERR_NOCMD`. The program cannot join the reset handler list.
+- `keyboard.device` also refuses `KBD_RESETHANDLERDONE` with `IOERR_NOCMD`
+  even with null data. The program cannot acknowledge a native reset.
 - A 68k input handler (`IND_ADDHANDLER`) may call `RawKeyConvert()` of
   console.device, `Signal()`, `AllocMem()`, `FreeMem()`, `AllocVec()`,
   `FreeVec()` and `PutMsg()` within the input bridge's limits. A refused

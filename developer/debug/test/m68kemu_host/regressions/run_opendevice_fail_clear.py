@@ -55,7 +55,7 @@ def prepare(root, output):
         raise ValueError('%s: DEV_* enum or known_devices not found' % devices)
     (output / 'declarations.inc').write_text('\n'.join(constants) + '\n' + dev_enum[0] + '\n')
 
-    defs = [known[0]]
+    defs = [known[0], extract_function(intern, 'm68k_read16')]
     for name in ('io_find', 'm68k_OpenDevice'):
         fn = extract_function(devices, name)
         if fn is None:

@@ -243,6 +243,11 @@ Device I/O is supported through the exec thunks. The full chain works:
 Shadow layouts exist for IORequest, IOStdReq, IOExtSer, IOExtTD, IOAudio,
 IODRPReq, IODRPTagsReq, and several printer IO structs.
 
+The bridge sets `io_Error` to `IOERR_NOCMD` for
+[unsupported commands](INTERNALS.md#known-bugs-and-limitations)
+that use clipboard hooks or post ports, disk change interrupts or keyboard
+reset handlers.
+
 When the program holds the lock and waits for input.device in
 `DoSyncAction()`, its 68k input handlers pass the chain on when they detect the wait,
 including events added by Intuition. They miss that chain and cannot

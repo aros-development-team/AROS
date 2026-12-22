@@ -10,6 +10,8 @@ import shlex
 import subprocess  # nosec B404 - invokes the developer-selected compiler and test
 import tempfile
 
+from device_commands import device_commands
+
 
 def extract_function(path, name):
     """Extract one top-level C function definition, preserving line numbers."""
@@ -51,7 +53,7 @@ def device_functions():
         'io_refresh_reply_port',
         'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
-        'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'io_prepare', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls',
         'io_wait_cancel', 'io_wait', 'audio_drain',
         'm68k_release_audio_copy', 'audio_close_finish',
@@ -82,6 +84,9 @@ def prepare(root, output):
     ))
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     constants += devices_text[start:devices_text.index('static struct M68KIoMap *io_find')]
+    constants += device_commands(root)
+    constants += definitions((root / 'rom/devs/gameport/include/gameport.h').read_text(
+        encoding='latin1'), ('GPD_ASKTRIGGER',))
     (output / 'constants.inc').write_text(constants)
 
     iomap = re.search(r'struct M68KHoldWaiter\s*\{[^}]*\}', header_text, re.S).group() + ';\n'

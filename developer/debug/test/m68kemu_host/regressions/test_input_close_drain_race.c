@@ -434,6 +434,7 @@ static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 { (void)ctx; (void)io; }
 static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 { (void)ctx; (void)m; (void)flags; }
+static void ReplyMsg(struct Message *msg) { (void)msg; abort(); }
 static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL teardown)
 { (void)ctx; (void)m; (void)teardown; }
 static void audio_discard_write_msg(struct Message *msg) { (void)msg; }

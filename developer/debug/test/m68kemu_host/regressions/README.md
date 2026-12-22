@@ -3325,7 +3325,7 @@ The completion poll is bounded per request. Native Paula, abort,
 synchronous I/O, close, input handler removal and program lock
 reacquisition can outlast it. Synchronous audio `DoIO()` can block
 when its existing port cannot wake the caller. Audio `WaitIO()` retains
-its native waiting behavior. An eligible non-quick refusal writes
+its native waiting behavior. An eligible non-quick audio busy refusal writes
 `IOERR_UNITBUSY` and posts no reply. The program must serialize
 collection through `WaitIO()` and `GetMsg()`.
 
@@ -3352,8 +3352,19 @@ through completion. The fixture models replies and lock drops with
 doubles and quarantines freed allocations.
 
 `DEVICE_IOREQS_CLEANUP_ARGS` and `INPUT_CLOSE_DRAIN_RACE_ARGS` pass runner
-options such as `--source-root PATH`. Both runners require the current
-task-end drain and wait helpers.
+options such as `--source-root PATH`. Both runners require the drain
+and command preparation helpers. The request cleanup runner also
+requires the task-end and handler completion definitions in that tree.
+
+`test-device-ioreqs-cleanup` also checks the clipboard change hook and post port,
+trackdisk change interrupts and keyboard reset controls through `DoIO()`,
+`SendIO()` and quick and non-quick `BeginIO()`. A recording device accepts
+the open and records the data pointer without following it. The fixture
+checks the program's memory, reply collection, close with an unread reply,
+null `TD_REMOVE` and ordinary commands through the same entry points.
+It reuses the trackdisk request for removal and ordinary I/O without
+collecting the add reply, with both a program port and a null reply port.
+`TD_MOTOR` shares its number with `CBD_POST` and must still reach trackdisk.
 
 ## Intuition window, screen and prop hooks
 

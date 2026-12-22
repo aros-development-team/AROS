@@ -1,0 +1,21 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+"""Public device commands for the host I/O doubles."""
+
+import re
+
+
+def device_commands(root):
+    headers = root / 'compiler/include'
+    result = []
+    for path, names in (
+        ('exec/io.h', ('CMD_NONSTD',)),
+        ('devices/clipboard.h', ('CBD_CHANGEHOOK', 'CBD_POST', 'CBD_CURRENTWRITEID')),
+        ('devices/trackdisk.h', ('TD_ADDCHANGEINT', 'TD_REMCHANGEINT', 'TD_REMOVE',
+                                 'TD_FORMAT', 'TD_CHANGENUM', 'TD_MOTOR')),
+        ('devices/keyboard.h', ('KBD_ADDRESETHANDLER', 'KBD_REMRESETHANDLER',
+                               'KBD_RESETHANDLERDONE', 'KBD_READMATRIX')),
+    ):
+        source = (headers / path).read_text(encoding='latin1')
+        for name in names:
+            result.append(re.search(rf'^#define[ \t]+{name}[ \t]+.*$', source, re.M)[0])
+    return '\n'.join(result) + '\n'

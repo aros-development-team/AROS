@@ -470,6 +470,18 @@ static int  g_total_closes = 0;
 static int  g_close_without_open = 0;
 static BOOL g_audio_close_wakes_caller;
 
+/* Record the standard requests in the callback cases, without following
+   any address provided by the program. */
+static BOOL record_std;
+static APTR open_data, submitted_data;
+static unsigned submissions;
+
+static void record_submission(struct IORequest *io)
+{
+    submissions++;
+    submitted_data = ((struct IOStdReq *)io)->io_Data;
+}
+
 static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG flags)
 {
     (void)unit; (void)flags;
@@ -483,6 +495,8 @@ static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
     s->ignore_abort = g_next_open_ignore_abort;
     s->abort_delay_ticks = g_next_open_abort_delay;
     snprintf(s->dev_name, sizeof(s->dev_name), "%s", name);
+    if (record_std)
+        open_data = ((struct IOStdReq *)io)->io_Data;
     if (!strcmp(name, "timer.device"))
         io->io_Device = &g_dev_timer;
     else if (!strcmp(name, "console.device"))
@@ -559,6 +573,12 @@ static void SendIO(struct IORequest *io)
         g_next_copy_abort_delay = 0;
     }
     assert(s->open);
+    if (record_std)
+    {
+        record_submission(io);
+        complete_req(s, 0);
+        return;
+    }
     s->in_flight = TRUE;
     s->on_reply_queue = FALSE;
     s->ticks_left = -1;
@@ -571,6 +591,13 @@ static ULONG g_child_hold_cleared_mask[2] = { 0, 0 };
 static BOOL g_next_begin_quick = FALSE;
 static void BeginIO(struct IORequest *io)
 {
+    if (record_std && (io->io_Flags & IOF_QUICK))
+    {
+        record_submission(io);
+        io->io_Error = 0;
+        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        return;
+    }
     if (g_next_begin_quick)
     {
         g_next_begin_quick = FALSE;
@@ -590,6 +617,8 @@ static void BeginIO(struct IORequest *io)
 
 static BYTE DoIO(struct IORequest *io)
 {
+    if (record_std)
+        record_submission(io);
     if (is_freed(io))
     {
         g_freed_io_ops++;
@@ -3552,9 +3581,236 @@ static void test_stopped_doio(void)
     g_cur_task = NULL;
 }
 
+/* A successful add normally stays pending until the program removes it
+   with the same request. The program need never look for an add reply. */
+static void test_changeint_reuse(BOOL private_port)
+{
+    enum { REQUEST = 0x2000, DATA = 0x3000 };
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    struct FakeCpu cpu = { .a = {0, REQUEST} };
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    ULONG reply = private_port ? 0 : make_68k_port(&ctx, 0x1000, 17);
+    if (open_dev(&ctx, REQUEST, reply, "trackdisk.device"))
+        abort();
+    struct M68KIoMap *slot = io_find(&ctx, REQUEST);
+    struct IORequest *io = slot->native;
+    struct MsgPort *port = io->io_Message.mn_ReplyPort;
+    DevReqState *state = req_state(io);
+    CHECK(port && (private_port ? slot->ownport == port : !slot->ownport),
+          "trackdisk uses the expected reply port");
+    struct Message other = {0};
+    if (!private_port)
+        list_addtail(&port->mp_MsgList, &other.mn_Node);
+    submissions = 0;
+    m68k_write16(&ctx, REQUEST + IO_COMMAND, TD_ADDCHANGEINT);
+    m68k_write32(&ctx, REQUEST + IO_DATA, DATA);
+    m68k_write32(&ctx, REQUEST + IO_LENGTH, 22);
+    send_io(&ctx, REQUEST);
+    if (private_port)
+        CHECK(m68k_CheckIO(&ctx, &cpu) == REQUEST, "polling sees the private reply");
+    CHECK(!submissions && ctx.mem[REQUEST + IO_ERROR] == (UBYTE)IOERR_NOCMD &&
+          slot->queued && state->on_reply_queue && !state->waits &&
+          port->mp_MsgList.lh_TailPred == &io->io_Message.mn_Node,
+          "the refused add has an unread reply");
+
+    m68k_write16(&ctx, REQUEST + IO_COMMAND, TD_REMCHANGEINT);
+    ctx.mem[REQUEST + IO_ERROR] = 0;
+    CHECK(do_io(&ctx, REQUEST) == IOERR_NOCMD && !submissions &&
+          io->io_Command == TD_REMCHANGEINT && ctx.mem[REQUEST + IO_ERROR] == (UBYTE)IOERR_NOCMD &&
+          io->io_Message.mn_Node.ln_Type == NT_FREEMSG && state->waits == 1 &&
+          !slot->queued && !slot->submitter && !state->on_reply_queue,
+          "remove collects the add reply and gets its own quick refusal");
+
+    m68k_write16(&ctx, REQUEST + IO_COMMAND, TD_CHANGENUM);
+    m68k_write32(&ctx, REQUEST + IO_DATA, 0);
+    m68k_write32(&ctx, REQUEST + IO_LENGTH, 0);
+    CHECK(!do_io(&ctx, REQUEST) && submissions == 1 && io->io_Command == TD_CHANGENUM &&
+          !ctx.mem[REQUEST + IO_ERROR] && state->waits == 1 && !state->double_removes,
+          "ordinary I/O proceeds without a program WaitIO or GetMsg");
+    if (!private_port)
+        CHECK(native_getmsg(port) == &other, "reuse preserves an earlier message on the shared port");
+    CHECK(list_is_empty(&port->mp_MsgList), "no add reply remains on the port");
+    close_dev(&ctx, REQUEST);
+    g_cur_task = NULL;
+}
+
+static void test_callback_commands(void)
+{
+    enum { REQUEST = 0x2000, DATA = 0x3000, NAME = 0x4000 };
+    static const struct {
+        const char *device;
+        UWORD command;
+        ULONG length, data;
+        BOOL refuse;
+    } cases[] = {
+        { "clipboard.device", CBD_CHANGEHOOK, 1, DATA, TRUE },
+        { "clipboard.device", CBD_CHANGEHOOK, 0, DATA, TRUE },
+        { "clipboard.device", CBD_POST, 0, DATA, TRUE },
+        { "clipboard.device", CBD_POST, 0, 0, TRUE },
+        { "trackdisk.device", TD_ADDCHANGEINT, 22, DATA, TRUE },
+        { "trackdisk.device", TD_REMCHANGEINT, 22, DATA, TRUE },
+        { "trackdisk.device", TD_REMOVE, 22, DATA, TRUE },
+        { "keyboard.device", KBD_ADDRESETHANDLER, 22, DATA, TRUE },
+        { "keyboard.device", KBD_REMRESETHANDLER, 22, DATA, TRUE },
+        { "keyboard.device", KBD_RESETHANDLERDONE, 22, DATA, TRUE },
+        { "keyboard.device", KBD_RESETHANDLERDONE, 0, 0, TRUE },
+        { "trackdisk.device", TD_REMOVE, 0, 0xffffffffu, TRUE },
+        { "trackdisk.device", TD_REMOVE, 0, 0, FALSE },
+        { "gameport.device", GPD_ASKTRIGGER, 8, DATA, FALSE },
+        { "trackdisk.device", TD_MOTOR, 0, DATA, FALSE },
+        { "trackdisk.device", TD_FORMAT, 512, DATA, FALSE },
+        { "trackdisk.device", TD_CHANGENUM, 0, DATA, FALSE },
+        { "clipboard.device", CBD_CURRENTWRITEID, 0, DATA, FALSE },
+        { "keyboard.device", KBD_READMATRIX, 16, DATA, FALSE },
+    };
+    static UBYTE expected[sizeof(g_arena)];
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    struct FakeCpu cpu = { .a = {NAME, REQUEST} };
+
+    record_std = TRUE;
+    test_changeint_reuse(FALSE);
+    test_changeint_reuse(TRUE);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        setup_ctx(&ctx, &owner, &peer);
+        g_cur_task = &owner.pr_Task;
+        strcpy((char *)ctx.mem + NAME, cases[i].device);
+        memset(ctx.mem + DATA, 0xa5, 64);
+        if (cases[i].command == CBD_POST && !strcmp(cases[i].device, "clipboard.device") &&
+            cases[i].data)
+            make_68k_port(&ctx, DATA, 18);
+        m68k_write32(&ctx, REQUEST + IO_REPLYPORT, make_68k_port(&ctx, 0x1000, 17));
+        m68k_write16(&ctx, REQUEST + IO_COMMAND, cases[i].command);
+        m68k_write32(&ctx, REQUEST + IO_LENGTH, cases[i].length);
+        m68k_write32(&ctx, REQUEST + IO_DATA, cases[i].data);
+        m68k_write32(&ctx, REQUEST + IO_ACTUAL, 0xabcdef01);
+        m68k_write32(&ctx, REQUEST + IO_OFFSET, 0x12345678);
+        CHECK(!m68k_OpenDevice(&ctx, &cpu), cases[i].device);
+        struct M68KIoMap *slot = io_find(&ctx, REQUEST);
+        if (!slot)
+            continue;
+        struct IORequest *io = slot->native;
+        struct MsgPort *port = io->io_Message.mn_ReplyPort;
+        DevReqState *state = req_state(io);
+        /* Identity must survive changes to the name and the 68k base. */
+        strcpy((char *)ctx.mem + NAME, "gameport.device");
+        m68k_write32(&ctx, REQUEST + IO_DEVICE, 0);
+        if (cases[i].refuse)
+            CHECK(!open_data, "prefilled hook, interrupt or port does not reach OpenDevice");
+        for (unsigned route = 0; route < 4; route++)
+        {
+            UBYTE flags = route == 0 ? IOF_QUICK : route == 1 ? 0 :
+                          route == 2 ? (0x80 | IOF_QUICK) : 0x80;
+            submissions = 0;
+            submitted_data = NULL;
+            ctx.mem[REQUEST + IO_FLAGS] = cases[i].refuse && route < 2 ? 0xff : flags;
+            ctx.mem[REQUEST + IO_ERROR] = 0;
+            ULONG data = cases[i].data;
+            if (cases[i].refuse)
+            {
+                memcpy(expected, ctx.mem, sizeof(expected));
+                expected[REQUEST + IO_FLAGS] = flags;
+                expected[REQUEST + IO_ERROR] = (UBYTE)IOERR_NOCMD;
+                expected[REQUEST + IO_MSGTYPE] = (flags & IOF_QUICK) ? NT_FREEMSG : NT_REPLYMSG;
+            }
+            else if (data)
+            {
+                /* Change buffers so a stale pointer from DoIO cannot pass. */
+                data += route * 512;
+                m68k_write32(&ctx, REQUEST + IO_DATA, data);
+            }
+            IPTR result = route == 0 ? m68k_DoIO(&ctx, &cpu) :
+                          route == 1 ? m68k_SendIO(&ctx, &cpu) : dev_BeginIO(&ctx, &cpu);
+            if (!cases[i].refuse)
+            {
+                CHECK(!result && submissions == 1 && io->io_Command == cases[i].command &&
+                      submitted_data == (data ? ctx.mem + data : NULL),
+                      "ordinary command reaches its own device with the current buffer");
+                if (!(flags & IOF_QUICK))
+                    CHECK(state->on_reply_queue && !wait_io(&ctx, REQUEST),
+                          "ordinary asynchronous command has a collectable reply");
+                CHECK(!slot->pending && !slot->queued && !slot->submitter &&
+                      !state->on_reply_queue && !state->double_removes &&
+                      list_is_empty(&port->mp_MsgList),
+                      "ordinary command leaves no outstanding operation or extra reply");
+                continue;
+            }
+            if (submissions)
+                fprintf(stderr, "%s command %u length %lu route %u reached native I/O\n",
+                        cases[i].device, (unsigned)cases[i].command,
+                        (unsigned long)cases[i].length, route);
+            CHECK(!submissions && submitted_data != ctx.mem + DATA,
+                  "no native submission or raw hook, interrupt or port pointer");
+            CHECK(result == (route ? 0 : (IPTR)(LONG)IOERR_NOCMD) &&
+                  io->io_Error == IOERR_NOCMD && !((struct IOStdReq *)io)->io_Data &&
+                  !((struct IOStdReq *)io)->io_Offset,
+                  "local error before io_in copies any payload fields");
+            CHECK(m68k_CheckIO(&ctx, &cpu) == REQUEST &&
+                  !memcmp(expected, ctx.mem, sizeof(expected)),
+                  "only the completion fields change");
+            if (route == 1)
+            {
+                CHECK(slot->queued && state->on_reply_queue && wait_io(&ctx, REQUEST) == IOERR_NOCMD,
+                      "SendIO posts an error for WaitIO");
+                expected[REQUEST + IO_MSGTYPE] = NT_FREEMSG;
+            }
+            if (route == 3)
+            {
+                struct Message *msg = native_getmsg(port);
+                state->on_reply_queue = FALSE;
+                CHECK(msg == &io->io_Message && m68k_ioreq_getmsg(&ctx, msg) == REQUEST,
+                      "non-quick BeginIO replies with the original request");
+            }
+            CHECK(!slot->pending && !slot->queued && !slot->submitter &&
+                  list_is_empty(&port->mp_MsgList) && !state->double_removes &&
+                  !memcmp(expected, ctx.mem, sizeof(expected)),
+                  "no outstanding operation or extra reply");
+        }
+        if (!cases[i].refuse)
+        {
+            close_dev(&ctx, REQUEST);
+            continue;
+        }
+        /* Reuse the same binding for ordinary I/O, then leave another
+           refusal queued for close or context destruction. */
+        UWORD ordinary = !strcmp(cases[i].device, "trackdisk.device") ? TD_CHANGENUM :
+                         !strcmp(cases[i].device, "keyboard.device") ? KBD_READMATRIX :
+                         CBD_CURRENTWRITEID;
+        m68k_write16(&ctx, REQUEST + IO_COMMAND, ordinary);
+        m68k_write32(&ctx, REQUEST + IO_DATA, DATA);
+        ((struct IOStdReq *)io)->io_Actual = 17;
+        submissions = 0;
+        CHECK(!do_io(&ctx, REQUEST) && submissions == 1 && submitted_data == ctx.mem + DATA &&
+              !slot->refused && ((struct IOStdReq *)io)->io_Actual == 0xabcdef01 &&
+              m68k_read32(&ctx, REQUEST + IO_ACTUAL) == 0xabcdef01 && state->waits == 1 &&
+              !state->double_removes,
+              "reuse leaves replies already taken by WaitIO or GetMsg alone");
+        m68k_write16(&ctx, REQUEST + IO_COMMAND, cases[i].command);
+        m68k_write32(&ctx, REQUEST + IO_DATA, cases[i].data);
+        send_io(&ctx, REQUEST);
+        CHECK(submissions == 1 && state->on_reply_queue && !((struct IOStdReq *)io)->io_Data,
+              "a refusal clears the previous native buffer");
+        if (i & 1)
+            m68k_devices_cleanup(&ctx);
+        else
+            close_dev(&ctx, REQUEST);
+        CHECK(!io_find(&ctx, REQUEST) && list_is_empty(&port->mp_MsgList) &&
+              !state->on_reply_queue && !state->double_removes && !state->aborts,
+              "close or teardown collects an unread refusal without aborting the device");
+    }
+    record_std = FALSE;
+    g_cur_task = NULL;
+    free_remaining_allocs();
+}
+
 int main(void)
 {
     test_rejected_commands();
+    test_callback_commands();
     test_timer_collector();
     test_stopped_waitio();
     test_polled_wait_stopped();

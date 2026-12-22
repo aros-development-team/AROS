@@ -11,6 +11,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from device_commands import device_commands
+
 
 def function(source, name):
     """Extract one top-level AROS C definition, including its body."""
@@ -30,8 +32,9 @@ def prepare(root, output):
     start = source.index('#define IO_MSGTYPE')
     constants = source[start:
                        source.index('static struct M68KIoMap *io_find')]
+    constants += device_commands(root)
     constants += re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)[0] + '\n'
-    names = ['io_find', 'io_in', 'm68k_port_twin',
+    names = ['io_find', 'input_handler_command', 'io_in', 'm68k_port_twin',
              'io_port_task', 'io_reply_port',
              'm68k_OpenDevice']
     (output / 'audio_bridge.inc').write_text(

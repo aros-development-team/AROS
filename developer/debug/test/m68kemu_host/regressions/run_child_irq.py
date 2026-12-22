@@ -13,6 +13,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from run_memory_bounds import extract_function
+from device_commands import device_commands
 
 HERE = Path(__file__).resolve().parent
 BRIDGE = Path("rom/m68kemu")
@@ -54,7 +55,7 @@ def prepare(bridge, output):
         device_code += extract_function(bridge / "m68kemu_devices.c", name)
     device_code += extract_function(bridge / "m68kemu_devices.c", "io_do_request")
     device_code += devices[devices.index("IPTR m68k_DoIO("):]
-    (output / "devices.inc").write_text(device_code)
+    (output / "devices.inc").write_text(device_commands(bridge.parents[1]) + device_code)
 
 
 def run(args, output):

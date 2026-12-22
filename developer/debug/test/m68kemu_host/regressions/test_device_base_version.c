@@ -76,7 +76,7 @@ struct M68KIoMap {
     struct IORequest *native;
     struct MsgPort *ownport;
     ULONG kind;
-    BOOL pending, queued, result_pending, waiting, draining, close_deferred, lost_process_port;
+    BOOL refused, pending, queued, result_pending, waiting, draining, close_deferred, lost_process_port;
     BOOL retry_reply_port;
     struct Task *submitter;
     struct Task *departed;

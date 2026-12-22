@@ -11,6 +11,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
+from device_commands import device_commands
+
 
 def function(source, name):
     """Extract one top-level AROS C definition, including its body."""
@@ -26,11 +28,11 @@ def device_prelude(intern):
     return ''.join(line + '\n' for line in re.findall(rf'^#define (?:{names}) [^\n]+', intern, re.M))
 
 
-def audio_device_bridge(source, intern):
+def audio_device_bridge(root, source, intern):
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the audio request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
-    bridge = device_prelude(intern) + bridge
+    bridge = device_commands(root) + device_prelude(intern) + bridge
     start = bridge.index('/* The m68k InputEvent union')
     end = bridge.index('static struct InputEvent input_events', start)
     # A call to either input-only operation is a dispatch error in these tests.
@@ -56,7 +58,7 @@ def prepare(root, output):
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
     (output / 'audio_map.inc').write_text(fields + ';\n')
-    (output / 'audio_bridge.inc').write_text(audio_device_bridge(source, intern))
+    (output / 'audio_bridge.inc').write_text(audio_device_bridge(root, source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m',
              'thunk_exec_AllocMem', 'thunk_exec_FreeMem')

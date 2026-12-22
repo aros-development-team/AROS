@@ -10,6 +10,8 @@ import shlex
 import subprocess  # nosec B404 - invokes the developer-selected compiler and test
 import tempfile
 
+from device_commands import device_commands
+
 
 def extract_function(path, name):
     """Extract one top-level C function definition, preserving line numbers."""
@@ -52,6 +54,7 @@ def prepare(root, output):
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     end = devices_text.index('static struct M68KIoMap *io_find')
     constants = ''.join(const_defs) + devices_text[start:end]
+    constants += device_commands(root)
     constants += re.search(r'^#define IO_DRAIN_TICKS [^\n]+', header_text, re.M)[0] + '\n'
     constants += re.search(r'^#define EXEC_REMOVE_WAIT_TICKS [^\n]+', header_text, re.M)[0] + '\n'
     (output / 'constants.inc').write_text(constants)
@@ -78,7 +81,7 @@ def prepare(root, output):
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port',
         'io_submit_map',
-        'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'm68k_OpenDevice',
+        'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'io_prepare', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel', 'io_wait', 'audio_drain',
         'm68k_release_audio_copy', 'port_targets_other', 'input_reply_may_be_linked',
         'io_disarm_reply_ports', 'io_drain_bounded', 'io_close_ready', 'm68k_CloseDevice',

@@ -18,8 +18,11 @@
 #include <exec/interrupts.h>
 #include <devices/timer.h>
 #include <devices/audio.h>
+#include <devices/clipboard.h>
 #include <devices/input.h>
 #include <devices/inputevent.h>
+#include <devices/keyboard.h>
+#include <devices/trackdisk.h>
 #include <proto/exec.h>
 #if defined(__AROSEXEC_SMP__)
 #include <proto/kernel.h>
@@ -57,7 +60,7 @@ void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 /* Distinct from Intuition's Window->UserPort (4), ExecBase list (17) and generated layouts (20+) */
 #define SHADOW_PORT_TWIN 19
 
-enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE };
+enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE, DEV_KEYBOARD, DEV_TRACKDISK, DEV_CLIPBOARD };
 
 /* m68k IOAudio after the IORequest: ioa_AllocKey 32, ioa_Data 34,
    ioa_Length 38, ioa_Period 42, ioa_Volume 44, ioa_Cycles 46 */
@@ -77,10 +80,10 @@ static const struct { const char *name; UBYTE kind; } known_devices[] = {
     { "audio.device", DEV_AUDIO },
     { "console.device", DEV_CONSOLE },
     { "input.device", DEV_INPUT },
-    { "keyboard.device", DEV_STD },
+    { "keyboard.device", DEV_KEYBOARD },
     { "gameport.device", DEV_STD },
-    { "trackdisk.device", DEV_STD },
-    { "clipboard.device", DEV_STD },
+    { "trackdisk.device", DEV_TRACKDISK },
+    { "clipboard.device", DEV_CLIPBOARD },
     { NULL, 0 }
 };
 
@@ -135,7 +138,6 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
     ULONG a = m->m68k;
-    io->io_Command = m68k_read16(ctx, a + IO_COMMAND);
     io->io_Flags   = ctx->mem[a + IO_FLAGS];
     if (m->kind == DEV_TIMER)
     {
@@ -159,7 +161,11 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     else
     {
         struct IOStdReq *sr = (struct IOStdReq *)io;
-        ULONG data = m68k_read32(ctx, a + IO_DATA);
+        /* Input handlers use a separate native request. Only the null
+           form of TD_REMOVE passes io_prepare(). */
+        ULONG data = input_handler_command(m) ||
+                     (m->kind == DEV_TRACKDISK && io->io_Command == TD_REMOVE)
+                   ? 0 : m68k_read32(ctx, a + IO_DATA);
         /* A rejected command can set only io_Error and leave this count intact. */
         sr->io_Actual = m68k_read32(ctx, a + IO_ACTUAL);
         sr->io_Length = m68k_read32(ctx, a + IO_LENGTH);
@@ -232,8 +238,10 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     }
     else
     {
-        if (input_handler_command(&ctx->ioreqs[i]))
+        if (ctx->ioreqs[i].refused || input_handler_command(&ctx->ioreqs[i]))
             ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+        if (ctx->ioreqs[i].refused)
+            return;
         m68k_write32(ctx, a + IO_ACTUAL, ((struct IOStdReq *)io)->io_Actual);
     }
 }
@@ -255,7 +263,7 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
         m->submitter = NULL;
         if (m->kind != DEV_AUDIO || m->pending)
             m68k_ioreq_out(ctx, msg);
-        if (m->kind != DEV_AUDIO && !input_handler_command(m))
+        if (m->kind != DEV_AUDIO && !m->refused && !input_handler_command(m))
         {
             /* GetMsg unlinked this reply. Leave the slot hold to the timer waiter. */
             if (m->kind == DEV_TIMER && m->waiting)
@@ -998,13 +1006,53 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     }
 }
 
+/* Use the open binding, since command numbers overlap and the program can
+   change io_Device. Keep hooks, interrupts and clipboard post ports out of
+   the native request. A non-quick refusal posts a real reply. */
+static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
+{
+    struct IORequest *io = m->native;
+    UWORD cmd = m68k_read16(ctx, m->m68k + IO_COMMAND);
+
+    /* Port refresh used the old pending mark. Only dispatch can set it again. */
+    m->pending = FALSE;
+    io->io_Command = cmd;
+    m->refused = (m->kind == DEV_CLIPBOARD &&
+                  (cmd == CBD_CHANGEHOOK || cmd == CBD_POST)) ||
+                 (m->kind == DEV_TRACKDISK &&
+                  (cmd == TD_ADDCHANGEINT || cmd == TD_REMCHANGEINT ||
+                   (cmd == TD_REMOVE && m68k_read32(ctx, m->m68k + IO_DATA)))) ||
+                 (m->kind == DEV_KEYBOARD &&
+                  (cmd == KBD_ADDRESETHANDLER || cmd == KBD_REMRESETHANDLER ||
+                   cmd == KBD_RESETHANDLERDONE));
+    if (!m->refused)
+    {
+        io_in(ctx, m);
+        return TRUE;
+    }
+
+    ((struct IOStdReq *)io)->io_Data = NULL;
+    io->io_Error = IOERR_NOCMD;
+    io->io_Flags = flags;
+    io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    if (!(flags & IOF_QUICK))
+    {
+        m->queued = TRUE;
+        m->submitter = FindTask(NULL);
+        ReplyMsg(&io->io_Message);
+    }
+    m68k_ioreq_out(ctx, io);
+    return FALSE;
+}
+
 /* ── the m68k device base: BeginIO/AbortIO and timer.device functions ── */
 static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
 {
     IPTR failure = 0;
     struct M68KIoMap *m = io_submit_async(ctx, M68KEmu_GetA(cpu, 1), &failure);
     if (!m) return failure;
-    io_in(ctx, m);
+    if (!io_prepare(ctx, m, ctx->mem[m->m68k + IO_FLAGS]))
+        return 0;
     if (m->kind == DEV_AUDIO)
     {
         audio_begin(ctx, m, m->native->io_Flags);
@@ -1177,6 +1225,8 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
         err = IOERR_OPENFAIL;
         goto fail;
     }
+    /* Keep the native name paired with its kind across a slot wait. */
+    name = known_devices[i].name;
     kind = known_devices[i].kind;
     size = kind == DEV_TIMER ? sizeof(struct timerequest)
          : kind == DEV_AUDIO ? sizeof(struct IOAudio) : sizeof(struct IOStdReq);
@@ -1214,6 +1264,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->m68k = mio;
     slot->native = io;
     slot->kind = kind;
+    slot->refused = FALSE;
     slot->pending = FALSE;
     slot->queued = FALSE;
     slot->result_pending = FALSE;
@@ -1224,7 +1275,15 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->submitter = NULL;
     slot->departed = NULL;
     slot->audio_owner = NULL;
-    io_in(ctx, slot);
+    /* These opens need no command payload. A program can already have
+       filled in a hook, interrupt or post port for its first submission. */
+    if (kind == DEV_CLIPBOARD || kind == DEV_TRACKDISK || kind == DEV_KEYBOARD)
+        io->io_Flags = ctx->mem[mio + IO_FLAGS];
+    else
+    {
+        io->io_Command = m68k_read16(ctx, mio + IO_COMMAND);
+        io_in(ctx, slot);
+    }
 
     if (own)
         io_port_task(port, FindTask(NULL));
@@ -1648,7 +1707,7 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
             }
             else if (task)
             {
-                /* CheckIO can have published a polled reply already. */
+                /* A refusal or a polled reply was already published. */
                 m->result_pending = m->pending;
             }
             else if (release_gil)
@@ -2684,7 +2743,8 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
 {
     struct M68KIoMap *m = io_submit_map(ctx, M68KEmu_GetA(cpu, 1));
     if (!m) return (IPTR)(LONG)IOERR_NOCMD;
-    io_in(ctx, m);
+    if (!io_prepare(ctx, m, IOF_QUICK))
+        return (IPTR)(LONG)IOERR_NOCMD;
     if (m->kind == DEV_AUDIO)
     {
         struct IORequest *io = m->native;
@@ -2774,7 +2834,8 @@ IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
     IPTR failure = 0;
     struct M68KIoMap *m = io_submit_async(ctx, M68KEmu_GetA(cpu, 1), &failure);
     if (!m) return failure;
-    io_in(ctx, m);
+    if (!io_prepare(ctx, m, 0))
+        return 0;
     if (m->kind == DEV_AUDIO)
     {
         audio_begin(ctx, m, 0);
@@ -2834,7 +2895,7 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
         return (IPTR)(LONG)(BYTE)ctx->mem[addr + IO_ERROR];
     }
 
-    if (input_handler_command(m))
+    if (m->refused || input_handler_command(m))
     {
         /* A handler control can still be waiting to post its reply. */
         if (!m->queued)

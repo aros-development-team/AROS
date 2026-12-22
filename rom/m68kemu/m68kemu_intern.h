@@ -317,6 +317,7 @@ struct M68KEmuContext
         ULONG m68k;
         struct IORequest *native;
         UBYTE kind;
+        BOOL refused; /* a local refusal has no io_Actual to copy */
         BOOL pending;
         /* A native operation or a reply (including a local one) is outstanding. */
         BOOL queued;

@@ -72,7 +72,7 @@ struct M68KIoMap {
     struct IORequest *native;
     struct MsgPort *ownport;
     ULONG kind;
-    BOOL pending, queued, result_pending, waiting, draining, close_deferred, lost_process_port;
+    BOOL refused, pending, queued, result_pending, waiting, draining, close_deferred, lost_process_port;
     BOOL retry_reply_port;
     struct Task *submitter;
     struct Task *departed;
@@ -303,7 +303,7 @@ int main(void)
     /* 8. Successful OpenDevice still populates io_Device, io_Unit, io_Error=0 */
     reset_env(&ctx);
     struct M68KIoMap *slot = &ctx.ioreqs[0];
-    slot->pending = slot->queued = slot->result_pending = TRUE;
+    slot->refused = slot->pending = slot->queued = slot->result_pending = TRUE;
     snprintf((char *)(ctx.mem + name_addr), 32, "%s", "console.device");
     seed_io(&ctx, mio);
     cpu.a[0] = name_addr; cpu.a[1] = mio;
@@ -312,7 +312,7 @@ int main(void)
           m68k_read32(&ctx, mio + IO_UNIT) != 0 &&
           ctx.mem[mio + IO_ERROR] == 0,
           "successful OpenDevice populates io_Device, io_Unit, and io_Error=0");
-    CHECK(!slot->pending && !slot->queued && !slot->result_pending,
+    CHECK(!slot->refused && !slot->pending && !slot->queued && !slot->result_pending,
           "open clears old work and results");
 
     /* 9. A refused reopen leaves the open request and its mapping intact. */

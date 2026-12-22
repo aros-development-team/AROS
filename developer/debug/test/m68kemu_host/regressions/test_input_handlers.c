@@ -700,12 +700,6 @@ static BOOL audio_copy_done(const struct M68KIoMap *m)
     return FALSE;
 }
 
-static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
-{
-    m->native->io_Command = m68k_read16(ctx, m->m68k + IO_COMMAND);
-    m->native->io_Flags = ctx->mem[m->m68k + IO_FLAGS];
-}
-
 static ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
 {
     for (unsigned i = 0; i < 2; ++i)
@@ -1338,6 +1332,8 @@ int main(void)
     check(control(&ctx, &cpu, IND_ADDHANDLER, FIRST) == 0 && (BYTE)mem[REQUEST + IO_ERROR] == 0,
           "IND_ADDHANDLER completes through DoIO");
     check(handler_count == 1 && additions == 1, "DoIO actually registers a native handler");
+    check(!((struct IOStdReq *)ctx.ioreqs[0].native)->io_Data,
+          "the request twin never carries the program's interrupt");
     if (handler_count != 1)
         goto finish;
     check(handlers[0]->is_Node.ln_Pri == -15 && handlers[0]->is_Node.ln_Type == NT_INTERRUPT,

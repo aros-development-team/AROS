@@ -20,7 +20,7 @@ def prepare(root, output):
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
     (output / 'audio_map.inc').write_text(fields + ';\n')
-    (output / 'audio_bridge.inc').write_text(audio_device_bridge(source, intern))
+    (output / 'audio_bridge.inc').write_text(audio_device_bridge(root, source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_WaitPort')
     (output / 'audio_thunks.inc').write_text(
