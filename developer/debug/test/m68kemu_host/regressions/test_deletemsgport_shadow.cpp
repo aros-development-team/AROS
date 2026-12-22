@@ -174,6 +174,11 @@ static inline void m68k_write32(struct M68KEmuContext *ctx, ULONG addr, ULONG va
     }
 }
 
+static ULONG read_port_word(const UBYTE *p)
+{
+    return (ULONG(p[0]) << 24) | (ULONG(p[1]) << 16) | (ULONG(p[2]) << 8) | p[3];
+}
+
 /* Recording 68k heap stub with strict address/size tracking */
 static ULONG g_m68k_heap_cur = 0x2000;
 static std::map<ULONG, ULONG> g_m68k_alloc_map;
@@ -426,6 +431,9 @@ int main(void)
         reset_env(&ctx, mem);
         ULONG p1 = call_CreateMsgPort(&ctx);
         CHECK(p1 != 0);
+        CHECK(read_port_word(ctx.mem + p1 + 20) == p1 + 24 &&
+              read_port_word(ctx.mem + p1 + 24) == 0 &&
+              read_port_word(ctx.mem + p1 + 28) == p1 + 20);
         CHECK(ctx.num_shadows == 1);
         CHECK(ctx.num_owned_ports == 1);
         CHECK(shadow_lookup(&ctx, p1) != nullptr);

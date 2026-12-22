@@ -835,6 +835,11 @@ ULONG m68k_msgport_own(struct M68KEmuContext *ctx, struct MsgPort *native)
         DeleteMsgPort(native);
         return 0;
     }
+    /* The layout cannot translate the native list sentinels. A program
+       can attach this port to a window and inspect the list directly. */
+    m68k_write32(ctx, m + 20, m + 24);
+    m68k_write32(ctx, m + 24, 0);
+    m68k_write32(ctx, m + 28, m + 20);
     for (UWORD i = 0; i < ctx->num_owned_ports; i++)
         if (ctx->owned_ports[i] == native)
             return m;
