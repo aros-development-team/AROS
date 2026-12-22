@@ -6,7 +6,7 @@ include $(SRCDIR)/config/aros.cfg
 %get_archincludes modname=exec \
     includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
 
-# Hosted SMP's own IPI call queues. The block is named for the
+# Hosted SMP's own scheduler and IPI call queues. The block is named for the
 # smp variant of the linux arch (kernel-kernel-linux-smp, see
 # gen_archspecificrules in config/make.tmpl), so only that variant builds
 # it; the ordinary build keeps rom/kernel's files. Compiled as rom/kernel
@@ -34,7 +34,7 @@ endif
 
 %build_archspecific \
   mainmmake=kernel-kernel modname=kernel maindir=rom/kernel \
-  arch=linux-smp files="kernel_ipicall"
+  arch=linux-smp files="kernel_scheduler kernel_ipicall"
 
 #MM kernel-kernel-linux-smp : kernel-kernel-includes kernel-hostlib-includes
 

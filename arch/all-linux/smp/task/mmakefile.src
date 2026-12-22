@@ -1,0 +1,37 @@
+include $(SRCDIR)/config/aros.cfg
+
+%get_archincludes modname=kernel \
+    includeflag=TARGET_KERNEL_INCLUDES maindir=rom/kernel
+
+%get_archincludes modname=exec \
+    includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
+
+# Hosted SMP's SetTaskAffinity(). The block is named for the smp variant
+# of the linux arch (kernel-task-linux-smp, see gen_archspecificrules in
+# config/make.tmpl), so only that variant builds it; every other build
+# keeps rom/task's file. Compiled as rom/task is.
+
+PRIV_EXEC_INCLUDES = \
+    $(TARGET_EXEC_INCLUDES) \
+    -I$(SRCDIR)/rom/exec \
+    $(TARGET_KERNEL_INCLUDES) \
+    -I$(SRCDIR)/rom/kernel
+
+USER_CPPFLAGS := -DUSE_EXEC_DEBUG
+USER_INCLUDES += -I$(SRCDIR)/rom/task $(PRIV_EXEC_INCLUDES)
+ifeq ($(AROS_TARGET_CPU),x86_64)
+USER_CFLAGS += $(CFLAGS_GENERAL_REGS_ONLY)
+endif
+ifneq ($(ROM_OPTIMIZATION_CFLAGS),)
+OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
+endif
+
+-include $(SRCDIR)/arch/all-$(FAMILY)/exec/make.opts
+-include $(SRCDIR)/arch/all-$(ARCH)/exec/make.opts
+-include $(SRCDIR)/arch/$(CPU)-$(ARCH)/exec/make.opts
+
+%build_archspecific \
+  mainmmake=kernel-task modname=task maindir=rom/task \
+  arch=linux-smp files="SetTaskAffinity"
+
+%common

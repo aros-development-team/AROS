@@ -1,0 +1,41 @@
+include $(SRCDIR)/config/aros.cfg
+
+%get_archincludes modname=kernel \
+    includeflag=TARGET_KERNEL_INCLUDES maindir=rom/kernel
+
+%get_archincludes modname=exec \
+    includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
+
+# Hosted SMP's own Exec code. The block is named for the smp variant of the
+# linux arch (kernel-exec-linux-smp, see gen_archspecificrules in
+# config/make.tmpl), so only that variant builds it; the ordinary build
+# keeps rom/exec's files. Compiled as rom/exec is, AROS headers only.
+#   signal    rom/exec/signal.c, for a CPU with no current task
+#   exec_smp  run list moves, task removal and affinity set-up
+
+PRIV_EXEC_INCLUDES = \
+    $(TARGET_EXEC_INCLUDES) \
+    -I$(SRCDIR)/rom/exec \
+    $(TARGET_KERNEL_INCLUDES) \
+    -I$(SRCDIR)/rom/kernel
+
+USER_INCLUDES := $(PRIV_EXEC_INCLUDES) -I$(SRCDIR)/rom/debug
+USER_CPPFLAGS := -DAROS_ARCH_$(ARCH)
+ifeq ($(AROS_TARGET_CPU),x86_64)
+USER_CFLAGS += $(CFLAGS_GENERAL_REGS_ONLY)
+endif
+ifneq ($(ROM_OPTIMIZATION_CFLAGS),)
+OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
+endif
+
+-include $(SRCDIR)/arch/all-$(FAMILY)/exec/make.opts
+-include $(SRCDIR)/arch/all-$(ARCH)/exec/make.opts
+-include $(SRCDIR)/arch/$(CPU)-$(ARCH)/exec/make.opts
+
+%build_archspecific \
+  mainmmake=kernel-exec modname=exec maindir=rom/exec \
+  arch=linux-smp files="signal exec_smp"
+
+#MM kernel-exec-linux-smp : kernel-kernel-includes kernel-hostlib-includes
+
+%common

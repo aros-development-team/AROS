@@ -32,3 +32,13 @@ void setIETPrivTime(struct Task *task, ULONG cyles, ULONG sec, ULONG nsec)
         IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuTime.tv_sec++;
     }
 }
+
+#if defined(__AROSEXEC_SMP__)
+BOOL kernel_TaskEvictionPending(struct Task *task)
+{
+    struct IntETask *iet;
+
+    return task && (task->tc_Flags & TF_ETASK) &&
+        (iet = IntETask(task->tc_UnionETask.tc_ETask)) && iet->iet_Evict;
+}
+#endif

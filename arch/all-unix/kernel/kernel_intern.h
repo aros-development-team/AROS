@@ -97,6 +97,19 @@ struct PlatformData
 #endif
 };
 
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+ULONG core_HostedOnlineCPUNumber(void);
+void core_HostedCancelDispatchQuantum(void);
+void core_HostedArmDispatchQuantum(void);
+void core_HostedArmIdleTick(void);
+void core_HostedDeviceSignals(struct PlatformData *pd, sigset_t *mask, BOOL block);
+ULONG core_HostedOnlineCPUCount(void);
+/* Per-CPU load (KATTR_CPULoad), kernel_cpu.c */
+BOOL core_HostedCPULoadInit(ULONG count);
+intptr_t core_HostedCPULoad(ULONG cpu);
+void core_HostedCPULoadIdleTask(struct Task *task);
+#endif
+
 struct SignalTranslation
 {
     short sig;
@@ -107,3 +120,8 @@ struct SignalTranslation
 extern struct SignalTranslation const sigs[];
 
 void cpu_DispatchContext(struct Task *task, regs_t *regs, struct PlatformData *pdata);
+
+#ifdef AROS_LINUX_HOSTED_IPI
+/* The reschedule half of core_ExitInterrupt(), for a reschedule IPI */
+void core_RescheduleInterrupt(regs_t *regs);
+#endif
