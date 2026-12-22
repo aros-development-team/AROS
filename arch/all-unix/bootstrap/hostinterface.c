@@ -52,10 +52,18 @@ extern void  cocoa_runloop_step(void);
  * Some helpful functions that link us to the underlying host OS.
  * Without them we would not be able to estabilish any interaction with it.
  */
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+extern const struct HostedIPI Host_SMPInterface;
+#endif
+
 static struct HostInterface _HostIFace =
 {
     AROS_ARCHITECTURE,
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+    HOSTINTERFACE_SMP_VERSION,
+#else
     HOSTINTERFACE_VERSION,
+#endif
 
     Host_HostLib_Open,
     Host_HostLib_Close,
@@ -86,6 +94,9 @@ static struct HostInterface _HostIFace =
     NULL,
     NULL,
     NULL,
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+    .smp = &Host_SMPInterface,
+#endif
 #endif
 };
 

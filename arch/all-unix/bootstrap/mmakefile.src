@@ -3,7 +3,7 @@ include $(SRCDIR)/config/aros.cfg
 
 EXEDIR  := $(AROSDIR)/boot
 
-FILES         := hostinterface hostlib kickstart kputc memory preboot shutdown support
+FILES         := host_smp hostinterface hostlib kickstart kputc memory preboot shutdown support
 USER_INCLUDES := \
 		 -I$(SRCDIR)/arch/all-hosted/bootstrap \
 		 -I$(SRCDIR)/arch/all-unix/kernel   \

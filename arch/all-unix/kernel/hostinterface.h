@@ -4,6 +4,48 @@
 #include <stdint.h>
 
 #define HOSTINTERFACE_VERSION 6
+/*
+ * The Linux x86_64 bootstrap also offers the hosted SMP interface (smp
+ * below) and reports this version. A kernel that does not use it accepts
+ * the bootstrap as before (Version >= HOSTINTERFACE_VERSION). struct
+ * HostedIPI is private to a bootstrap and kernel built together: the SMP
+ * kernel accepts only this exact version.
+ */
+#define HOSTINTERFACE_SMP_VERSION 7
+
+struct HostedExecState;
+
+/* Private bootstrap transport for hosted SMP: CPU threads, IPI, timers. */
+struct HostedIPI
+{
+    unsigned int (*cpu)(void);
+    int (*acquire)(unsigned int cpu);
+    void (*release)(unsigned int cpu);
+    void (*wake)(unsigned int cpu);
+    unsigned int (*disable)(void);
+    void (*restore)(unsigned int flags);
+    unsigned int *(*supervisor)(void);
+    void (*on_exit)(void (*deactivate)(void));
+    int *(*context_errno)(void);
+    struct HostedExecState *(*exec_state)(void);
+    /* Guest CPUs the bootstrap runs, 0 .. n-1, the boot CPU being 0 */
+    unsigned int (*cpu_count)(void);
+    int (*install_boot_stack)(void);
+    /*
+     * Returns 1 with the IPI port running, 0 when SMP is turned off, -1 on
+     * failure. on_return is called after the directed signal drain has
+     * restored the interrupted errno.
+     */
+    int (*start_with_return)(void (*drain)(void), void (*on_return)(void *));
+    int (*arm_quantum)(unsigned int ns, void (*expire)(void));
+    int (*disarm_quantum)(void);
+    int (*start_online)(unsigned int cpu, void (*entry)(void *), void *arg);
+    int (*wait_online)(void);
+    /* TRUE if the calling thread has the IPI signal blocked */
+    int (*ipi_masked)(void);
+    /* Withdraws the CPU and gives up every CPU above it */
+    int (*stop_online)(unsigned int cpu);
+};
 
 struct HostInterface
 {
@@ -39,6 +81,9 @@ struct HostInterface
     volatile int cocoa_event_read;
     /* button: the mouse button, or for key events the keyboard type (1 = ISO) */
     struct { int type; int x, y; int button; int keycode; } cocoa_events[COCOA_EVENT_RING_SIZE];
+
+    /* Linux x86_64 hosted SMP, since HOSTINTERFACE_SMP_VERSION */
+    const struct HostedIPI *smp;
 };
 
 #endif /* !_HOSTINTERFACE_H */
