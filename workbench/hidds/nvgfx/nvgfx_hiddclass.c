@@ -709,6 +709,10 @@ OOP_Object * METHOD(NVGfx, Root, New)
             /* The card's temperature, fan and power sensors */
             HIDDNVGfxTelemetryInit(cl, o, (OOP_Object *)pdev->oopdev);
 
+            /* The card as a compute device, there from now on with or
+               without a display in use */
+            HIDDNVGfxComputeInit(cl, o);
+
             /* Pass local information to class */
             gfxdata->selectedcrtcid = selectedcrtcid;
             gfxdata->selectedmode = NULL;
