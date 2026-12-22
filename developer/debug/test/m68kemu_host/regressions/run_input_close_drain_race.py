@@ -73,15 +73,15 @@ def prepare(root, output):
     dev_fns = [
         'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
-        'io_port_task', 'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_unlink_reply',
+        'io_port_task', 'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release', 'io_unlink_reply',
         'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port',
         'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'm68k_OpenDevice',
-        'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel', 'io_wait', 'audio_drain', 'io_release',
+        'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel', 'io_wait', 'audio_drain',
         'm68k_release_audio_copy', 'port_targets_other', 'input_reply_may_be_linked',
-        'io_disarm_reply_ports', 'io_drain_bounded', 'm68k_CloseDevice',
+        'io_disarm_reply_ports', 'io_drain_bounded', 'io_close_ready', 'm68k_CloseDevice',
         'm68k_SendIO',
     ]
     for fn in dev_fns:

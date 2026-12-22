@@ -2370,6 +2370,9 @@ the request unsubmitted. Audio copies use `audio_copy_reply_port()`.
 An audio original normally keeps its open port. After losing a Process
 port on task exit it can require close and reopen.
 
+`io_close_ready()` handles the bounded non-audio wait and collection.
+Only a successful return lets the caller close and release the open.
+
 Audio `DoIO()` holds a waiting mark through collection and any result
 copy. Paula copy-out uses the other mark when it is available, so
 it can finish if a peer clears its own mark first. Both audio abort

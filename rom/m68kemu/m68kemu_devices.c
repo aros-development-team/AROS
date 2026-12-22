@@ -507,6 +507,15 @@ static BOOL audio_copy_idle(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     return CheckIO(io) && io->io_Message.mn_Node.ln_Type != NT_REPLYMSG;
 }
 
+static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    FreeVec(m->native);
+    if (m->ownport)
+        FreeVec(m->ownport);
+    memset(m, 0, sizeof(*m));
+    io_slot_done(ctx, m);
+}
+
 /* Only for a completed request's main reply under the program lock. A
    removed node can still say NT_REPLYMSG and even retain both links.
    Start at the live port's current head, never at the old neighbours.
@@ -1386,15 +1395,6 @@ static BOOL audio_drain(struct M68KIoMap *m, BOOL teardown)
     return TRUE;
 }
 
-static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
-{
-    FreeVec(m->native);
-    if (m->ownport)
-        FreeVec(m->ownport);
-    memset(m, 0, sizeof(*m));
-    io_slot_done(ctx, m);
-}
-
 BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
@@ -1859,20 +1859,10 @@ void m68k_devices_cleanup(struct M68KEmuContext *ctx)
         m68k_child_holds_cleanup(ctx, !ctx->eng_kept && !m68k_devices_busy(ctx));
 }
 
-/* exec -450: CloseDevice(A1=ioRequest) */
-IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
+/* Collect a non-audio request for CloseDevice(): TRUE when it can be freed. */
+static BOOL io_close_ready(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
-    ULONG addr = M68KEmu_GetA(cpu, 1);
-    struct M68KIoMap *m = io_find(ctx, addr);
-
-    if (!m)
-        return 0;
-    if (m->kind == DEV_AUDIO)
-    {
-        audio_close(ctx, m, FALSE);
-        return 0;
-    }
-
+    ULONG addr = m->m68k;
     struct IORequest *io = m->native;
     BOOL has_unit = m->kind == DEV_TIMER || io->io_Unit != NULL;
     BOOL aborted = FALSE;
@@ -1881,14 +1871,14 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
     for (;;)
     {
         if (m->lost_process_port)
-            return 0;
+            return FALSE;
         BOOL busy = m->waiting || m->draining;
         if (!busy && m->kind == DEV_INPUT)
         {
             input_remove_handlers(ctx, m, NULL);
             if (m->native != io || m->m68k != addr || m->kind != DEV_INPUT ||
                 m->lost_process_port)
-                return 0;
+                return FALSE;
             busy = m->waiting || m->draining;
         }
         if (!busy)
@@ -1898,29 +1888,29 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
             if (input_reply_may_be_linked(m))
             {
                 m->close_deferred = TRUE;
-                return 0;
+                return FALSE;
             }
             m->close_deferred = TRUE;
             aborted = TRUE;
             if (io_drain_bounded(ctx, m, NULL, NULL, TRUE, &ticks))
             {
                 if (m->native != io || m->m68k != addr || m->lost_process_port)
-                    return 0;
+                    return FALSE;
                 if (!m->waiting && !m->draining && !m->queued &&
                     !input_reply_may_be_linked(m))
                     break;
             }
             if (m->native != io || m->m68k != addr || m->lost_process_port ||
                 input_reply_may_be_linked(m))
-                return 0;
+                return FALSE;
             if ((!m->waiting && !m->draining) || ticks >= IO_DRAIN_TICKS)
-                return 0;
+                return FALSE;
             continue;
         }
         if (ticks >= IO_DRAIN_TICKS)
         {
             m->close_deferred = TRUE;
-            return 0;
+            return FALSE;
         }
         BOOL do_abort = !aborted && has_unit && !input_reply_may_be_linked(m) && !CheckIO(io);
         if (do_abort)
@@ -1937,16 +1927,36 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
         Delay(1);
         m68k_gil_obtain(ctx);
         if (m->native != io || m->m68k != addr)
-            return 0;
+            return FALSE;
     }
     if (m->queued && io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
     {
         if (!io_unlink_reply(m))
-            return 0;
+            return FALSE;
         m68k_ioreq_out(ctx, io);
         if (m68k_in_mem(ctx, addr, IO_MSGTYPE + 1))
             ctx->mem[addr + IO_MSGTYPE] = NT_FREEMSG;
     }
+    return TRUE;
+}
+
+/* exec -450: CloseDevice(A1=ioRequest) */
+IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG addr = M68KEmu_GetA(cpu, 1);
+    struct M68KIoMap *m = io_find(ctx, addr);
+
+    if (!m)
+        return 0;
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_close(ctx, m, FALSE);
+        return 0;
+    }
+
+    struct IORequest *io = m->native;
+    if (!io_close_ready(ctx, m))
+        return 0;
     CloseDevice(io);
     io_release(ctx, m);
     return 0;

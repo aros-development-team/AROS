@@ -129,7 +129,7 @@ def prepare_bridge(output, devices, intern):
     names = ('io_slot_done', 'input_handler_command', 'm68k_ioreq_getmsg',
              'io_wait_drained', 'io_unlink_reply', 'dev_BeginIO',
              'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports',
-             'io_drain_bounded', 'm68k_CloseDevice')
+             'io_drain_bounded', 'io_close_ready', 'm68k_CloseDevice')
     body += '\n'.join(definition(devices, n) for n in names) + '\n'
     body += devices[start:end]
     names = ('m68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO', 'm68k_WaitIO')

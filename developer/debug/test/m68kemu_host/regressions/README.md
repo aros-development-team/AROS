@@ -3313,7 +3313,7 @@ reply for the DOS packet. The explicit `WaitIO()` case completes after the
 cleanup poll budget.
 
 `test-input-close-drain-race` models a drain during handler removal and
-replaces a request during a close delay. Non-audio close polls for an
+replaces a request during a close delay. The extracted `io_close_ready()` polls for an
 existing mark, rechecks after handler removal and each delay, and leaves a
 changed binding alone. Reuse of the same native address and program address
 in the same slot can pass the check. A deferred close stays deferred until
