@@ -32,7 +32,13 @@ AROS_LH0I(int, KrnIsSuper,
 {
     AROS_LIBFUNC_INIT
 
+#if defined(__AROSEXEC_SMP__)
+    /* read with interrupts masked: the caller may be a task, which can be
+       moved to another hart at any instruction */
+    return TLS_GET(TrapDepth) > 0;
+#else
     return KRN_TRAPDEPTH > 0;
+#endif
 
     AROS_LIBFUNC_EXIT
 }
