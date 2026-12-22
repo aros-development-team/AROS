@@ -309,8 +309,8 @@ struct RenderContext *CreateRenderContextForWindowInternal(
     D(bug("ZuneGfx: RenderContext bound to %s backend (type %d)\n", backend->ops->name, backend->ops->type));
 
     /* Determine pixel format */
-    if (backend->ops->GetPixelFormat && window->RPort->BitMap) {
-      rctx->pixel_format = backend->ops->GetPixelFormat(window->RPort->BitMap);
+    if (backend->ops->GetPixelFormat && rastport->BitMap) {
+      rctx->pixel_format = backend->ops->GetPixelFormat(rastport->BitMap);
     } else {
       rctx->pixel_format = PIXFMT_ARGB32;
     }
