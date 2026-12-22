@@ -77,6 +77,14 @@ static void set_progress(int progress)
 	video_repeat_char(7 + p, 7, 66 - p, 177, 0);
 }
 
+static const char load_error[] = "[BOOT] Load ERROR: file %s not found or zero length";
+static void print_error(char msg[])
+{
+    printf("%s!\n", msg);
+    setenv("stdout", "vga");
+    printf("%s!\n", msg);
+}
+
 static boot_dev_t *get_booting_device(void)
 {
 	SCAN_HANDLE hnd;
@@ -160,17 +168,20 @@ void testboot_standalone(menu_t * entry, void *kernel, boot_dev_t * dev)
 	bootm(NULL, 0, argc, argv);
 }
 
-void testboot_aros(menu_t * menu, void *kernel, boot_dev_t * boot)
+int testboot_aros(menu_t * menu, void *kernel, boot_dev_t * boot)
 {
 	const uint32_t magic = ('A' << 24) | ('R' << 16) | ('O' << 8) | 'S';
-	int i;
+	int i, result;
 	char tmpbuf[100];
 	void *file_buff = malloc(10 * 1024 * 1024);
 	tagitem_t items[50];
 	tagitem_t *tags = &items[0];
 
-	if (!load_elf_file(menu->kernel, kernel))
-		return;
+	/* NO_ERROR will be returned for the OS4 loader the       */
+	/* following testboot_aos() may do its own error handling */
+	result = load_elf_file(menu->kernel, kernel);
+	if (result <= NO_ERROR)
+		return result;
 
 	max_entries = menu->modules_cnt + 1;
 	sprintf(tmpbuf, "Booting %s", menu->title);
@@ -182,16 +193,21 @@ void testboot_aros(menu_t * menu, void *kernel, boot_dev_t * boot)
 	video_draw_text(7, 9, 0, menu->kernel, 66);
 
 	for (i = 0; i < menu->modules_cnt; i++) {
-		printf("[BOOT] Loading file '%s'\n", menu->modules[i]->name);
-		if (boot->load_file(boot, menu->modules[i]->name, file_buff) < 0) {
-			return;
+	    char *name = menu->modules[i]->name;
+		if (boot->load_file(boot, name, file_buff) <= 0) {
+		    char msg[100];
+		    sprintf(msg, load_error, name);
+		    print_error(msg);
+			return ERROR_LOAD_ERROR;
 		}
-		if (!load_elf_file(menu->modules[i]->name, file_buff)) {
-			printf("[BOOT] Load ERROR\n");
-			return;
+		if (!load_elf_file(name, file_buff)) {
+		    char msg[100];
+			sprintf(msg, "[BOOT] ELF LOAD ERROR in file %s", name);
+			print_error(msg);
+			return ERROR_LOAD_ERROR;
 		}
 		set_progress(i + 2);
-		video_draw_text(7, 9, 0, menu->modules[i]->name, 66);
+		video_draw_text(7, 9, 0, name, 66);
 	}
 
 	void (*entry) (void *, uint32_t);
@@ -312,6 +328,7 @@ int __startup bootstrap(context_t * ctx)
 {
 	boot_dev_t *boot;
 	menu_t *menu, *entry;
+	int result = NO_ERROR;
 
 	clear_bss();
 
@@ -329,8 +346,8 @@ int __startup bootstrap(context_t * ctx)
 
 	menu = menu_load(boot);
 	if (menu == NULL) {
-		setenv("stdout", "vga");
-		printf("No menu.lst or Kicklayout found!\n");
+	    print_error("No menu.lst or Kicklayout found");
+		result = ERROR_NO_CONFIG;
 		goto exit;
 	}
 
@@ -370,20 +387,31 @@ int __startup bootstrap(context_t * ctx)
 		goto exit;
 
 	void *kernel = malloc(5 * 1024 * 1024);
-	if (boot->load_file(boot, entry->kernel, kernel) < 0)
-		return 1;
+	if (boot->load_file(boot, entry->kernel, kernel) <= 0) {
+        char msg[100];
+        sprintf(msg, load_error, entry->kernel);
+        print_error(msg);
+        result = ERROR_LOAD_ERROR;
+        goto free;
+	}
 
 	testboot_standalone(entry, kernel, boot);
 	testboot_linux(entry, kernel, boot);
-	testboot_aros(entry, kernel, boot);
-	testboot_aos(entry, kernel, boot);
+	result = testboot_aros(entry, kernel, boot);
+	if (result == NO_ERROR) {
+	    /* NO_ERROR if the kernel cannot be elf loaded */
+	    /* therefore assuming it is the OS4 loader*/
+	    testboot_aos(entry, kernel, boot);
+	}
 
+free:
 	free(kernel);
 
-	boot->destroy(boot);
 exit:
+	boot->destroy(boot);
+
 	setenv("stdout", "vga");
 	printf("Press a key to open U-Boot prompt!\n");
 	video_get_key();
-	return 0;
+	return result;
 }
