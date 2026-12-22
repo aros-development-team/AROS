@@ -46,11 +46,6 @@ typedef bool BOOL;
 #define IOERR_BADLENGTH (-4)
 #define IOERR_BADADDRESS (-5)
 #define IOERR_UNITBUSY (-6)
-#define CMD_READ 2
-#define CMD_WRITE 3
-#define CMD_UPDATE 4
-#define CMD_CLEAR 5
-#define CMD_START 7
 #define TR_ADDREQUEST (CMD_NONSTD + 0)
 #define TR_GETSYSTIME (CMD_NONSTD + 1)
 #define IND_ADDHANDLER (CMD_NONSTD + 0)
@@ -620,7 +615,10 @@ BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 #define POOL 0x1000
 #define TR_SIZE 40
 #define STD_SIZE 48
+#define CLIP_ID 48
+#define CLIP_SIZE 52
 #define MSG_TYPE 8
+#define MSG_LENGTH 18
 
 static UBYTE memory[0x2000];
 
@@ -634,17 +632,35 @@ static BOOL m68k_write_allowed(const struct M68KEmuContext *ctx, ULONG addr)
 }
 struct M68KStructLayout { UWORD shadow_type, m68k_size; };
 static unsigned request_frees;
+/* The fixture frees adjacent program blocks in reverse allocation order.
+   As in the bridge heap, each size word includes the eight-byte header. */
+#define HEAP_HEADER 8
+static ULONG heap_next;
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG flags)
 {
-    memset(ctx->mem + COPY, 0, size);
-    return COPY;
+    ULONG block = HEAP_HEADER + ((size + 7) & ~7U);
+    ULONG addr = heap_next + HEAP_HEADER;
+    if (!m68k_in_mem(ctx, heap_next, block))
+        return 0;
+    m68k_write32(ctx, heap_next, block);
+    heap_next += block;
+    if (flags & MEMF_CLEAR)
+        memset(ctx->mem + addr, 0, size);
+    return addr;
 }
 static void M68KEmu_HeapFree(const struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 {
-    if (addr == COPY && size == TR_SIZE)
+    if (addr == PORT)
+    {
+        CHECK(size == 34, "free the owned port shadow");
+        return;
+    }
+    ULONG header = addr - HEAP_HEADER;
+    CHECK(addr >= COPY && addr + ((size + 7) & ~7U) == heap_next &&
+          m68k_read32(ctx, header) == heap_next - header, "free a block with its size intact");
+    heap_next = header;
+    if (addr == COPY && (size == TR_SIZE || size == STD_SIZE))
         request_frees++;
-    else
-        CHECK(addr == PORT && size == 34, "free the owned port shadow");
 }
 static const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
@@ -678,6 +694,7 @@ static void reset(struct M68KEmuContext *ctx, struct Cpu *cpu)
     memset(cpu, 0, sizeof(*cpu));
     ctx->mem = memory;
     ctx->mem_size = sizeof(memory);
+    heap_next = COPY - HEAP_HEADER;
     ctx->gil.depth = 1;
     memset(set_up, 0, sizeof(set_up));
     memset(opens, 0, sizeof(opens));

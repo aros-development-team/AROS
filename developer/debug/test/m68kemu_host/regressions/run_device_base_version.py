@@ -10,6 +10,8 @@ import subprocess  # nosec B404 - developer-selected compiler
 import sys
 import tempfile
 
+from device_commands import clipboard_request
+
 
 def masked(source):
     return re.sub(
@@ -84,7 +86,7 @@ def prepare(root, output):
         if fn is None:
             raise ValueError('%s: %s not found' % (path, name))
         defs.append(fn)
-    (output / 'definitions.inc').write_text('\n'.join(defs) + '\n')
+    (output / 'definitions.inc').write_text(clipboard_request(root) + '\n'.join(defs) + '\n')
 
 
 def main():

@@ -33,6 +33,7 @@ typedef uintptr_t IPTR;
 typedef IPTR BPTR;
 typedef int BOOL;
 typedef void *APTR;
+typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 
 #define TRUE  1
@@ -68,6 +69,7 @@ typedef const char *CONST_STRPTR;
 #define IOERR_ABORTED  (-2)
 #define IOERR_UNITBUSY (-6)
 #define IOERR_NOCMD    (-3)
+#define IOERR_BADLENGTH (-4)
 
 #define MEMF_PUBLIC (1UL << 0)
 #define MEMF_CLEAR  (1UL << 16)

@@ -30,6 +30,7 @@ typedef int32_t  LONG;
 typedef uintptr_t IPTR;
 typedef int BOOL;
 typedef void *APTR;
+typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 typedef IPTR BPTR;
 
@@ -57,6 +58,7 @@ typedef IPTR BPTR;
 #define IOERR_ABORTED (-2)
 #define IOERR_UNITBUSY (-6)
 #define IOERR_NOCMD       (-3)
+#define IOERR_BADLENGTH    (-4)
 
 #define CMD_READ            2
 #define CMD_WRITE           3

@@ -19,6 +19,7 @@ typedef int32_t   LONG;
 typedef uintptr_t IPTR;
 typedef uintptr_t BPTR;
 typedef void     *APTR;
+typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 typedef int       BOOL;
 

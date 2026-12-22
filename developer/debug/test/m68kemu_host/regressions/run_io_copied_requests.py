@@ -31,7 +31,11 @@ def prepare(root, output):
     source = (root / 'rom/m68kemu/m68kemu_devices.c').read_text()
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
-    (output / 'io_copy_map.inc').write_text(device_commands(root) + fields + ';\n')
+    io = (root / 'compiler/include/exec/io.h').read_text(encoding='latin1')
+    commands = ''.join(re.search(rf'^#define[ \t]+{name}[ \t]+.*$', io, re.M)[0] + '\n'
+                       for name in ('CMD_READ', 'CMD_WRITE', 'CMD_UPDATE', 'CMD_CLEAR',
+                                    'CMD_START'))
+    (output / 'io_copy_map.inc').write_text(commands + device_commands(root) + fields + ';\n')
     (output / 'io_copy_bridge.inc').write_text(device_bridge(source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     shadow = (root / 'rom/m68kemu/m68kemu_shadow.c').read_text()
