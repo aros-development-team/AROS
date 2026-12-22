@@ -2168,6 +2168,17 @@ static int newwindow_tags(struct M68KEmuContext *ctx, ULONG nw, struct TagItem *
     return n;
 }
 
+/* Only the program's OpenWindow and OpenWindowTagList vectors come here.
+   BOOPSI also uses m68k_window_shadow. The Window is registered first. */
+static ULONG program_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
+{
+    UWORD slot = ctx->num_shadows;
+    ULONG mw = m68k_window_shadow(ctx, w);
+    if (mw && slot < ctx->num_shadows && ctx->shadow_map[slot].m68k_addr == mw)
+        ctx->shadow_map[slot].program_window = TRUE;
+    return mw;
+}
+
 /* intuition -204: OpenWindow(A0=newWindow) -> D0=window */
 static IPTR thunk_intuition_OpenWindow(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -2190,10 +2201,10 @@ static IPTR thunk_intuition_OpenWindow(struct M68KEmuContext *ctx, void *cpu)
             w->WScreen->WBorLeft, w->WScreen->WBorTop, w->WScreen->WBorRight, w->WScreen->WBorBottom,
             w->WScreen->BarHeight, w->WScreen->Font ? w->WScreen->Font->ta_YSize : -1);
     if (!w) return 0;
-    return (IPTR)m68k_window_shadow(ctx, w);
+    return (IPTR)program_window_shadow(ctx, w);
 }
 
-/* Common Window shadow setup — used by OpenWindow and OpenWindowTagList */
+/* Shared with native window classes. */
 ULONG m68k_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
     ULONG mw = setup_window_shadow(ctx, w);
@@ -2455,7 +2466,7 @@ static IPTR thunk_intuition_OpenWindowTagList(struct M68KEmuContext *ctx, void *
                 w->WScreen->BarHeight, w->WScreen->Font ? w->WScreen->Font->ta_YSize : -1);
     }
     if (!w) return 0;
-    return (IPTR)m68k_window_shadow(ctx, w);
+    return (IPTR)program_window_shadow(ctx, w);
 }
 
 /* intuition -72: CloseWindow(A0=window) */

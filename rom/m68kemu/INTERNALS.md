@@ -1885,6 +1885,7 @@ struct {
     BPTR  stream_native[3];     /* the native pr_CIS, pr_COS, pr_CES last written ... */
     ULONG stream_handle[3];     /* ... and the handles they had */
     UBYTE exec_task;            /* a Task the program started with AddTask() */
+    UBYTE program_window;       /* opened through an OpenWindow vector */
 } shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
 UWORD num_shadows;
 ```

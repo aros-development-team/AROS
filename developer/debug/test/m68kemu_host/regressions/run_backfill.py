@@ -61,7 +61,7 @@ def prepare(root, output):
     parts.extend(extract_function(thunks, name) for name in (
         'shadow_register', 'shadow_lookup', 'shadow_remove', 'grow_of',
         'newwindow_tags', 'window_tags_from_m68k', 'window_userport_in',
-        'window_userport_sync', 'setup_window_shadow', 'm68k_window_shadow',
+        'window_userport_sync', 'setup_window_shadow', 'm68k_window_shadow', 'program_window_shadow',
         'newscreen_in', 'open_screen'))
 
     # The library installs this manual table. Dispatch checks it before
@@ -73,7 +73,7 @@ def prepare(root, output):
     assert manual < generated and 'return;' in dispatch[manual:generated]
     table = source.split('m68kemu_thunks_intuition_manual[] = {', 1)[1].split('};', 1)[0]
     entries = dict(re.findall(r'\{\s*(\d+)\s*,\s*(\w+)\s*\}', table))
-    for offset, api in (('606', 'OpenWindowTagList'), ('612', 'OpenScreenTagList'),
+    for offset, api in (('204', 'OpenWindow'), ('606', 'OpenWindowTagList'), ('612', 'OpenScreenTagList'),
                         ('198', 'OpenScreen'), ('150', 'ModifyIDCMP')):
         name = entries[offset]
         parts.append(extract_function(thunks, name))
