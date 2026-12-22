@@ -451,6 +451,8 @@ static int fs_cdrom_load_file(cdrom_boot_dev_t * this, char *filename,
 
 	if (fs_cdrom_find_file(this, filename, &block, &size)) {
 		cdrom_read(this, block, 0, size, buffer);
+	} else {
+        return -1;
 	}
 
 	return size;
