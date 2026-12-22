@@ -367,7 +367,7 @@ static void ClearMenuStrip(struct Window *w)
 
 static BOOL busy_port;
 static unsigned port_checks, close_warnings, idcmp_warnings;
-static BOOL m68k_devices_detach_port(struct M68KEmuContext *ctx, APTR port)
+static BOOL m68k_devices_detach_port(struct M68KEmuContext *ctx, const struct MsgPort *port)
 {
     (void)ctx;
     if (port)

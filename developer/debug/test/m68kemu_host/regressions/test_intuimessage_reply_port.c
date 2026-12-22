@@ -34,8 +34,8 @@ typedef intptr_t IPTR; typedef void *APTR; typedef int BOOL;
 #define GFLG_SELECTED 0x0080
 #define GFLG_DISABLED 0x0100
 
-struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
-struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad; };
+struct __attribute__((__may_alias__)) Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
+struct __attribute__((__may_alias__)) List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad; };
 struct MsgPort { struct Node mp_Node; UBYTE mp_Flags, mp_SigBit; void *mp_SigTask; struct List mp_MsgList; };
 struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
 struct Window { WORD MouseY, MouseX; };

@@ -24,8 +24,8 @@ typedef int BOOL;
 #define MEMF_CLEAR 1
 #define M68KEMU_MAX_SHADOWS 8
 
-struct Node { struct Node *ln_Succ, *ln_Pred; };
-struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
+struct __attribute__((__may_alias__)) Node { struct Node *ln_Succ, *ln_Pred; };
+struct __attribute__((__may_alias__)) List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
 #if defined(__AROSEXEC_SMP__)
 /* An SMP build also locks the port's message list */
 typedef const UBYTE *CONST_STRPTR;

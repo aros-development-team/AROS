@@ -53,7 +53,7 @@ struct Task
     ULONG dead_signals;
 };
 
-struct Node
+struct __attribute__((__may_alias__)) Node
 {
     struct Node *ln_Succ;
     struct Node *ln_Pred;
@@ -62,7 +62,7 @@ struct Node
     char *ln_Name;
 };
 
-struct List
+struct __attribute__((__may_alias__)) List
 {
     struct Node *lh_Head;
     struct Node *lh_Tail;

@@ -128,10 +128,10 @@ static void m68k_screen_extras(struct M68KEmuContext *c, ULONG addr, struct Scre
 static void rp_state_out(struct M68KEmuContext *c, ULONG mrp, struct RastPort *rp, BOOL font) {}
 static void note_screen_in_bases(struct M68KEmuContext *c, ULONG addr, BOOL opened) {}
 /* screens on the program's own BitMap are not under test here */
-static BOOL screen_bitmap_in(struct M68KEmuContext *c, ULONG ms, struct Screen *s,
+static BOOL screen_bitmap_in(const struct M68KEmuContext *c, ULONG ms, struct Screen *s,
                              ULONG mbm, WORD req_w, WORD req_h) { return FALSE; }
 /* the font a program asks for is not under test here */
-static BOOL textattr_in(struct M68KEmuContext *c, ULONG m68k_ta, struct TextAttr *ta) { return FALSE; }
+static BOOL textattr_in(const struct M68KEmuContext *c, ULONG m68k_ta, struct TextAttr *ta) { return FALSE; }
 static struct TextFont *OpenFont(struct TextAttr *ta) { return NULL; }
 static struct TextFont *OpenDiskFont(struct TextAttr *ta) { return NULL; }
 static void CloseFont(struct TextFont *tf) {}

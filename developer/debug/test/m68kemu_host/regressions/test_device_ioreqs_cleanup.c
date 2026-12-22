@@ -74,7 +74,7 @@ typedef const char *CONST_STRPTR;
 #define MEMF_PUBLIC (1UL << 0)
 #define MEMF_CLEAR  (1UL << 16)
 
-struct Node {
+struct __attribute__((__may_alias__)) Node {
     struct Node *ln_Succ;
     struct Node *ln_Pred;
     UBYTE ln_Type;
@@ -82,7 +82,7 @@ struct Node {
     char *ln_Name;
 };
 
-struct List {
+struct __attribute__((__may_alias__)) List {
     struct Node *lh_Head;
     struct Node *lh_Tail;
     struct Node *lh_TailPred;

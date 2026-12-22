@@ -71,13 +71,13 @@ typedef bool BOOL;
 struct Device { struct { UWORD lib_Version, lib_Revision; } dd_Library; };
 struct Unit { int unused; };
 struct Task { ULONG tc_SigAlloc; };
-struct Node {
+struct __attribute__((__may_alias__)) Node {
     struct Node *ln_Succ, *ln_Pred;
     UBYTE ln_Type;
     BYTE ln_Pri;
     char *ln_Name;
 };
-struct List {
+struct __attribute__((__may_alias__)) List {
     struct Node *lh_Head, *lh_Tail, *lh_TailPred;
     UBYTE lh_Type, l_pad;
 };
