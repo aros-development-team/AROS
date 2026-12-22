@@ -414,6 +414,16 @@ static struct IClass *FindClassSuper(struct IClass *baseClass)
     return tmp;
 }
 
+/*
+ * Extract the first version-like token from a NUL-terminated library
+ * ID string. A token must begin with digits followed by a dot and a
+ * digit, or consist only of digits. Tokens are separated by spaces or
+ * tabs; the search does not cross a line ending. Copy from that token
+ * through the first closing parenthesis, line ending, or string end,
+ * up to 99 bytes. Return an empty string if no token matches. The
+ * caller releases the allocated result with FreeVec. The input must
+ * not be NULL; allocation failure is not handled here.
+ */
 static char *versToStr(char *version)
 {
     UBYTE  stringBuff[100];
@@ -423,14 +433,31 @@ static char *versToStr(char *version)
 
     D(bug("[MultiView] %s()\n", __func__));
 
-    for(sp = version;
-        (*sp != 0) && ((*sp < '0') || (*sp > '9'));
-        sp++)
+    sp = version;
+    while (*sp && (*sp != '\r') && (*sp != '\n'))
     {
+        if ((*sp >= '0') && (*sp <= '9'))
+        {
+            for (tmp = sp; (*tmp >= '0') && (*tmp <= '9'); tmp++)
+            {
+            }
+            if ((*tmp == '.') && (tmp[1] >= '0') && (tmp[1] <= '9'))
+                break;
+            if ((*tmp == 0) || (*tmp == ' ') || (*tmp == '\t') ||
+                (*tmp == '\r') || (*tmp == '\n'))
+                break;
+        }
+        while (*sp && (*sp != ' ') && (*sp != '\t') &&
+               (*sp != '\r') && (*sp != '\n'))
+            sp++;
+        while ((*sp == ' ') || (*sp == '\t'))
+            sp++;
     }
-    while ((*sp != 0) && (*sp != '\r') && (*sp != '\n') && (*(sp-1) !=')') && (i < 99))
+    while ((*sp != 0) && (*sp != '\r') && (*sp != '\n') && (i < 99))
     {
         stringBuff[i++] = *sp++;
+        if (stringBuff[i-1] == ')')
+            break;
     }
     stringBuff[i] = '\0';
 
