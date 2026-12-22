@@ -3243,6 +3243,14 @@ The ExecBase refresh also checks that a native sync preserves `AttnFlags`.
 `test_engine.cpp` checks the word and the 68k startup test of `AFF_68881`
 after root CPU selection.
 
+## Rejected device commands
+
+`test-device-ioreqs-cleanup` reuses a standard request for
+`NSCMD_DEVICEQUERY` and another unknown command. The device double
+rejects each without touching the count or the short buffer. The cases
+check zero and nonzero program counts, buffer guards and an asynchronous
+completion that supplies its own count on error.
+
 ## Device requests at task exit
 
 Both targets below are part of `test` and have `-sanitize` variants.

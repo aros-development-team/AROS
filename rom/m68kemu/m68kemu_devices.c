@@ -160,6 +160,8 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     {
         struct IOStdReq *sr = (struct IOStdReq *)io;
         ULONG data = m68k_read32(ctx, a + IO_DATA);
+        /* A rejected command can set only io_Error and leave this count intact. */
+        sr->io_Actual = m68k_read32(ctx, a + IO_ACTUAL);
         sr->io_Length = m68k_read32(ctx, a + IO_LENGTH);
         sr->io_Data   = data ? m68k_to_host(ctx, data) : NULL;
         sr->io_Offset = m68k_read32(ctx, a + IO_OFFSET);

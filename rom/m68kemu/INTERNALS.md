@@ -2146,10 +2146,15 @@ there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
 close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
 audio_owner }`).
 Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
-`tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
+`tr_time`, the `IOAudio` fields, or `io_Actual/io_Length/io_Data/io_Offset`) and out after
 it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
 audio key and length). A runner stopped during native `DoIO()` or `WaitIO()`
 skips the result copy on return and clears pending on the matching binding.
+For an `IOStdReq`, a device that rejects a command such as `NSCMD_DEVICEQUERY`
+by setting only `io_Error` leaves the program's count intact. If the device
+sets `io_Actual` even on error, the program receives that value. The device
+uses the buffer directly. Successful native query structures and their
+command pointers have no 68k conversion.
 
 The main task and 68k children drain eligible async submissions as they
 leave. The drain checks both native reply destinations for the embedded

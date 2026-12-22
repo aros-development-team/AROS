@@ -59,6 +59,8 @@ typedef const char *CONST_STRPTR;
 #define ADCMD_FREE         9
 #define IND_ADDHANDLER     9
 #define IND_REMHANDLER     10
+#define NSCMD_DEVICEQUERY  0x4000
+#define UNKNOWN_COMMAND    0x4567
 
 #define IOERR_OPENFAIL (-1)
 #define IOERR_ABORTED  (-2)
@@ -582,6 +584,14 @@ static BYTE DoIO(struct IORequest *io)
     {
         g_freed_io_ops++;
         return 0;
+    }
+    if (io->io_Command == NSCMD_DEVICEQUERY || io->io_Command == UNKNOWN_COMMAND)
+    {
+        io->io_Flags = IOF_QUICK;
+        io->io_Message.mn_Node.ln_Type = 0;
+        /* trackdisk's unknown-command path leaves the count and data alone. */
+        io->io_Error = IOERR_NOCMD;
+        return io->io_Error;
     }
     io->io_Error = 0;
     io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
@@ -1667,6 +1677,54 @@ static void test_close_in_flight(void)
     g_m1_slot = NULL;
     g_m1_state = NULL;
     g_delay_hook = NULL;
+}
+
+static void test_rejected_commands(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000, data = 0x3000;
+    UBYTE saved[32];
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    CHECK(open_dev(&ctx, addr, 0, "trackdisk.device") == 0, "open for query");
+    struct IOStdReq *sr = (struct IOStdReq *)io_find(&ctx, addr)->native;
+    sr->io_Actual = 512;
+    memset(saved, 0xa5, sizeof(saved));
+    memcpy(ctx.mem + data - 1, saved, sizeof(saved));
+    m68k_write16(&ctx, addr + IO_COMMAND, NSCMD_DEVICEQUERY);
+    m68k_write32(&ctx, addr + IO_DATA, data);
+    m68k_write32(&ctx, addr + IO_LENGTH, 3);
+    m68k_write32(&ctx, addr + IO_ACTUAL, 0);
+    CHECK(do_io(&ctx, addr) == IOERR_NOCMD && (BYTE)ctx.mem[addr + IO_ERROR] == IOERR_NOCMD &&
+          m68k_read32(&ctx, addr + IO_ACTUAL) == 0,
+          "an unsupported query cannot restore a previous transfer count");
+    CHECK(sr->io_Data == ctx.mem + data && sr->io_Length == 3 &&
+          !memcmp(saved, ctx.mem + data - 1, sizeof(saved)),
+          "the rejected query leaves the short buffer and guards untouched");
+
+    m68k_write32(&ctx, addr + IO_ACTUAL, 0x12345678);
+    send_io(&ctx, addr);
+    CHECK(sr->io_Actual == 0x12345678, "the native query sees the program's count");
+    sr->io_Actual = 17;
+    complete_req(req_state((struct IORequest *)sr), IOERR_NOCMD);
+    CHECK(wait_io(&ctx, addr) == IOERR_NOCMD && m68k_read32(&ctx, addr + IO_ACTUAL) == 17,
+          "an explicit native count on error still wins");
+
+    m68k_write16(&ctx, addr + IO_COMMAND, UNKNOWN_COMMAND);
+    m68k_write32(&ctx, addr + IO_ACTUAL, 0x89abcdefu);
+    m68k_write32(&ctx, addr + IO_OFFSET, 42);
+    CHECK(do_io(&ctx, addr) == IOERR_NOCMD && (BYTE)ctx.mem[addr + IO_ERROR] == IOERR_NOCMD &&
+          ctx.mem[addr + IO_FLAGS] == IOF_QUICK && sr->io_Actual == 0x89abcdefu &&
+          m68k_read32(&ctx, addr + IO_ACTUAL) == 0x89abcdefu,
+          "another rejected command keeps the program's count instead of the previous result");
+    CHECK(sr->io_Data == ctx.mem + data && sr->io_Length == 3 && sr->io_Offset == 42 &&
+          !memcmp(saved, ctx.mem + data - 1, sizeof(saved)),
+          "the rejected command leaves the buffer and guards untouched");
+    close_dev(&ctx, addr);
+    free_remaining_allocs();
+    g_cur_task = NULL;
 }
 
 static void test_late_reply_port(ULONG stale)
@@ -2921,6 +2979,7 @@ static void test_stopped_doio(void)
 
 int main(void)
 {
+    test_rejected_commands();
     test_timer_collector();
     test_stopped_doio();
     test_input_reply_cleanup(INPUT_REPLY_LINKED, FALSE);
