@@ -83,7 +83,7 @@ AddLongMono(ADDARGS)
 
         endpoint = src[ offseti ];
 
-        startpoint += (LONG)(((LONGLONG)(endpoint - startpoint) * offsetf) >> 32);
+        startpoint = InterpolateLong(startpoint, endpoint, offsetf);
 
         if(StopAtZero &&
                 ((lastpoint < 0 && startpoint >= 0) ||
@@ -128,7 +128,7 @@ AddLongStereo(ADDARGS)
 
         endpoint = src[ offseti ];
 
-        startpoint += (LONG)(((LONGLONG)(endpoint - startpoint) * offsetf) >> 32);
+        startpoint = InterpolateLong(startpoint, endpoint, offsetf);
 
         if(StopAtZero &&
                 ((lastpoint < 0 && startpoint >= 0) ||
@@ -176,8 +176,8 @@ AddLongsMono(ADDARGS)
         endpointL = src[ offseti * 2 + 0 ];
         endpointR = src[ offseti * 2 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -230,8 +230,8 @@ AddLongsStereo(ADDARGS)
         endpointL = src[ offseti * 2 + 0 ];
         endpointR = src[ offseti * 2 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -284,8 +284,8 @@ Add71Mono(ADDARGS)
         endpointL = src[ offseti * 8 + 0 ];
         endpointR = src[ offseti * 8 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -338,8 +338,8 @@ Add71Stereo(ADDARGS)
         endpointL = src[ offseti * 8 + 0 ];
         endpointR = src[ offseti * 8 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -546,7 +546,7 @@ AddLongMonoB(ADDARGS)
 
         endpoint = src[ offseti ];
 
-        startpoint += (LONG)(((LONGLONG)(endpoint - startpoint) * offsetf) >> 32);
+        startpoint = InterpolateLong(startpoint, endpoint, offsetf);
 
         if(StopAtZero &&
                 ((lastpoint < 0 && startpoint >= 0) ||
@@ -591,7 +591,7 @@ AddLongStereoB(ADDARGS)
 
         endpoint = src[ offseti ];
 
-        startpoint += (LONG)(((LONGLONG)(endpoint - startpoint) * offsetf) >> 32);
+        startpoint = InterpolateLong(startpoint, endpoint, offsetf);
 
         if(StopAtZero &&
                 ((lastpoint < 0 && startpoint >= 0) ||
@@ -640,8 +640,8 @@ AddLongsMonoB(ADDARGS)
         endpointL = src[ offseti * 2 + 0 ];
         endpointR = src[ offseti * 2 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -694,8 +694,8 @@ AddLongsStereoB(ADDARGS)
         endpointL = src[ offseti * 2 + 0 ];
         endpointR = src[ offseti * 2 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -748,8 +748,8 @@ Add71MonoB(ADDARGS)
         endpointL = src[ offseti * 8 + 0 ];
         endpointR = src[ offseti * 8 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -802,8 +802,8 @@ Add71StereoB(ADDARGS)
         endpointL = src[ offseti * 8 + 0 ];
         endpointR = src[ offseti * 8 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||

@@ -2557,10 +2557,24 @@ DMA is active, and no reload is pending. Custom register tracing
   `ADIOERR_NOALLOCATION` requires a fresh open. After `IOERR_ABORTED`,
   `CMD_READ` checks whether the key still owns the channel. If ownership
   cannot be confirmed, the same private open is attempted again.
-  `audio.device` hands a sound to AHI in segments of about 25 ms, so a period
-  or volume change on a sound that is playing is heard after one to two
-  segments. A cycle shorter than an AHI mixing pass (1/50 s), a short loop
-  for example, still plays with gaps: each cycle is one AHI write.
+  `audio.device` writes one 32-bit stereo stream (`AHIST_S32S`) to shared
+  `ahi.device` unit 0 (V6 or later). Each side holds the sum of two channels
+  without clipping. The mixer halves each contribution to leave room for
+  the other channel. With stereo panning, AHI halves it again at center,
+  leaving each channel about 12 dB below a separate hard-panned AHI voice.
+  A successful write reply means the worker consumed the samples.
+  The nominal delay over a direct AHI write is 65 ms. A late handover can
+  cause a gap. ADCMD_PERVOL takes effect at its logical arrival frame, or
+  at the next cycle boundary on a playing channel with ADIOF_SYNCCYCLE.
+  A period change at that boundary, including an immediate change stamped
+  there, starts the next sample with a fresh fractional phase if the step changes.
+  Loops and queued writes cross AHI block boundaries. A short refill can
+  join an unobserved idle interval. When the ring fills with both AHI slots
+  held, the worker drops the oldest unsubmitted PCM and keeps advancing the
+  logical timeline. Output resumes from retained PCM when slots return.
+  The worker completes earlier commands
+  and cycle ends before it applies a collected AHI error. The error fails
+  outstanding writes and later audio commands until the device reopens.
 
 ### Beam Counter
 
