@@ -715,10 +715,8 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     (void)ctx;
     (void)flags;
     m->pending = TRUE;
-#ifdef HAVE_DEVICE_TASK_END
     m->queued = TRUE;
     m->submitter = FindTask(NULL);
-#endif
     SendIO(m->native);
 }
 static void audio_discard_write_msg(struct Message *msg)
@@ -944,7 +942,6 @@ static void race_peer_getmsg_during_delay(void)
     m68k_gil_release(g_race_ctx);
 }
 
-#ifdef HAVE_DEVICE_TASK_END
 static struct M68KIoMap *g_close_wait_slot = NULL;
 static struct M68KIoMap *g_drain_clear_slot = NULL;
 static struct M68KIoMap *g_steal_slot = NULL;
@@ -1080,7 +1077,6 @@ static void steal_slot_during_drain(void)
         g_steal_slot->submitter = g_steal_peer;
     }
 }
-#endif
 
 static void race_task_A_exit_during_B_wait(void)
 {
@@ -1144,9 +1140,7 @@ static void test_input_reply_cleanup(enum InputReplyState scenario, BOOL process
                   "native dequeue leaves the native reply type and stale links");
         }
     }
-#ifdef HAVE_DEVICE_TASK_END
     CHECK(!slot->queued, "handler reply bypasses device queue accounting");
-#endif
 
     struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
     struct List before = reply->mp_MsgList;
@@ -1158,10 +1152,8 @@ static void test_input_reply_cleanup(enum InputReplyState scenario, BOOL process
               state->waits == 0 && state->double_removes == 0 &&
               node->ln_Succ == succ && node->ln_Pred == pred,
               "task exit leaves the Process port and handler reply untouched");
-#ifdef HAVE_DEVICE_TASK_END
         CHECK(slot->lost_process_port && slot->close_deferred,
               "task exit quarantines the retained Process binding");
-#endif
     }
 
     m68k_devices_cleanup(&ctx);
@@ -1782,9 +1774,7 @@ static void run_all_scenarios(void)
     CHECK(shared_state->aborts == 1 && shared_state->waits == 1 &&
           shared->native->io_Message.mn_ReplyPort == NULL,
           "task exit drains a peer submission and forgets the completed Process reply");
-#ifdef HAVE_DEVICE_TASK_END
     CHECK(!m68k_devices_busy(&ctx), "a drained request no longer pins the program arena");
-#endif
 
     setup_ctx(&ctx, &pA, &pB);
     g_cur_task = &pA.pr_Task;
@@ -1820,9 +1810,6 @@ static void run_all_scenarios(void)
     m68k_ts_drop(&ctx);
     int prior_aborts = orphaned_state->aborts;
     g_cur_task = &pB.pr_Task;
-#ifndef HAVE_DEVICE_TASK_END
-    orphaned_state->ticks_left = 1;
-#endif
     CHECK(wait_io(&ctx, 0x2000) == IOERR_NOCMD &&
           orphaned_state->in_flight && prior_aborts == 1,
           "a lost Process destination prevents a later bridge wait");
@@ -2039,10 +2026,8 @@ static void run_all_scenarios(void)
     CHECK(s9->aborts == 1 && s9->waits == 0 && s9->double_removes == 0,
           "drain skipped WaitIO after peer GetMsg (no double Remove)");
     CHECK(list_is_empty(&rp9->mp_MsgList), "port reply list remains intact and empty");
-#ifdef HAVE_DEVICE_TASK_END
     CHECK(!m9->pending && !m9->queued && !m9->waiting,
           "slot cleared cleanly (pending=FALSE, queued=FALSE, waiting=FALSE)");
-#endif
 
     /* ---- unit-0 timer.device (io_Unit == NULL) 10 s request ---- */
     setup_ctx(&ctx, &pA, &pB);
@@ -2072,7 +2057,6 @@ static void run_all_scenarios(void)
           "unit-0 timer drain ended well before tick bound");
     CHECK(rp10->mp_Flags == PA_SIGNAL && rp10->mp_SigTask == &pA.pr_Task,
           "reply port not disarmed when drain succeeded");
-#ifdef HAVE_DEVICE_TASK_END
     CHECK(!m10->pending && !m10->queued, "slot cleared");
 
     /* ---- CloseDevice() racing active m->waiting ---- */
@@ -2199,7 +2183,6 @@ static void run_all_scenarios(void)
           m13b->submitter == &pB.pr_Task &&
           s13b->io->io_Message.mn_Node.ln_Type == NT_MESSAGE && s13b->waits == 0,
           "drain left peer-owned resubmitted request intact and cleared only draining");
-#endif
 
     /* ---- private-queue (ownport) & already-disarmed PA_IGNORE spared at task exit ---- */
     setup_ctx(&ctx, &pA, &pB);
@@ -2234,7 +2217,6 @@ static void run_all_scenarios(void)
           is_freed(s14a->io) && is_freed(own14a),
           "teardown still drains, closes, and frees in-flight ownport device");
 
-#ifdef HAVE_DEVICE_TASK_END
     /* ---- CloseDevice(audio original) while worker drains an audio copy ---- */
     setup_ctx(&ctx, &pA, &pB);
     g_cur_task = &pB.pr_Task;
@@ -2632,13 +2614,11 @@ static void run_all_scenarios(void)
     send_io(&ctx, 0x2000);
     stalled_state->ignore_abort = TRUE;
     g_gil_held = TRUE;
-#ifdef HAVE_DEVICE_TASK_END
     m68k_ts_drop(&ctx);
     m68k_audio_cleanup(&ctx);
     CHECK(!is_freed(stalled_state->io) && stalled_state->in_flight &&
           m68k_devices_busy(&ctx),
           "stalled audio survives teardown drain with its backing arena pinned");
-#endif
 
     /* A copy can still own a native reply while idle-looking fields are
        visible. A refusal must leave that completion to the native side. */
@@ -2865,7 +2845,6 @@ static void run_all_scenarios(void)
     m68k_devices_cleanup(&ctx);
     CHECK(g_child_holds_cleanups == 1 && g_child_holds_cleanup_free_mem == FALSE,
           "L6: teardown with eng_kept passes free_mem FALSE even when no devices are busy");
-#endif
 
     free_remaining_allocs();
 
@@ -2874,7 +2853,6 @@ static void run_all_scenarios(void)
     g_race_ctx = NULL;
     g_race_task_A = NULL;
     g_stuck_draining_slot = NULL;
-#ifdef HAVE_DEVICE_TASK_END
     g_close_wait_slot = NULL;
     g_drain_clear_slot = NULL;
     g_steal_slot = NULL;
@@ -2885,7 +2863,6 @@ static void run_all_scenarios(void)
     g_check_slot_during_paula = NULL;
     g_vanish_slot_during_paula = NULL;
     g_rekey_copy_slot = NULL;
-#endif
 }
 
 static void test_timer_collector(void)

@@ -31,8 +31,6 @@ def audio_device_bridge(source, intern):
     # table and the audio request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
     bridge = device_prelude(intern) + bridge
-    if 'struct M68KInputHandler\n{' not in bridge:
-        return bridge
     start = bridge.index('/* The m68k InputEvent union')
     end = bridge.index('static struct InputEvent input_events', start)
     # A call to either input-only operation is a dispatch error in these tests.
@@ -57,8 +55,7 @@ def prepare(root, output):
 
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
-    separate_paula = '#define FIXTURE_SEPARATE_PAULA 1\n' if 'm68k_paula_holder(' in source else ''
-    (output / 'audio_map.inc').write_text(separate_paula + fields + ';\n')
+    (output / 'audio_map.inc').write_text(fields + ';\n')
     (output / 'audio_bridge.inc').write_text(audio_device_bridge(source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m',

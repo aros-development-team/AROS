@@ -24,12 +24,10 @@ def definition(source, name):
     return source[start.start():end]
 
 
-def write_signal(written, intern, generated, output):
-    # Signal is hand-written once it masks the emulator's private bit.
-    signal_source = written if 'IPTR thunk_exec_Signal(' in written else generated
+def write_signal(written, intern, output):
     handle_base = re.search(r'^\s*#define\s+M68KEMU_HANDLE_BASE\s+[^\n]+', intern, re.M)[0]
     signal_code = handle_base.strip() + '\n' + definition(written, 'm68k_native_task') + '\n'
-    signal_code += definition(signal_source, 'thunk_exec_Signal')
+    signal_code += definition(written, 'thunk_exec_Signal')
     (output / 'input_signal.inc').write_text(signal_code)
 
 
@@ -38,8 +36,6 @@ def prepare(root, output):
     exec_headers = root / 'compiler/include/exec'
     devices = (rom / 'm68kemu_devices.c').read_text()
     intern = (rom / 'm68kemu_intern.h').read_text()
-    thunks = (rom / 'm68kemu_thunks_gen.c').read_text()
-    has_bridge = 'struct M68KInputHandler\n{' in devices
     setup = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group() + ';\n'
     setup += re.search(r'#define M68KEMU_MAX_IOREQS [^\n]+', intern)[0] + '\n'
     setup += re.search(r'(?ms)^struct M68KFakeLibBase\n\{.*?^\};', intern)[0] + '\n'
@@ -56,17 +52,13 @@ def prepare(root, output):
     for source, names in constants:
         setup += ''.join(re.search(r'^#define ' + name + r'\s+[^\n]+', source, re.M)[0] + '\n'
                          for name in names)
-    if has_bridge:
-        setup += '#define FIXTURE_INPUT_BRIDGE 1\n'
-    if 'void m68k_input_init(' in devices:
-        setup += '#define FIXTURE_INPUT_TIMED_HANDOFF 1\n'
     (output / 'input_setup.inc').write_text(setup)
 
     memory = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
               'm68k_write16', 'm68k_write32')
     (output / 'input_memory.inc').write_text('\n'.join(definition(intern, n) for n in memory))
     written = (rom / 'm68kemu_thunks.c').read_text()
-    write_signal(written, intern, thunks, output)
+    write_signal(written, intern, output)
     prepare_lock(rom, output, intern, written)
 
     tasks = (rom / 'm68kemu_tasks.c').read_text()
@@ -94,15 +86,13 @@ def prepare(root, output):
     (output / 'input_console.inc').write_text(console_code)
 
     shadow = (rom / 'm68kemu_shadow.c').read_text()
-    projection = ''
-    if 'void m68k_input_refresh_mouse(' in shadow:
-        projection = '\n'.join((
-            definition(written, 'shadow_lookup'),
-            definition(shadow, 'm68k_input_refresh_mouse'),
-        ))
+    projection = '\n'.join((
+        definition(written, 'shadow_lookup'),
+        definition(shadow, 'm68k_input_refresh_mouse'),
+    ))
     (output / 'input_shadows.inc').write_text(projection)
 
-    prepare_bridge(output, devices, intern, has_bridge)
+    prepare_bridge(output, devices, intern)
 
 
 def prepare_lock(rom, output, intern, written):
@@ -126,23 +116,23 @@ def prepare_lock(rom, output, intern, written):
     (output / 'input_gil.inc').write_text(
         waiter + '\n' + '\n'.join(definition(tasks, n) for n in names) + '\n' + bid)
     moira = (rom / 'm68kemu_moira.cpp').read_text()
-    cadence = definition(moira, 'gil_poll_due') if 'bool gil_poll_due(' in moira else ''
+    cadence = definition(moira, 'gil_poll_due')
     (output / 'input_yield.inc').write_text(definition(tasks, 'm68k_gil_yield') + '\n' + cadence)
 
 
-def prepare_bridge(output, devices, intern, has_bridge):
-    start = devices.index('enum {\n    IE_NEXT' if has_bridge else 'static struct InputEvent input_events')
+def prepare_bridge(output, devices, intern):
+    start = devices.index('enum {\n    IE_NEXT')
     end = devices.index('/* exec -456:', start)
-    body = devices[start:end]
-    body = re.search(r'^#define IO_DRAIN_TICKS [^\n]+', intern, re.M)[0] + '\n' + body
-    if has_bridge:
-        body = definition(devices, 'input_handler_command') + '\n' + body
-    body = definition(devices, 'io_wait_drained') + '\n' + body
-    body = definition(devices, 'io_slot_done') + '\n' + body
-    drain = ('port_targets_other', 'input_reply_may_be_linked',
-             'io_disarm_reply_ports', 'io_drain_bounded')
-    names = ('m68k_ioreq_getmsg', *drain, 'm68k_CloseDevice', 'dev_BeginIO', 'm68k_DoIO',
-             'm68k_SendIO', 'm68k_CheckIO', 'm68k_WaitIO')
+    body = re.search(r'^#define IO_DRAIN_TICKS [^\n]+', intern, re.M)[0] + '\n'
+    body += devices[devices.index('static BOOL input_request('):
+                    devices.index('static BOOL input_handler_command(')]
+    names = ('io_slot_done', 'input_handler_command', 'm68k_ioreq_getmsg',
+             'io_wait_drained', 'dev_BeginIO',
+             'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports',
+             'io_drain_bounded', 'm68k_CloseDevice')
+    body += '\n'.join(definition(devices, n) for n in names) + '\n'
+    body += devices[start:end]
+    names = ('m68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO', 'm68k_WaitIO')
     body += '\n'.join(definition(devices, n) for n in names)
     (output / 'input_bridge.inc').write_text(body + '\n')
 

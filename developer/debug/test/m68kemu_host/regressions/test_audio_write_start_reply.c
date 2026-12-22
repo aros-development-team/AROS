@@ -380,7 +380,6 @@ static BYTE DoIO(struct IORequest *io) { io->io_Flags = IOF_QUICK; BeginIO(io); 
 
 /* Waveform DMA is outside this fixture. Preserve the allocation owner
    when the device bridge and the register decoder are separate. */
-#ifdef FIXTURE_SEPARATE_PAULA
 static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     ctx->paula_holder = io;
@@ -395,10 +394,6 @@ static void m68k_paula_free(struct M68KEmuContext *ctx)
 {
     ctx->paula_holder = NULL;
 }
-#else
-void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);
-void m68k_paula_free(struct M68KEmuContext *ctx);
-#endif
 BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);
 static void Delay(ULONG ticks)

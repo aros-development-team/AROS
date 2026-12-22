@@ -308,14 +308,6 @@ static void guest_resume(struct M68KEmuContext *ctx)
 
 #include "input_yield.inc"
 
-#ifndef FIXTURE_INPUT_TIMED_HANDOFF
-static BOOL gil_poll_due(const struct M68KEmuContext *ctx, unsigned long before, unsigned long after)
-{
-    (void)ctx;
-    return (before >> 16) != (after >> 16);
-}
-#endif
-
 static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
 {
     return ctx->num_shadows && !strcmp(name, "intuition.library") ? IBASE : 0;
@@ -956,15 +948,6 @@ static BOOL callback_key(struct M68KEmuContext *ctx, ULONG code, ULONG first, UL
     entry->thunk(ctx, &cpu);
     return TRUE;
 }
-
-#ifndef FIXTURE_INPUT_TIMED_HANDOFF
-static void m68k_input_init(struct M68KEmuContext *ctx) { (void)ctx; }
-#endif
-
-#ifndef FIXTURE_INPUT_BRIDGE
-static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
-static void m68k_input_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }
-#endif
 
 static void open_request(struct M68KEmuContext *ctx, ULONG addr, unsigned slot, struct MsgPort *port)
 {

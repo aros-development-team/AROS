@@ -430,13 +430,8 @@ static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 { (void)ctx; (void)io; }
 static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 { (void)ctx; (void)m; (void)flags; }
-#ifdef FIXTURE_TASK_END
 static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL teardown)
 { (void)ctx; (void)m; (void)teardown; }
-#else
-static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m)
-{ (void)ctx; (void)m; }
-#endif
 static void audio_discard_write_msg(struct Message *msg) { (void)msg; }
 static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 { (void)ctx; (void)m; (void)flags; return FALSE; }
@@ -576,10 +571,8 @@ static void step_child_drain_poll(void)
                 WaitIO(g_race_io);
             g_race_io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
             g_race_slot->pending = FALSE;
-#ifdef FIXTURE_TASK_END
             g_race_slot->queued = FALSE;
             g_race_slot->submitter = NULL;
-#endif
         }
         g_child_drain_finished = TRUE;
     }

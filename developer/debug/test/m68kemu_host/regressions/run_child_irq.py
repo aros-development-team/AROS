@@ -21,15 +21,10 @@ def prepare(bridge, output):
     output.mkdir(parents=True, exist_ok=True)
     tasks = bridge / "m68kemu_tasks.c"
     task_code = tasks.read_text()
-    wait_functions = ["cia_wait_req", "m68k_ts_timers_free", "m68k_chipset_wait_armed",
-                      "wait_core", "m68k_wait_sigs", "m68k_delay_ticks"]
-    for helper in ("timer_reap", "chipset_fire_due"):
-        if f"static void {helper}(" in task_code:
-            wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
-    wait_functions.insert(wait_functions.index("wait_core"), "m68k_task_removed")
-    wait_functions.insert(wait_functions.index("m68k_delay_ticks"), "delay_native")
-    wait_functions.insert(wait_functions.index("wait_core"), "wait_cycle")
-    wait_functions.insert(wait_functions.index("wait_core"), "m68k_wait_timer")
+    wait_functions = ("cia_wait_req", "timer_reap", "m68k_ts_timers_free",
+                      "m68k_chipset_wait_armed", "m68k_task_removed", "wait_cycle",
+                      "m68k_wait_timer", "wait_core", "m68k_wait_sigs",
+                      "delay_native", "m68k_delay_ticks")
     wait_code = "".join(extract_function(tasks, name) for name in ("m68k_ts_find", "m68k_ts"))
     wait_code += task_code[task_code.index("void m68k_ts_main("):
                            task_code.index("static BOOL cia_wait_req(")]

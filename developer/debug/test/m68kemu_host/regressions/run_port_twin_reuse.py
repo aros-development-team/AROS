@@ -39,12 +39,6 @@ def definitions(source, names):
     return ''.join(result)
 
 
-def audio_mark_helpers(devices_text):
-    if re.search(r'^static (?:void|BOOL) io_wait_drained\(', devices_text, re.M):
-        return ['io_wait_drained']
-    return []
-
-
 def prepare(root, output):
     bridge = root / 'rom/m68kemu'
     header = bridge / 'm68kemu_intern.h'
@@ -75,12 +69,8 @@ def prepare(root, output):
     exec_errors = root / 'compiler/include/exec/errors.h'
     constants += definitions(exec_errors.read_text(encoding='latin-1'),
                              ('IOERR_ABORTED', 'IOERR_NOCMD'))
-    start = re.search(r'^#define IO_(MSGTYPE|REPLYPORT)', devices_text, re.M).start()
+    start = devices_text.index('#define IO_MSGTYPE')
     constants += devices_text[start:devices_text.index('static struct M68KIoMap *io_find')]
-    if 'void m68k_port_twins_freed(' in devices_text:
-        constants += '#define HAVE_PORT_TWINS_FREED 1\n'
-    if 'void m68k_port_twins_cleanup(' in devices_text:
-        constants += '#define HAVE_PORT_TWINS_CLEANUP 1\n'
     (output / 'constants.inc').write_text(constants)
 
     iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group()
@@ -90,34 +80,17 @@ def prepare(root, output):
     removal = ('exec_task_forget', 'm68k_exec_detach', 'exec_task_wait_removal')
     (output / 'removal.inc').write_text(''.join(function(tasks, n) for n in removal))
 
-    accessors = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
-    if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', header_text, re.M):
-        accessors.append('m68k_write_allowed')
-    accessors.append('m68k_write32')
+    accessors = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_write32')
     (output / 'accessors.inc').write_text(''.join(function(header, n) for n in accessors))
 
     shadow_code = ''.join(function(thunks, n) for n in (
         'shadow_register', 'shadow_lookup', 'shadow_remove'))
 
-    dev_names = ['m68k_port_twin']
-    if 'void m68k_port_twin_pin(' in devices_text:
-        dev_names.append('m68k_port_twin_pin')
-    if 'static void io_port_task(' in devices_text:
-        dev_names.append('io_port_task')
-    if 'void m68k_port_twins_freed(' in devices_text:
-        dev_names.append('m68k_port_twins_freed')
-    if 'static BOOL port_twin_in_ioreqs(' in devices_text:
-        dev_names.append('port_twin_in_ioreqs')
-    if 'void m68k_port_twins_cleanup(' in devices_text:
-        dev_names.append('m68k_port_twins_cleanup')
-    dev_names.append('io_find')
-    dev_names.extend(audio_mark_helpers(devices_text))
-    if 'static void io_refresh_reply_port(' in devices_text:
-        dev_names.append('io_refresh_reply_port')
-    dev_names += ['io_submit_map', 'io_wait']
-    wait_index = dev_names.index('io_wait')
-    dev_names[wait_index:wait_index] = ['io_wait_polls', 'io_wait_cancel']
-    dev_names += ['audio_copy_done', 'm68k_WaitIO']
+    dev_names = ('io_find', 'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
+                 'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
+                 'io_wait_drained', 'io_refresh_reply_port',
+                 'io_submit_map', 'audio_copy_done', 'io_wait_polls',
+                 'io_wait_cancel', 'io_wait', 'm68k_WaitIO')
     dev_code = ''.join(function(devices, n) for n in dev_names)
 
     heap_code = ''.join(function(memory, n) for n in (

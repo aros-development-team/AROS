@@ -2761,7 +2761,8 @@ keeps its `CMF_` bits, which have the same values in both headers.
 
 `developer/debug/test/m68kemu_host/Makefile` builds with `-std=c++20` against the
 stub headers in `stubs/` (`aros/`, `dos/`, `exec/`, `proto/`) and includes the
-production sources directly.
+production sources directly. The device runners require the current request,
+wait and task-exit definitions from the selected source tree.
 
 | Test | File | What it tests |
 |------|------|---------------|

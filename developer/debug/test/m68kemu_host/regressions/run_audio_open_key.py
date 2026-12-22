@@ -27,14 +27,13 @@ def prepare(root, output):
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
     (output / 'audio_map.inc').write_text(fields + ';\n')
-    start = re.search(r'^#define IO_(MSGTYPE|REPLYPORT)', source, re.M).start()
+    start = source.index('#define IO_MSGTYPE')
     constants = source[start:
                        source.index('static struct M68KIoMap *io_find')]
-    names = ['io_find', 'io_in', 'm68k_port_twin']
-    if 'static struct MsgPort *io_reply_port(' in source:
-        constants += re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)[0] + '\n'
-        names.extend(('io_port_task', 'io_reply_port'))
-    names.append('m68k_OpenDevice')
+    constants += re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)[0] + '\n'
+    names = ['io_find', 'io_in', 'm68k_port_twin',
+             'io_port_task', 'io_reply_port',
+             'm68k_OpenDevice']
     (output / 'audio_bridge.inc').write_text(
         constants + '\n'.join(function(source, name) for name in names) + '\n')
 

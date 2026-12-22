@@ -586,18 +586,6 @@ static void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
 
 #include "production.inc"
 
-#ifndef HAVE_PORT_TWINS_CLEANUP
-static void m68k_port_twin_pin(struct M68KEmuContext *c, struct MsgPort *p)
-{
-    (void)c;
-    (void)p;
-}
-static void m68k_port_twins_cleanup(struct M68KEmuContext *c)
-{
-    (void)c;
-}
-#endif
-
 /* -- Fixture helpers -- */
 
 #define CHIP_START 0x1000u

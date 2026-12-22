@@ -2809,8 +2809,7 @@ and allocation, posting, freeing and context teardown with a live allocation.
 
 `make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
 and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
-to test another checkout. The master stub completes DoIO successfully and
-fails the check for an installed native handler.
+to test another checkout with the same input bridge.
 
 ## Engine calls while another one is out
 
@@ -3317,9 +3316,8 @@ through completion. The fixture models replies and lock drops with
 doubles and quarantines freed allocations.
 
 `DEVICE_IOREQS_CLEANUP_ARGS` and `INPUT_CLOSE_DRAIN_RACE_ARGS` pass runner
-options such as `--source-root PATH`. Pointed at master, which has no
-task-end drain, the runners leave out the functions this change adds and
-the fixtures fail on their checks: that is the negative control.
+options such as `--source-root PATH`. Both runners require the current
+task-end drain and wait helpers.
 
 ## Intuition window, screen and prop hooks
 

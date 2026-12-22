@@ -52,19 +52,11 @@ def prepare(root, output):
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     end = devices_text.index('static struct M68KIoMap *io_find')
     constants = ''.join(const_defs) + devices_text[start:end]
-    # Master has no task-end drain: with --source-root on master the fixture
-    # is built without what this change adds, as the negative control.
-    task_end = 'm68k_devices_task_end(' in devices_text
-    if task_end:
-        constants += re.search(r'^#define IO_DRAIN_TICKS [^\n]+', header_text, re.M)[0] + '\n'
-    else:
-        constants += '#define IO_DRAIN_TICKS 50\n'
+    constants += re.search(r'^#define IO_DRAIN_TICKS [^\n]+', header_text, re.M)[0] + '\n'
     constants += re.search(r'^#define EXEC_REMOVE_WAIT_TICKS [^\n]+', header_text, re.M)[0] + '\n'
     (output / 'constants.inc').write_text(constants)
 
     iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
-    if task_end:
-        iomap = '#define FIXTURE_TASK_END 1\n' + iomap
     (output / 'iomap.inc').write_text(iomap)
 
     parts = []
@@ -81,24 +73,19 @@ def prepare(root, output):
     dev_fns = [
         'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
-        'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_free_slot',
+        'io_port_task', 'io_reply_port', 'io_wait_drained', 'audio_copy_idle',
+        'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
-        'io_refresh_reply_port', 'io_wait_drained', 'io_submit_map',
+        'io_refresh_reply_port',
+        'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'm68k_OpenDevice',
-        'io_port_wakes_me', 'io_wait', 'audio_drain', 'io_release',
+        'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel', 'io_wait', 'audio_drain', 'io_release',
         'm68k_release_audio_copy', 'port_targets_other', 'input_reply_may_be_linked',
         'io_disarm_reply_ports', 'io_drain_bounded', 'm68k_CloseDevice',
         'm68k_SendIO',
     ]
-    task_end_only = frozenset((
-        'io_port_wakes_me', 'io_slot_done', 'port_targets_other',
-        'input_reply_may_be_linked', 'io_disarm_reply_ports', 'io_drain_bounded',
-    ))
-    index = dev_fns.index('io_wait')
-    dev_fns[index:index] = ['io_wait_polls', 'io_wait_cancel']
     for fn in dev_fns:
-        if task_end or fn not in task_end_only:
-            parts.append(extract_function(devices, fn))
+        parts.append(extract_function(devices, fn))
 
     (output / 'production.inc').write_text('\n'.join(parts) + '\n')
 
