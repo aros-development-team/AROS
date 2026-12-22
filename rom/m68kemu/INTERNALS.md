@@ -2571,7 +2571,7 @@ m68k: CreateMsgPort()                     generated thunk → MsgPort shadow
 m68k: CreateIORequest(port, size)         size bytes in containment, mn_ReplyPort and mn_Length set
 m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or twin);
                                           native request of the right size (timerequest,
-                                          IOAudio or IOStdReq); native OpenDevice;
+                                          IOAudio, IOClipReq or IOStdReq); native OpenDevice;
                                           io_Device := an m68k device base (16 vectors) whose
                                           BeginIO/AbortIO (and timer.device's AddTime, SubTime,
                                           CmpTime, ReadEClock, GetSysTime; console.device's

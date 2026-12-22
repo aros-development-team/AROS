@@ -399,7 +399,7 @@ static const char *const device_names[DEVICES] = {
     "trackdisk.device", "clipboard.device", "audio.device"
 };
 static const ULONG device_bases[DEVICES] = { 0x200, 0x240, 0x280, 0x2c0, 0x300, 0x340, 0x380 };
-static const ULONG device_actual[DEVICES] = { 0, 7, 9, 0, 13, 15 };
+static const ULONG device_actual[DEVICES] = { 0, 7, 9, 0, 13, 0 };
 static struct Device devices[DEVICES];
 static struct Unit units[DEVICES];
 static BOOL set_up[DEVICES];
@@ -459,7 +459,8 @@ static LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
 {
     int i = device_named(name);
 
-    if (i < 0 || (i != TIMER && unit))
+    if (i < 0 || (i != TIMER && unit) ||
+        (i == CLIPBOARD && io->io_Message.mn_Length < sizeof(struct IOClipReq)))
         return IOERR_OPENFAIL;
     io->io_Device = &devices[i];
     /* timer.device keeps the unit number; UNIT_MICROHZ is NULL. */
@@ -502,6 +503,97 @@ static void complete(struct IORequest *io, BYTE error)
     ReplyMsg(&io->io_Message);
 }
 
+/* One clipboard unit. Separate counters expose a stale write ID on read. */
+static struct {
+    char bytes[32];
+    ULONG size;
+    LONG write_id, read_id, input_id;
+    int unit_locks;
+    BOOL updated;
+} clipboard;
+
+static void clipboard_command(struct IOClipReq *clip)
+{
+    ULONG offset = clip->io_Offset;
+
+    clipboard.input_id = clip->io_ClipID;
+    switch (clip->io_Command)
+    {
+    case CMD_WRITE:
+        if (!clip->io_ClipID)
+        {
+            clipboard.unit_locks++;
+            clip->io_ClipID = ++clipboard.write_id;
+            clipboard.size = 0;
+            clipboard.updated = FALSE;
+        }
+        if (clip->io_ClipID != clipboard.write_id)
+        {
+            clip->io_Error = IOERR_ABORTED;
+            clip->io_Actual = 0;
+            break;
+        }
+        if (!clip->io_Data || offset > sizeof(clipboard.bytes) ||
+            clip->io_Length > sizeof(clipboard.bytes) - offset)
+        {
+            clipboard.unit_locks--;
+            clip->io_ClipID = -1;
+            clip->io_Error = IOERR_ABORTED;
+            clip->io_Actual = 0;
+            break;
+        }
+        memcpy(clipboard.bytes + offset, clip->io_Data, clip->io_Length);
+        clip->io_Actual = clip->io_Length;
+        clip->io_Offset += clip->io_Actual;
+        if (clip->io_Offset > clipboard.size)
+            clipboard.size = clip->io_Offset;
+        break;
+    case CMD_UPDATE:
+        if (clipboard.write_id && clip->io_ClipID == clipboard.write_id)
+        {
+            clipboard.unit_locks--;
+            clipboard.updated = TRUE;
+        }
+        else
+        {
+            clip->io_Error = IOERR_ABORTED;
+            clip->io_Actual = 0;
+        }
+        clip->io_ClipID = -1;
+        break;
+    case CMD_READ:
+        clip->io_Actual = 0;
+        if (!clip->io_ClipID)
+        {
+            clipboard.unit_locks++;
+            clip->io_ClipID = ++clipboard.read_id;
+        }
+        else if (clip->io_ClipID != clipboard.read_id)
+            break;
+        if (clipboard.updated && offset < clipboard.size)
+        {
+            clip->io_Actual = clipboard.size - offset;
+            if (clip->io_Actual > clip->io_Length)
+                clip->io_Actual = clip->io_Length;
+            if (clip->io_Data)
+                memcpy(clip->io_Data, clipboard.bytes + offset, clip->io_Actual);
+            clip->io_Offset += clip->io_Actual;
+        }
+        if (!clip->io_Actual)
+        {
+            clipboard.unit_locks--;
+            clip->io_ClipID = -1;
+        }
+        break;
+    case CBD_CURRENTREADID:
+    case CBD_CURRENTWRITEID:
+        clip->io_ClipID = clipboard.write_id;
+        break;
+    default:
+        clip->io_Error = IOERR_NOCMD;
+    }
+}
+
 /* keyboard.device rejects CMD_READ. */
 static UWORD read_command(int dev)
 {
@@ -541,6 +633,8 @@ static void BeginIO(struct IORequest *io)
     }
     else if (dev == TIMER)
         io->io_Error = IOERR_NOCMD;
+    else if (dev == CLIPBOARD)
+        clipboard_command((struct IOClipReq *)io);
     else if (dev == INPUT)
     {
         /* These replies change neither the error nor the count. */
@@ -700,6 +794,8 @@ static void reset(struct M68KEmuContext *ctx, struct Cpu *cpu)
     memset(opens, 0, sizeof(opens));
     memset(closes, 0, sizeof(closes));
     memset(in_flight, 0, sizeof(in_flight));
+    memset(&clipboard, 0, sizeof(clipboard));
+    clipboard.read_id = 0x12340000;
     begins = aborts = delays = handler_removals = 0;
     delay_hook = NULL;
     fail_allocation = request_frees = 0;
@@ -721,6 +817,7 @@ static void finish(struct M68KEmuContext *ctx, const char *what)
         if (is_live(ctx->shadow_map[i].native_ptr))
             twins++;
     CHECK(live_count == twins, what);
+    CHECK(clipboard.unit_locks == 0, "no clipboard unit lock left at close");
     CHECK(bad_frees == 0 && freed_io_calls == 0 && closed_in_flight == 0 &&
           bad_waits == 0 && bad_unlinks == 0, "nothing is freed twice or used after free");
     for (ULONG i = 0; i < ctx->num_shadows; i++)
@@ -1092,13 +1189,20 @@ static void test_copy_refusals(void)
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
     {
         int dev = cases[i].device;
-        UBYTE original[STD_SIZE];
+        ULONG size = dev == CLIPBOARD ? CLIP_SIZE : STD_SIZE;
+        UBYTE original[CLIP_SIZE];
 
         reset(&ctx, &cpu);
+        m68k_write16(&ctx, REQ + MSG_LENGTH, size);
         CHECK(open_device(&ctx, &cpu, dev, REQ, 0, PORT) == 0, device_names[dev]);
         struct M68KIoMap *owner = io_find(&ctx, REQ);
-        memcpy(original, memory + REQ, STD_SIZE);
-        copy_request(&ctx, COPY, REQ, STD_SIZE);
+        memcpy(original, memory + REQ, size);
+        copy_request(&ctx, COPY, REQ, size);
+        if (dev == CLIPBOARD)
+        {
+            m68k_write32(&ctx, COPY + IO_OFFSET, 23);
+            m68k_write32(&ctx, COPY + CLIP_ID, 0x12345678);
+        }
         m68k_write32(&ctx, COPY + IO_REPLYPORT, PORT2);
         m68k_write32(&ctx, COPY + IO_DATA, POOL);
         m68k_write32(&ctx, COPY + IO_ACTUAL, 1234);
@@ -1118,6 +1222,8 @@ static void test_copy_refusals(void)
             continue;
         }
         struct Message *reply = &copy->native->io_Message;
+        if (dev == CLIPBOARD)
+            CHECK(reply->mn_Length == sizeof(struct IOClipReq), "a clipboard copy has room for its ID");
         CHECK(!begins && copy->refused && !copy->result_pending && !copy->pending &&
               copy->queued && copy->submitter == &task && reply->mn_ReplyPort == port &&
               port->mp_MsgList.lh_Head == &reply->mn_Node && !((struct IOStdReq *)copy->native)->io_Data &&
@@ -1146,7 +1252,15 @@ static void test_copy_refusals(void)
               do_io(&ctx, &cpu, COPY) == IOERR_NOCMD && !begins && IsListEmpty(&port->mp_MsgList) &&
               m68k_read32(&ctx, COPY + IO_ACTUAL) == 1234 && m68k_read32(&ctx, COPY + IO_DATA) == POOL,
               "quick BeginIO and DoIO preserve the count and payload without posting");
-        CHECK(!memcmp(original, memory + REQ, STD_SIZE) && !owner->refused && !owner->queued &&
+        if (dev == CLIPBOARD)
+        {
+            CHECK(m68k_read32(&ctx, COPY + IO_OFFSET) == 23 &&
+                  m68k_read32(&ctx, COPY + CLIP_ID) == 0x12345678,
+                  "refused clipboard commands preserve the program's offset and ID");
+            m68k_write32(&ctx, COPY + IO_OFFSET, 0);
+            m68k_write32(&ctx, COPY + CLIP_ID, 0);
+        }
+        CHECK(!memcmp(original, memory + REQ, size) && !owner->refused && !owner->queued &&
               IsListEmpty(&owner->native->io_Message.mn_ReplyPort->mp_MsgList),
               "the open and its port are untouched");
         command(&ctx, COPY, read_command(dev));
@@ -1170,6 +1284,7 @@ static void test_copy_refusal_reuse(void)
 
     reset(&ctx, &cpu);
     CHECK(!open_device(&ctx, &cpu, TRACKDISK, REQ, 0, PORT), "open trackdisk");
+    m68k_write16(&ctx, REQ2 + MSG_LENGTH, CLIP_SIZE);
     CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ2, 0, PORT2), "open clipboard");
     struct MsgPort *first = shadow_lookup(&ctx, PORT);
     struct MsgPort *second = shadow_lookup(&ctx, PORT2);
@@ -1183,7 +1298,7 @@ static void test_copy_refusal_reuse(void)
           ((struct IOStdReq *)copy->native)->io_Actual == device_actual[TRACKDISK] &&
           m68k_read32(&ctx, COPY + IO_ACTUAL) == 42,
           "the copy has an unpublished native count before reuse");
-    copy_request(&ctx, COPY, REQ2, STD_SIZE);
+    copy_request(&ctx, COPY, REQ2, CLIP_SIZE);
     m68k_write32(&ctx, COPY + IO_REPLYPORT, 0);
     fail_allocation = 2;
     CHECK(do_io(&ctx, &cpu, COPY) == IOERR_NOCMD && copy && copy->result_pending &&
@@ -1215,7 +1330,7 @@ static void test_copy_refusal_reuse(void)
           (BYTE)memory[COPY + IO_ERROR] == IOERR_NOCMD,
           "the add is collected on its old port before the remove replies on the new port");
     /* The same command number is native on trackdisk and local on clipboard. */
-    copy_request(&ctx, COPY, REQ2, STD_SIZE);
+    copy_request(&ctx, COPY, REQ2, CLIP_SIZE);
     command(&ctx, COPY, CBD_POST);
     m68k_write32(&ctx, COPY + IO_DATA, POOL);
     m68k_write32(&ctx, COPY + IO_UNIT, 0x9999);

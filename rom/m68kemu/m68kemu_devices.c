@@ -833,7 +833,8 @@ static struct M68KIoMap *io_new_copy(struct M68KEmuContext *ctx, ULONG addr, str
         if (!m || io_find(ctx, addr) || !(owner = io_copy_owner(ctx, addr)))
             return NULL;
     }
-    size = owner->kind == DEV_TIMER ? sizeof(struct timerequest) : sizeof(struct IOStdReq);
+    size = owner->kind == DEV_TIMER ? sizeof(struct timerequest)
+         : owner->kind == DEV_CLIPBOARD ? sizeof(struct IOClipReq) : sizeof(struct IOStdReq);
     io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
     if (!io)
         return NULL;
@@ -1412,6 +1413,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     name = known_devices[i].name;
     kind = known_devices[i].kind;
     size = kind == DEV_TIMER ? sizeof(struct timerequest)
+         : kind == DEV_CLIPBOARD ? sizeof(struct IOClipReq)
          : kind == DEV_AUDIO ? sizeof(struct IOAudio) : sizeof(struct IOStdReq);
     slot = io_open_slot(ctx, mio);
     if (!slot)
