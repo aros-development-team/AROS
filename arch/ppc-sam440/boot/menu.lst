@@ -16,10 +16,9 @@ title AROS on Sam4x0
     module L/cdrom-handler
     module L/con-handler
     module Devs/console.device
-    module Libs/debug.library
+    module boot/sam440/Libs/debug.library
     module Devs/dosboot.resource
     module Libs/dos.library
-    module L/econsole-handler
     module boot/sam440/Libs/expansion.library
     module L/fat-handler
     module Devs/FileSystem.resource
@@ -76,10 +75,9 @@ title AROS on Sam4x0 Debug
     module L/cdrom-handler
     module L/con-handler
     module Devs/console.device
-    module Libs/debug.library
+    module boot/sam440/Libs/debug.library
     module Devs/dosboot.resource
     module Libs/dos.library
-    module L/econsole-handler
     module boot/sam440/Libs/expansion.library
     module L/fat-handler
     module Devs/FileSystem.resource
@@ -134,10 +132,9 @@ title AROS on Sam4x0 Test Alternative Usb
     module L/cdrom-handler
     module L/con-handler
     module Devs/console.device
-    module Libs/debug.library
+    module boot/sam440/Libs/debug.library
     module Devs/dosboot.resource
     module Libs/dos.library
-    module L/econsole-handler
     module boot/sam440/Libs/expansion.library
     module L/fat-handler
     module Devs/FileSystem.resource
