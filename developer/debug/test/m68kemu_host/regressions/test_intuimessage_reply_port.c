@@ -397,6 +397,7 @@ static void requesters_close_window(const struct M68KEmuContext *ctx, ULONG mw) 
 
 /* Only the window entry and its port are needed here. */
 static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Window *w);
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take);
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
     ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, MEMF_CLEAR);
@@ -712,8 +713,67 @@ static void seed_head(void)
     }
 }
 
+static void check_linked_copy(void)
+{
+    for (int release = 0; release < 2; release++)
+    {
+        setup_port(COPIED);
+        enqueue(&msg_a);
+        seed_head();
+        ULONG mi = head();
+        regs_a[0] = mp;
+        CHECK(thunk_exec_WaitPort(&ctx, NULL) == mi && !waits && head() == mi,
+              "WaitPort returns a linked copy without taking it");
+        if (release)
+        {
+            regs_a[1] = mi;
+            regs_d[0] = L_IMSG.m68k_size;
+            thunk_exec_FreeMem(&ctx, NULL);
+        }
+        else
+            reply_msg(mi);
+        CHECK(empty() && replies_of(&msg_a) == 1 && !shadow_lookup(&ctx, mi) && heap_is_free(mi),
+              "FreeMem and ReplyMsg unlink before releasing a linked copy");
+    }
+}
+
+static void check_order(void)
+{
+    setup_port(TWIN);
+    CHECK(win[0].UserPort == &twin && win[1].UserPort == &twin && ctx.num_port_twins == 1,
+          "two windows use one native twin");
+    enqueue(&msg_b); enqueue(&msg_a);
+    seed_head();
+    ULONG first = head();
+    seed_head();
+    CHECK(head() == first && shadow_lookup(&ctx, first) == &msg_b && m68k_read32(&ctx, first + 44) == mw[1] &&
+          twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node, "the second window's earlier message stays first");
+    CHECK(get() == first && !native_gets, "the published head precedes the remaining native queue");
+    ULONG second = get();
+    CHECK(shadow_lookup(&ctx, second) == &msg_a && !get(), "the next native message follows once");
+    reply_msg(first); reply_msg(second);
+    CHECK(replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "both original messages replied once");
+
+    setup_port(COPIED);
+    enqueue(&msg_a); enqueue(&msg_b);
+    first = get(); second = get();
+    CHECK(shadow_lookup(&ctx, first) == &msg_a && shadow_lookup(&ctx, second) == &msg_b &&
+          native_gets == 2 && empty() && !get(), "GetMsg alone still takes the native queue directly in order");
+    reply_msg(first); reply_msg(second);
+    CHECK(num_replied == 2 && replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "ordinary replies unchanged");
+}
+
 static void check_filter(void)
 {
+    setup_port(COPIED);
+    enqueue(&msg_a);
+    seed_head();
+    ULONG linked = head();
+    regs_a[1] = linked;
+    thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
+    CHECK(empty() && replies_of(&msg_a) == 1 && !shadow_lookup(&ctx, linked),
+          "a direct GadTools reply unlinks the raw head and replies through Exec");
+
     for (int published = 0; published < 2; published++)
     {
         setup_port(COPIED);
@@ -845,6 +905,8 @@ int main(void)
     check_shared_copy();
     check_cleared_userport();
     check_broken_queue();
+    check_linked_copy();
+    check_order();
     check_filter();
     CHECK(!bad_frees && !lock_depth, "balanced native locks and valid frees");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);

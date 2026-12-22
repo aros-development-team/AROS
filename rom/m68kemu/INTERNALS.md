@@ -3221,6 +3221,9 @@ Further limitations visible in the code:
   window relinks it, as on a classic system. Classic `Requester.ReqGadget`
   lists require fresh, unmapped gadgets and cannot include GadTools
   mirrors. `AddGList` still addresses the window only.
+- `WaitPort` returns the address of the port, not of the message, when
+  the first message is a native one that has no copy yet and is no
+  device reply. Take the message with `GetMsg`.
 - The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
   An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
 - `GTSL_DispFunc` has the same instruction budget and library call limits

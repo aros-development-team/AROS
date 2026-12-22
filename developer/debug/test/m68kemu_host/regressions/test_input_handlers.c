@@ -855,6 +855,9 @@ static void PutMsg(struct MsgPort *port, struct Message *msg)
 }
 
 #include "input_ports.inc"
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
+{ (void)ctx; (void)slot; (void)take; return FALSE; }
+
 #include "input_exec_memory.inc"
 
 static void CopyMem(const void *src, void *dst, ULONG len) { memcpy(dst, src, len); }

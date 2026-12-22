@@ -217,6 +217,11 @@ static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
 
 #define THUNK_A(n) (((const ULONG *)cpu)[n])
 #define bug(...) ((void)0)
+static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
+{ (void)ctx; (void)port; (void)take; return 0; }
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
+{ (void)ctx; (void)slot; (void)take; return FALSE; }
+
 #include "startup.inc"
 #undef bug
 #undef THUNK_A

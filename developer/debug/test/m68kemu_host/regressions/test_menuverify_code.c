@@ -119,6 +119,9 @@ static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG addr) { retur
 static void m68k_reply(struct M68KEmuContext *ctx, ULONG addr) {}
 static void bug(const char *format, ...) {}
 
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
+{ (void)ctx; (void)slot; (void)take; return FALSE; }
+
 #include "menuverify_code.inc"
 
 static void check_reply(ULONG native_class, BOOL filtered_reply, UWORD guest_code)

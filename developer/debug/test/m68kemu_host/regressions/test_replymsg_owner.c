@@ -55,6 +55,9 @@ static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
     abort(); /* This fixture only delivers an IntuiMessage of another class. */
 }
 
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
+{ (void)ctx; (void)slot; (void)take; return FALSE; }
+
 #include "replymsg.inc"
 
 static unsigned checks, failed;

@@ -356,6 +356,9 @@ static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 }
 
 #include "tasks.inc"
+static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
+{ (void)ctx; (void)port; (void)take; return 0; }
+
 #include "thunks.inc"
 
 enum {

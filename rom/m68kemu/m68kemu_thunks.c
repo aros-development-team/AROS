@@ -419,6 +419,8 @@ static IPTR thunk_exec_AllocMem(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)M68KEmu_HeapAlloc(ctx, size, reqs);
 }
 
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take);
+
 /* A program that frees the copy of an IntuiMessage it took gives the
    message up. The copy has an entry only between the take and the reply,
    so the native message has not been replied: it is replied now and the
@@ -434,6 +436,7 @@ static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr)
 
             if (iml && ctx->shadow_map[i].type == iml->shadow_type)
             {
+                idcmp_linked(ctx, i, TRUE);
                 ReplyMsg((struct Message *)ctx->shadow_map[i].native_ptr);
                 ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
                 return;
@@ -2470,6 +2473,7 @@ static IPTR thunk_intuition_OpenWindowTagList(struct M68KEmuContext *ctx, void *
     return (IPTR)program_window_shadow(ctx, w);
 }
 
+static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take);
 static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Window *w, struct MsgPort *port, BOOL closing);
 
 /* intuition -72: CloseWindow(A0=window) */
@@ -2515,6 +2519,8 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
     if (port)
     {
         struct Message *m;
+        ULONG linked = idcmp_head(ctx, port, FALSE);
+        if (linked) return linked;
         if (port->mp_SigTask == FindTask(NULL) && port->mp_Flags == PA_SIGNAL)
         {
             while (!ctx->faulted && !m68k_task_removed(ctx) && IsListEmpty(&port->mp_MsgList))
@@ -2583,6 +2589,8 @@ static IPTR thunk_exec_GetMsg(struct M68KEmuContext *ctx, void *cpu)
     if (!port)
         return m68k_port_is_68k(ctx, mp) ? m68k_port_getmsg(ctx, mp) : 0;
 
+    if ((mmsg = idcmp_head(ctx, port, TRUE)))
+        return mmsg;
     struct IntuiMessage *imsg = (struct IntuiMessage *)GetMsg(port);
     if (!imsg) return 0;
     if ((mmsg = m68k_msg_from_native(ctx, &imsg->ExecMessage)))
@@ -2695,7 +2703,10 @@ static IPTR thunk_exec_ReplyMsg(struct M68KEmuContext *ctx, void *cpu)
             if (nml && ctx->shadow_map[i].type == nml->shadow_type)
                 notify = TRUE;
             else if (iml && ctx->shadow_map[i].type == iml->shadow_type)
+            {
+                idcmp_linked(ctx, i, TRUE);
                 delivered = TRUE;
+            }
         }
     if (msg) {
         if (ctx->trace_calls) bug("[m68kemu] ReplyMsg %08lx: a native message %p\n", (unsigned long)m_msg, msg);
@@ -9381,7 +9392,19 @@ static IPTR thunk_gadtools_GT_ReplyIMsg_t(struct M68KEmuContext *ctx, void *cpu)
     {
         if (imsg->Class == IDCMP_MENUVERIFY)
             imsg->Code = m68k_read16(ctx, m + 24);
-        GT_ReplyIMsg(imsg);
+        /* A still-linked head never passed through the GadTools filter.
+           Only a filtered message has the extension GT_ReplyIMsg reads. */
+        BOOL linked = FALSE;
+        for (UWORD i = 0; i < ctx->num_shadows; i++)
+            if (ctx->shadow_map[i].m68k_addr == m)
+            {
+                linked = idcmp_linked(ctx, i, TRUE);
+                break;
+            }
+        if (linked)
+            ReplyMsg(&imsg->ExecMessage);
+        else
+            GT_ReplyIMsg(imsg);
         shadow_destroy(ctx, shadow_find_layout("IntuiMessage"), m);
     }
     return 0;
