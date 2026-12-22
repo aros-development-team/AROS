@@ -13,4 +13,9 @@ USER_LDFLAGS := -static
     files=$(FILES) targetdir=$(EXEDIR) \
     usestartup=no uselibs=autoinit
 
+# The trapping instructions need a 68020 and an FPU.
+%build_prog mmake=test-m68k-trapforward \
+    progname=trapforward files=trapforward asmfiles=trapforward_asm \
+    targetdir=$(EXEDIR) aflags="$(CONFIG_AFLAGS) -march=68020 -m68881"
+
 %common
