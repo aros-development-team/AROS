@@ -51,7 +51,7 @@ def prepare(bridge, output):
                            devices.index("void m68k_audio_cleanup(")]
     for name in ("port_targets_other", "input_reply_may_be_linked",
                  "io_disarm_reply_ports", "io_drain_bounded", "io_close_ready", "io_equal_open",
-                 "m68k_CloseDevice"):
+                 "io_close_open", "m68k_CloseDevice"):
         device_code += extract_function(bridge / "m68kemu_devices.c", name)
     device_code += extract_function(bridge / "m68kemu_devices.c", "io_do_request")
     device_code += devices[devices.index("IPTR m68k_DoIO("):]

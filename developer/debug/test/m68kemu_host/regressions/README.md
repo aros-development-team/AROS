@@ -2332,6 +2332,10 @@ key repeat intervals reach the device as times, also from a copy with
 only the 40 bytes of a `timerequest` left in program memory. The program
 sees the quick flag cleared as soon as the device keeps a request.
 
+A peer opens an equal timer and closes the original while another
+close waits on a copy. The copy must accept a fresh command on the
+surviving open as soon as the waiter collects the abort.
+
 The key map query and installation cases exercise local
 `IOERR_BADLENGTH` on unit -1 and its copy
 through `DoIO`, `SendIO` and quick and non-quick `BeginIO`. They check

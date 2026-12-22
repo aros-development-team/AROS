@@ -2184,6 +2184,44 @@ static void test_closing_survivor(void)
     finish(&ctx, "overlapping closes release both opens and their copy");
 }
 
+static void move_draining_copy(void)
+{
+    delay_hook = NULL;
+    const struct M68KIoMap *copy = io_find(peer_ctx, COPY);
+    CHECK(copy && copy->close_deferred && aborts == 1, "close has aborted the waiting copy");
+    CHECK(!open_device(peer_ctx, peer_cpu, TIMER, REQ2, UNIT_VBLANK, PORT2),
+          "peer opens an equal timer during close");
+    close_device(peer_ctx, peer_cpu, REQ);
+    CHECK(copy && copy->copy_owner == io_find(peer_ctx, REQ2) && !io_find(peer_ctx, REQ),
+          "peer transfers the copy before the first close wakes");
+    /* End the simulated wait before entering the timer collector. */
+    io_find(peer_ctx, COPY)->waiting = FALSE;
+    CHECK(wait_io(peer_ctx, peer_cpu, COPY) == IOERR_ABORTED, "waiter collects its abort");
+}
+
+static void test_moved_copy(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, TIMER, REQ, UNIT_VBLANK, PORT), "open the first timer");
+    copy_request(&ctx, COPY, REQ, TR_SIZE);
+    command(&ctx, COPY, TR_ADDREQUEST);
+    send_io(&ctx, &cpu, COPY);
+    io_find(&ctx, COPY)->waiting = TRUE;
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    delay_hook = move_draining_copy;
+    close_device(&ctx, &cpu, REQ);
+    command(&ctx, COPY, TR_GETSYSTIME);
+    CHECK(!delay_hook && closes[TIMER] == 1 && !do_io(&ctx, &cpu, COPY) &&
+          io_find(&ctx, COPY)->copy_owner == io_find(&ctx, REQ2),
+          "the copy works immediately on the surviving open");
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "the last timer releases the transferred copy");
+}
+
 static void move_finished_copy(void)
 {
     delay_hook = NULL;
@@ -2581,6 +2619,7 @@ int main(void)
     test_delete_copy();
     test_equal_opens();
     test_closing_survivor();
+    test_moved_copy();
     test_moved_reply();
     test_copy_reuse();
     test_owned_port();

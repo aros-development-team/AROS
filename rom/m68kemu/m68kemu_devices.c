@@ -2274,6 +2274,7 @@ static BOOL io_close_ready(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     ULONG addr = m->m68k;
     struct IORequest *io = m->native;
+    const struct M68KIoMap *owner = m->copy_owner;
     BOOL has_unit = m->kind == DEV_TIMER || io->io_Unit != NULL;
     BOOL aborted = FALSE;
     ULONG ticks = 0;
@@ -2315,6 +2316,9 @@ static BOOL io_close_ready(struct M68KEmuContext *ctx, struct M68KIoMap *m)
                 return FALSE;
             if ((!m->waiting && !m->draining) || ticks >= IO_DRAIN_TICKS)
                 return FALSE;
+            /* A peer may also have moved the copy during the drain. */
+            if (m->copy_owner != owner)
+                return FALSE;
             continue;
         }
         if (ticks >= IO_DRAIN_TICKS)
@@ -2336,7 +2340,7 @@ static BOOL io_close_ready(struct M68KEmuContext *ctx, struct M68KIoMap *m)
         m68k_gil_release(ctx);
         Delay(1);
         m68k_gil_obtain(ctx);
-        if (m->native != io || m->m68k != addr)
+        if (m->native != io || m->m68k != addr || m->copy_owner != owner)
             return FALSE;
     }
     if (m->queued && io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
@@ -2371,21 +2375,10 @@ static struct M68KIoMap *io_equal_open(struct M68KEmuContext *ctx, struct M68KIo
     return NULL;
 }
 
-/* exec -450: CloseDevice(A1=ioRequest) */
-IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
+/* Collect the copies and the open together. */
+static BOOL io_close_open(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
-    ULONG addr = M68KEmu_GetA(cpu, 1);
-    struct M68KIoMap *m = io_find(ctx, addr);
-
-    /* A copy does not own the open: closing it leaves the device open. */
-    if (!m || m->copy_owner)
-        return 0;
-    if (m->kind == DEV_AUDIO)
-    {
-        audio_close(ctx, m, FALSE);
-        return 0;
-    }
-
+    const ULONG addr = m->m68k;
     struct IORequest *io = m->native;
     BOOL ready;
 
@@ -2409,19 +2402,35 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
                 copy->close_deferred = FALSE;
                 continue;
             }
-            if (io_close_ready(ctx, copy))
+            const BOOL collected = io_close_ready(ctx, copy);
+            if (m->native != io || m->m68k != addr)
+                return FALSE;
+            if (collected)
                 io_release(ctx, copy);
             else if (copy->copy_owner == m)
                 ready = FALSE;
-            if (m->native != io || m->m68k != addr)
-                return 0;
         }
         if (!ready || !io_close_ready(ctx, m))
-            return 0;
+            return FALSE;
         /* The open's own collection can release the program lock. */
     } while (io_has_copy(ctx, m));
     CloseDevice(io);
     io_release(ctx, m);
+    return TRUE;
+}
+
+/* exec -450: CloseDevice(A1=ioRequest) */
+IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
+
+    /* A copy does not own the open: closing it leaves the device open. */
+    if (!m || m->copy_owner)
+        return 0;
+    if (m->kind == DEV_AUDIO)
+        audio_close(ctx, m, FALSE);
+    else
+        io_close_open(ctx, m);
     return 0;
 }
 
