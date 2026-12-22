@@ -133,6 +133,7 @@ struct M68KEmuContext {
     } menustrips[M68KEMU_MAX_MENUSTRIPS];
     ULONG menustrip_windows[M68KEMU_MAX_MENUSTRIPS];
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];
+    struct IntuiMessage *publishing;
 };
 
 struct FakeCpu {

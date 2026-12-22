@@ -99,7 +99,7 @@ def prepare(root, output):
         functions.append(static_function(source, 'gadgets_sync_back'))
         # the message copy, for the order of ending and copying back
         functions.extend(static_function(source, name) for name in (
-            'gadget_strinfo_sync', 'imsg_to_m68k'))
+            'gadget_strinfo_sync', 'imsg_to_m68k', 'idcmp_collected'))
         functions.append(definitions(source, r'^#define GAD_SHADOW_BOBJ\b[^\n]*'))
         functions.append(static_function(source, 'gadget_boopsi_native'))
         functions.extend(static_function(source, name) for _, name in gadget_calls)

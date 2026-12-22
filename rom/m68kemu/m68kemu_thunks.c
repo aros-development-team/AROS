@@ -420,6 +420,7 @@ static IPTR thunk_exec_AllocMem(struct M68KEmuContext *ctx, void *cpu)
 }
 
 static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take);
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi);
 
 /* A program that frees the copy of an IntuiMessage it took gives the
    message up. The copy has an entry only between the take and the reply,
@@ -436,9 +437,11 @@ static void imsg_copy_freed(struct M68KEmuContext *ctx, ULONG addr)
 
             if (iml && ctx->shadow_map[i].type == iml->shadow_type)
             {
+                struct Message *msg = ctx->shadow_map[i].native_ptr;
                 idcmp_linked(ctx, i, TRUE);
-                ReplyMsg((struct Message *)ctx->shadow_map[i].native_ptr);
-                ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+                idcmp_collected(ctx, addr);     /* can move the entry */
+                ReplyMsg(msg);
+                shadow_remove(ctx, addr);
                 return;
             }
         }
@@ -2590,7 +2593,10 @@ static IPTR thunk_exec_GetMsg(struct M68KEmuContext *ctx, void *cpu)
         return m68k_port_is_68k(ctx, mp) ? m68k_port_getmsg(ctx, mp) : 0;
 
     if ((mmsg = idcmp_head(ctx, port, TRUE)))
+    {
+        idcmp_collected(ctx, mmsg);
         return mmsg;
+    }
     struct IntuiMessage *imsg = (struct IntuiMessage *)GetMsg(port);
     if (!imsg) return 0;
     if ((mmsg = m68k_msg_from_native(ctx, &imsg->ExecMessage)))
@@ -2640,7 +2646,8 @@ static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
 {
     if (ctx->trace_after_msg) ctx->trace_calls = TRUE;
     requester_end_on_gadgetup(ctx, imsg);
-    gadget_strinfo_sync(ctx);
+    /* Publication leaves the program's gadgets to idcmp_collected(). */
+    if (!ctx->publishing) gadget_strinfo_sync(ctx);
 
     ULONG mi = shadow_create(ctx, shadow_find_layout("IntuiMessage"), imsg);
     if (!mi) return 0;
@@ -2669,7 +2676,7 @@ static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
     {
         ULONG mg = gadget_m68k(ctx, imsg->IAddress);
         if (mg) m68k_write32(ctx, mi + 28, mg);
-        if (ctx->num_gadmap) gadgets_sync_back(ctx);
+        if (ctx->num_gadmap && !ctx->publishing) gadgets_sync_back(ctx);
         if ((imsg->Class == IDCMP_MENUPICK || imsg->Class == IDCMP_MENUVERIFY) && ctx->num_menumap)
             menus_sync_back(ctx);
         if (ctx->trace_calls)
@@ -2708,6 +2715,8 @@ static IPTR thunk_exec_ReplyMsg(struct M68KEmuContext *ctx, void *cpu)
                 delivered = TRUE;
             }
         }
+    if (delivered)
+        idcmp_collected(ctx, m_msg);
     if (msg) {
         if (ctx->trace_calls) bug("[m68kemu] ReplyMsg %08lx: a native message %p\n", (unsigned long)m_msg, msg);
         if (delivered)
@@ -3443,6 +3452,22 @@ static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
     return linked;
 }
 
+/* Publication left the end of a requester and the state Intuition wrote
+   to gadgets for this point: the program has the message now, and after
+   its reply may free what the message names. Entries can move. */
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == mi && ctx->shadow_map[i].idcmp_owed)
+        {
+            ctx->shadow_map[i].idcmp_owed = FALSE;
+            requester_end_on_gadgetup(ctx, ctx->shadow_map[i].native_ptr);
+            gadget_strinfo_sync(ctx);
+            if (ctx->num_gadmap) gadgets_sync_back(ctx);
+            return;
+        }
+}
+
 static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
 {
     for (UWORD i = 0; i < ctx->num_shadows; i++)
@@ -3464,12 +3489,94 @@ static BOOL idcmp_program_port(struct M68KEmuContext *ctx, struct MsgPort *port)
     return FALSE;
 }
 
-/* Return the head for GadTools or reply before deleting its port. */
+/* Run only on return to a program task, with its lock held. No signal
+   manipulation: the native PutMsg has already signalled this task. */
+static void idcmp_publish(struct M68KEmuContext *ctx)
+{
+    struct Task *me = FindTask(NULL);
+    struct M68KTaskState *ts;
+    if (ctx->faulted || ctx->forbid || ctx->disable ||
+        __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != me ||
+        !(ts = m68k_ts_find(ctx, me)) || ts->cause_depth || m68k_task_removed(ctx) ||
+        m68k_chipset_irq_active_for(&ctx->chipset, me))
+        return;
+
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        if (!ctx->shadow_map[i].program_window || ctx->shadow_map[i].saved_addr_only)
+            continue;
+        struct Window *w = ctx->shadow_map[i].native_ptr;
+        struct MsgPort *port = w->UserPort;
+        if (!port || IsListEmpty(&port->mp_MsgList)) continue;
+        ULONG mw = ctx->shadow_map[i].m68k_addr;
+        ULONG mp = m68k_read32(ctx, mw + M68K_WIN_USERPORT);
+        ULONG list = mp + 20;
+        if (!ml_slot_ok(ctx, mp, M68K_SIZEOF_MSGPORT) || (ctx->low_guard && mp < 0x400) ||
+            m68k_read32(ctx, list) != list + 4 || m68k_read32(ctx, list + 4) ||
+            m68k_read32(ctx, list + 8) != list)
+            continue;
+        /* A class may share a program port. Leave the entire queue to
+           its native reader while any such window is attached. */
+        BOOL copied = FALSE, native_reader = FALSE;
+        for (UWORD j = 0; j < ctx->num_shadows; j++)
+        {
+            if (ctx->shadow_map[j].saved_addr_only) continue;
+            if (ctx->shadow_map[j].type == 4 && ctx->shadow_map[j].m68k_addr == mp)
+                copied = TRUE;
+            if (ctx->shadow_map[j].type == M68K_SHADOW_WINDOW && !ctx->shadow_map[j].program_window &&
+                ctx->shadow_map[j].native_ptr && ctx->shadow_map[j].native_ptr != w &&
+                ((struct Window *)ctx->shadow_map[j].native_ptr)->UserPort == port)
+                native_reader = TRUE;
+        }
+        if (native_reader || shadow_lookup(ctx, mp) != port || (!copied && !idcmp_program_port(ctx, port)) ||
+            port->mp_Flags != PA_SIGNAL || port->mp_SigTask != me || idcmp_head(ctx, port, FALSE))
+            continue;
+
+        struct IntuiMessage *im = idcmp_take(port, w, FALSE);
+        if (!im) continue;
+        /* The message has to name its reply port. A full table can still
+           hold the message copy after refusing the port. */
+        const UWORD shadows = ctx->num_shadows;
+        const ULONG reply = imsg_reply_port(ctx, im->ExecMessage.mn_ReplyPort);
+        ULONG mi = 0;
+        if (reply)
+        {
+            ctx->publishing = im;
+            mi = imsg_to_m68k(ctx, im);
+            ctx->publishing = NULL;
+        }
+        if (!mi)
+        {
+            /* Give back the entry a new reply port took. GetMsg needs it
+               to convert the message, which it has taken by then. */
+            if (reply && ctx->num_shadows > shadows)
+                shadow_destroy(ctx, shadow_find_layout("MsgPort"), reply);
+            idcmp_restore(port, im);
+            continue;
+        }
+        for (UWORD j = 0; j < ctx->num_shadows; j++)
+            if (ctx->shadow_map[j].m68k_addr == mi)
+            {
+                ctx->shadow_map[j].idcmp_port = mp;
+                ctx->shadow_map[j].idcmp_owed = TRUE;
+                break;
+            }
+        /* A stale class entry may name the same native address. */
+        m68k_write32(ctx, mi + M68K_IMSG_IDCMPWINDOW, mw);
+        ctx->mem[mi + 8] = NT_MESSAGE;
+        ml_addtail(ctx, list, mi);
+    }
+}
+
+/* Return the head for GadTools or reply before deleting its port. A
+   head that goes back is collected by its next conversion: a requester
+   retired here would leave the message naming a freed gadget. */
 static BOOL idcmp_retire(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL restore)
 {
     ULONG mi = idcmp_head(ctx, port, TRUE);
     struct IntuiMessage *im = mi ? shadow_lookup(ctx, mi) : NULL;
     if (!im) return FALSE;
+    if (!restore) idcmp_collected(ctx, mi);
     shadow_destroy(ctx, shadow_find_layout("IntuiMessage"), mi);
     if (restore)
         idcmp_restore(port, im);
@@ -3872,6 +3979,7 @@ static IPTR thunk_dos_Delay(struct M68KEmuContext *ctx, void *cpu)
 {
     m68k_window_flags_in(ctx);
     m68k_delay_ticks(ctx, (ULONG)THUNK_D(1));
+    idcmp_publish(ctx);
     return 0;
 }
 
@@ -5123,6 +5231,7 @@ static IPTR thunk_dos_Delay_m(struct M68KEmuContext *ctx, void *cpu)
 
     m68k_window_flags_in(ctx);
     m68k_delay_ticks(ctx, ticks);
+    idcmp_publish(ctx);
     return 0;
 }
 
@@ -9462,6 +9571,7 @@ static IPTR thunk_gadtools_GT_ReplyIMsg_t(struct M68KEmuContext *ctx, void *cpu)
                 linked = idcmp_linked(ctx, i, TRUE);
                 break;
             }
+        idcmp_collected(ctx, m);
         if (linked)
             ReplyMsg(&imsg->ExecMessage);
         else
@@ -13486,6 +13596,7 @@ static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
         m68k_delay_ticks(ctx, 1);
     else
         WaitTOF();
+    idcmp_publish(ctx);
     return 0;
 }
 

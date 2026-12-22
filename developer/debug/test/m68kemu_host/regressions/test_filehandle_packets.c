@@ -520,6 +520,7 @@ static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 struct DosList;
 static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
 { (void)ctx; (void)port; (void)take; return 0; }
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
 
 #include "thunks.inc"
 

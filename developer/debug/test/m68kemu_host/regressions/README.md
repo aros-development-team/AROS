@@ -1874,6 +1874,27 @@ Use `PROCESS_PORT_ARGS="--source-root /path/to/AROS"` with either target to
 select the production source. The runner accepts `--prepare-only --build-dir`
 with a fresh directory to emit the extracted code without compiling.
 
+## Polled IDCMP and IntuiMessage replies
+
+`test-intuimessage-reply-port` and `test-intuimessage-reply-port-sanitize`
+exercise publication on return from `WaitTOF` and `Delay`, and collection
+through Exec and GadTools. They inspect the program list on a copied port,
+a shared twin and an owned port. The requester case uses Intuition's
+`sysreqhandler_getmsg`. The class case models the native `GetMsg` in
+`WM_HANDLEINPUT`. The fixture covers verify requests, signal and task
+guards, message order, program removal, device refusal and teardown.
+A published gadget message must have its state copied back once, when
+the program takes or replies it, and `GT_GetIMsg` must filter it before
+its requester ends. A nearly full table publishes nothing and leaves
+`GetMsg` the last entry. A program port survives a window whose
+`UserPort` was overwritten.
+The program clears the second window's `UserPort` while its input is
+still on the native queue, then closes it with or without first calling
+`ModifyIDCMP(window, 0)`. Only the first window's input remains on the
+shared port for GadTools to deliver.
+Native calls, heap and layout conversion use doubles. The fixture does
+not model real input timing, SMP scheduling or execution of 68k code.
+
 ## Font bridge
 
 Run from the repository root:

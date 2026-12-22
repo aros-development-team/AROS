@@ -221,6 +221,7 @@ static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL t
 { (void)ctx; (void)port; (void)take; return 0; }
 static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
 { (void)ctx; (void)slot; (void)take; return FALSE; }
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
 
 #include "startup.inc"
 #undef bug

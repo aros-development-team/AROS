@@ -316,6 +316,18 @@ embedded structs: the Screen shadow includes registered ViewPort (offset 44) and
 RastPort (offset 84) sub-shadows, and the Window shadow includes RPort, UserPort
 (for IDCMP WaitPort/GetMsg), and WScreen back-pointer.
 
+After graphics `WaitTOF` or DOS `Delay`, a program can see the first
+pending IntuiMessage in `UserPort->mp_MsgList` on a window it opened
+through `OpenWindow`, `OpenWindowTagList` or `OpenWindowTags`. This also
+works with a program port shared between such windows. `WaitPort` returns
+the copy and leaves it in place. `GetMsg` and `GT_GetIMsg` take it before later input.
+Closing that window or disabling its IDCMP retires its published copy.
+
+System requesters and native classes keep their input on the native
+queue. A verify request or an earlier device reply must be collected
+before later input can appear. A loop without `WaitTOF` or `Delay` sees
+no new copies. See [IDCMP Message Flow](INTERNALS.md#idcmp-message-flow).
+
 The shadow registry is a flat array (max 64 entries) with linear scan lookup.
 Type tags distinguish shadow kinds: 1=Window, 3=RastPort, 4=MsgPort, 5=Screen,
 6=ViewPort, 17=List, 20+=auto-generated layouts.

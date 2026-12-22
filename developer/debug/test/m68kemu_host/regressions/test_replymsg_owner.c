@@ -57,6 +57,7 @@ static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
 
 static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
 { (void)ctx; (void)slot; (void)take; return FALSE; }
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
 
 #include "replymsg.inc"
 

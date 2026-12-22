@@ -5,7 +5,7 @@
     the same 68k address for the same native port every time, a copy that reads as an empty MsgPort, and PutMsg() to it reaches
     the native port. A message without a reply port shows 0. ReplyMsg on a copy replies once. A copy the program frees with
     FreeVec() or FreeMem() replies its message once and leaves no entry, so the next copy at that address and its reply name
-    the next message. The window cases also exercise port ownership and queue teardown.
+    the next message. Window ports also expose the native head to programs polling their own list.
     The fixture uses the production thunks, port twins and shadow table with doubles for native calls,
     the heap and layout conversion. No CPU runs.
 */
@@ -95,7 +95,7 @@ struct M68KEmuContext
     ULONG pubports[16];
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
-        UBYTE saved_addr_only, streams_valid, program_window; ULONG idcmp_port;
+        UBYTE saved_addr_only, streams_valid, program_window, idcmp_owed; ULONG idcmp_port;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
@@ -229,10 +229,26 @@ static void FreeGadgets(struct Gadget *g)
 }
 
 /* the parts of the IntuiMessage copy that are not under test */
-static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMessage *imsg) { (void)ctx; (void)imsg; }
+/* Only that the state is copied back, for which message, and when. */
+static struct IntuiMessage *gadget_end;
+static int gadget_ends, replies_at_end;
+static void requester_end_on_gadgetup(const struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
+{
+    if (ctx->publishing) return;
+    gadget_end = imsg;
+    gadget_ends++;
+    replies_at_end = num_replied;
+}
 static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g) { (void)ctx; (void)g; return FALSE; }
-static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }
-static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
+/* Model only the table compaction when synchronized twins are released. */
+static ULONG ended[1];
+static void requesters_drop_ended(struct M68KEmuContext *ctx)
+{
+    while (ctx->num_requesters)
+        shadow_remove(ctx, ended[--ctx->num_requesters]);
+}
+static int string_syncs;
+static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; string_syncs++; }
 static void gt_disp_drop(struct M68KEmuContext *ctx, struct Gadget *g)
 { (void)ctx; (void)g; }
 static void gt_labels_drop(struct M68KEmuContext *ctx, struct Gadget *g)
@@ -241,7 +257,7 @@ static void menus_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 
 /* A native list with Exec sentinels. WaitTOF can deliver an event during
    the wait. An unexpected blocking call records the error and returns. */
-static struct Task owner, *current;
+static struct Task owner, other_task, *current;
 static struct MsgPort twin, user_port;
 static struct IntuiMessage *on_frame, *filtered, *consumed, replacement;
 static ULONG signals;
@@ -343,9 +359,11 @@ static void CloseWindow(struct Window *w)
 }
 static struct DrawInfo *GetScreenDrawInfo(const struct Screen *s) { return NULL; }
 static void FreeScreenDrawInfo(const struct Screen *s, const struct DrawInfo *d) {}
+static int ends_at_filter;
 static struct IntuiMessage *GT_FilterIMsg(struct IntuiMessage *im)
 {
     filtered = im;
+    ends_at_filter = gadget_ends;
     if (im == consumed) return NULL;
     replacement = *im;
     replacement.Code++;
@@ -399,6 +417,7 @@ static void requesters_close_window(const struct M68KEmuContext *ctx, ULONG mw) 
 /* Only the window entry and its port are needed here. */
 static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Window *w);
 static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take);
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi);
 BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port);
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
 {
@@ -487,7 +506,7 @@ static BOOL change(unsigned i, ULONG flags)
 }
 static void close_window(unsigned i) { regs_a[0] = mw[i]; thunk_intuition_CloseWindow(&ctx, NULL); }
 
-static void setup_port(enum PortKind kind)
+static void reset_ports(void)
 {
     memset(&ctx, 0, sizeof ctx);
     memset(slot_used, 0, sizeof slot_used);
@@ -505,6 +524,11 @@ static void setup_port(enum PortKind kind)
     user_port.mp_SigTask = current;
     user_port.mp_SigBit = 9;
     new_list(&user_port.mp_MsgList);
+}
+
+static void setup_port(enum PortKind kind)
+{
+    reset_ports();
     if (kind == TWIN)
     {
         mp = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
@@ -562,8 +586,11 @@ static void check_shared_copy(void)
         native_msg(&msg_c, &intui_port);
         msg_c.IDCMPWindow = &win[1];
         enqueue(&msg_c);
-        mi = get();
-        CHECK(shadow_lookup(&ctx, mi) == &msg_c, "the survivor receives new input on the original port");
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
+        mi = head();
+        CHECK(shadow_lookup(&ctx, mi) == &msg_c && m68k_read32(&ctx, mi + M68K_IMSG_IDCMPWINDOW) == mw[1],
+              "the survivor publishes new input on the original port");
+        CHECK(get() == mi && empty(), "GetMsg collects the survivor's linked copy");
         reply_msg(mi);
         native_msg(&msg_d, &intui_port);
         msg_d.IDCMPWindow = &win[1];
@@ -693,26 +720,111 @@ static void check_replaced_port(void)
           "closing after replacing UserPort leaves the program's port alive");
 }
 
-/* Link a copy in the fixture until the wait thunks publish it. */
-static void seed_head(void)
+static void check_native_readers(void)
 {
-    if (!empty()) return;
-    for (unsigned w = 0; w < 2; w++)
+    setup_port(SYSTEM_REQUEST);
+    msg_a.Class = IDCMP_GADGETUP;
+    enqueue(&msg_a);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty() && sysreqhandler_getmsg(&win[0], FALSE) == &msg_a && !waits,
+          "SysReqHandler still reads the first gadget event without waiting");
+    ReplyMsg(&msg_a.ExecMessage);
+    enqueue(&msg_b);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CloseWindow(&win[0]); /* native drain during FreeSysRequest */
+    CHECK(empty() && drains == 1 && replies_of(&msg_b) == 1,
+          "a second event is still on the native port at requester teardown");
+
+    setup_port(CLASS_WINDOW);
+    enqueue(&msg_a);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty() && GetMsg(win[0].UserPort) == &msg_a.ExecMessage,
+          "the native GetMsg in WM_HANDLEINPUT sees the first event");
+    ReplyMsg(&msg_a.ExecMessage);
+
+    setup_port(CLASS_WINDOW);
+    mw[0] = program_window_shadow(&ctx, &win[0]);
+    mp = m68k_read32(&ctx, mw[0] + M68K_WIN_USERPORT);
+    enqueue(&msg_a);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(shadow_lookup(&ctx, head()) == &msg_a && m68k_read32(&ctx, head() + 44) == mw[0],
+          "a reused class address publishes for the new window");
+    reply_msg(get());
+
+    setup_port(COPIED);
+    win[1].UserPort = win[0].UserPort;
+    win[1].WindowPort = &intui_port;
+    mw[1] = m68k_window_shadow(&ctx, &win[1]);
+    enqueue(&msg_a);
+    thunk_dos_Delay(&ctx, NULL);
+    CHECK(empty() && GetMsg(win[1].UserPort) == &msg_a.ExecMessage,
+          "a native class sharing the program port keeps the entire queue");
+    ReplyMsg(&msg_a.ExecMessage);
+}
+
+static void check_verify(void)
+{
+    const ULONG classes[] = { IDCMP_MENUVERIFY, IDCMP_SIZEVERIFY, IDCMP_REQVERIFY };
+    for (unsigned i = 0; i < sizeof classes / sizeof classes[0]; i++)
     {
-        if (!win[w].UserPort) continue;
-        struct IntuiMessage *im = idcmp_take(win[w].UserPort, &win[w], FALSE);
-        if (!im) continue;
-        ULONG mi = imsg_to_m68k(&ctx, im);
-        for (UWORD i = 0; mi && i < ctx.num_shadows; i++)
-            if (ctx.shadow_map[i].m68k_addr == mi)
-            {
-                ctx.shadow_map[i].idcmp_port = mp;
-                ml_addtail(&ctx, mp + 20, mi);
-                return;
-            }
-        CHECK(FALSE, "the fixture could not link the native head");
-        return;
+        setup_port(COPIED);
+        msg_a.Class = classes[i];
+        enqueue(&msg_a); enqueue(&msg_b);
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
+        CHECK(empty() && !num_replied && user_port.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node,
+              "verification stays native and blocks publication of later input");
+        ULONG mi = get();
+        CHECK(shadow_lookup(&ctx, mi) == &msg_a && !num_replied, "GetMsg takes the verify request first");
+        m68k_write16(&ctx, mi + 24, 7);
+        reply_msg(mi);
+        CHECK(replies_of(&msg_a) == 1 && (i || msg_a.Code == 7), "ordinary verification reply and menu writeback");
+        reply_msg(get());
     }
+
+    setup_port(COPIED);
+    msg_b.Class = IDCMP_MENUVERIFY;
+    enqueue(&msg_a); enqueue(&msg_b);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    close_window(0);
+    CHECK(empty() && drains == 2 && replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1,
+          "private close returns the published head and leaves verification for Intuition's drain");
+
+    for (int path = 0; path < 4; path++)
+    {
+        setup_port(path == 0 ? COPIED : path == 1 ? TWIN : OWNED);
+        msg_a.Class = IDCMP_REQVERIFY;
+        msg_a.Code = msg_a.Qualifier = 1;
+        enqueue(&msg_a);
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
+        CHECK(empty() && !num_replied, "verification stays pending until teardown");
+        if (path == 0) CHECK(change(0, 0), "disable with a pending verify");
+        if (path == 1) { regs_a[1] = mp; thunk_exec_FreeVec(&ctx, NULL); }
+        if (path == 2) m68k_msgport_destroy(&ctx, mp);
+        if (path == 3) close_window(0);
+        CHECK(replies_of(&msg_a) == 1 && !msg_a.IDCMPWindow && !msg_a.Code && !msg_a.Qualifier,
+              "discarded verification cannot start an action on the window");
+    }
+}
+
+static void check_poll(enum PortKind kind)
+{
+    setup_port(kind);
+    on_frame = &msg_a;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ULONG mi = head();
+    CHECK(mi != mp + 24 && shadow_lookup(&ctx, mi) == &msg_a && ctx.mem[mi + 8] == NT_MESSAGE &&
+          m68k_read32(&ctx, mi + 44) == mw[0] && m68k_read32(&ctx, mi) == mp + 24 &&
+          m68k_read32(&ctx, mi + 4) == mp + 20 && m68k_read32(&ctx, mp + 28) == mi,
+          "WaitTOF links the arriving mouse message between the two sentinels");
+    CHECK(IsListEmpty(&win[0].UserPort->mp_MsgList) && signals == (1UL << 9),
+          "the native head moved and its signal remains set");
+    regs_a[0] = mp;
+    CHECK(thunk_exec_WaitPort(&ctx, NULL) == mi && !waits && head() == mi,
+          "WaitPort returns the published head without sleeping or removing it");
+    CHECK(get() == mi && empty() && !get(), "GetMsg returns that address once and repairs both list ends");
+    reply_msg(mi);
+    CHECK(num_replied == 1 && replies_of(&msg_a) == 1 && !shadow_lookup(&ctx, mi),
+          "ReplyMsg reaches the original once and drops its mapping");
 }
 
 static void check_linked_copy(void)
@@ -721,7 +833,7 @@ static void check_linked_copy(void)
     {
         setup_port(COPIED);
         enqueue(&msg_a);
-        seed_head();
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
         ULONG mi = head();
         regs_a[0] = mp;
         CHECK(thunk_exec_WaitPort(&ctx, NULL) == mi && !waits && head() == mi,
@@ -739,15 +851,62 @@ static void check_linked_copy(void)
     }
 }
 
+/* What Intuition did for a published message is copied back when the
+   program has it, before the reply that lets it free the gadgets. */
+static void check_collected(void)
+{
+    for (int path = 0; path < 5; path++)
+    {
+        setup_port(COPIED);
+        msg_a.Class = IDCMP_GADGETUP;
+        enqueue(&msg_a);
+        gadget_ends = 0;
+        gadget_end = NULL;
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
+        ULONG mi = head();
+        CHECK(shadow_lookup(&ctx, mi) == &msg_a && !gadget_ends, "publication leaves the requester alone");
+        regs_a[1] = mi;
+        if (path == 0)
+            CHECK(get() == mi && gadget_ends == 1, "GetMsg copies the state back");
+        else if (path == 1)
+            thunk_exec_Remove_m(&ctx, NULL);
+        CHECK(!num_replied, "the message is the program's until its reply");
+        regs_a[1] = mi;
+        regs_d[0] = L_IMSG.m68k_size;
+        if (path < 3)
+            reply_msg(mi);
+        else if (path == 3)
+            thunk_exec_FreeMem(&ctx, NULL);
+        else
+            thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
+        CHECK(gadget_ends == 1 && gadget_end == &msg_a && !replies_at_end &&
+              replies_of(&msg_a) == 1 && !shadow_lookup(&ctx, mi) && heap_is_free(mi),
+              "the state is copied back once, before the reply");
+    }
+
+    setup_port(COPIED);
+    msg_a.Class = IDCMP_GADGETUP;
+    enqueue(&msg_a);
+    gadget_ends = 0;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    regs_a[0] = mp;
+    ULONG mi = thunk_gadtools_GT_GetIMsg_t(&ctx, NULL);
+    CHECK(shadow_lookup(&ctx, mi) == &replacement && !ends_at_filter && gadget_ends == 1 &&
+          gadget_end == &replacement, "the requester stays until GadTools has read the message's gadget");
+    regs_a[1] = mi;
+    thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
+    CHECK(gadget_ends == 1 && replies_of(&msg_a) == 1, "GadTools gets its own reply");
+}
+
 static void check_order(void)
 {
     setup_port(TWIN);
     CHECK(win[0].UserPort == &twin && win[1].UserPort == &twin && ctx.num_port_twins == 1,
           "two windows use one native twin");
     enqueue(&msg_b); enqueue(&msg_a);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     ULONG first = head();
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     CHECK(head() == first && shadow_lookup(&ctx, first) == &msg_b && m68k_read32(&ctx, first + 44) == mw[1] &&
           twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node, "the second window's earlier message stays first");
     CHECK(get() == first && !native_gets, "the published head precedes the remaining native queue");
@@ -773,7 +932,7 @@ static void check_twin_restart(void)
     ULONG second = mp + 64;  /* another port in the same heap slot */
     survivor.mp_SigTask = &owner;
     enqueue(&msg_a);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     ULONG mi = head();
     CHECK(shadow_lookup(&ctx, mi) == &msg_a, "the first twin holds a linked copy");
 
@@ -802,7 +961,7 @@ static void check_teardown(void)
     {
         setup_port(TWIN);
         enqueue(&msg_a);
-        seed_head();
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
         ULONG old_head = head();
         ULONG replacement_port = clear ? 0 : m68k_msgport_own(&ctx, &user_port);
         m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, replacement_port);
@@ -817,7 +976,7 @@ static void check_teardown(void)
     {
         setup_port(COPIED);
         enqueue(&msg_a);
-        seed_head();
+        thunk_gfx_WaitTOF_m(&ctx, NULL);
         ULONG mi = head();
         CHECK(change(0, IDCMP_MENUVERIFY) && head() == mi, "a nonzero mask preserves the head");
         busy = TRUE;
@@ -834,7 +993,7 @@ static void check_teardown(void)
     /* A store to the window copy alone has not replaced the native port. */
     setup_port(COPIED);
     enqueue(&msg_a);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     ULONG other = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
     BOOL own;
     CHECK(m68k_port_twin(&ctx, other, &own) == &twin, "separate program port");
@@ -845,7 +1004,7 @@ static void check_teardown(void)
 
     setup_port(TWIN);
     enqueue(&msg_b); enqueue(&msg_a);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     ULONG mi = head();
     busy = TRUE;
     CHECK(change(0, 0) && !detaches && !deletes && head() == mi && !replies_of(&msg_b) && replies_of(&msg_a) == 1,
@@ -856,7 +1015,7 @@ static void check_teardown(void)
 
     setup_port(TWIN);
     enqueue(&msg_a); enqueue(&msg_b);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     ctx.forbid = TRUE;
     mi = head();
     regs_a[1] = mi;
@@ -868,7 +1027,7 @@ static void check_teardown(void)
     close_window(0);
     CHECK(replies_of(&msg_a) == 1 && !replies_of(&msg_b) && shadow_lookup(&ctx, mp) == &twin,
           "safe close leaves the other window attached without replying twice");
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     mi = head();
     CHECK(shadow_lookup(&ctx, mi) == &msg_b, "the surviving window publishes again");
     regs_a[1] = mp;
@@ -879,7 +1038,7 @@ static void check_teardown(void)
 
     setup_port(OWNED);
     enqueue(&msg_a);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     mi = head();
     busy = TRUE;
     m68k_msgport_destroy(&ctx, mp);
@@ -890,11 +1049,127 @@ static void check_teardown(void)
           !shadow_lookup(&ctx, mi) && !shadow_lookup(&ctx, mp), "owned port deletion retires its publication");
 }
 
+static void check_yields(void)
+{
+    setup_port(TWIN);
+    enqueue(&msg_a);
+    ctx.forbid = TRUE;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    regs_d[0] = regs_d[1] = 0;
+    CHECK(thunk_exec_SetSignal(&ctx, NULL) == (1UL << 9) && empty(), "SetSignal under Forbid only reads signals");
+    ctx.forbid = FALSE;
+    current = ctx.gil.owner = &other_task;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty(), "another task cannot publish");
+    current = ctx.gil.owner = &owner;
+    ctx.chipset.active = TRUE;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ctx.chipset.active = FALSE;
+    CHECK(empty(), "no publication from a chipset interrupt");
+    msg_a.ExecMessage.mn_ReplyPort = &user_port;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty() && twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node, "a foreign head stays native");
+    msg_a.ExecMessage.mn_ReplyPort = &intui_port;
+    CHECK(thunk_exec_SetSignal(&ctx, NULL) == (1UL << 9) && empty(),
+          "SetSignal leaves the queued event native");
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ULONG mi = head();
+    m68k_write32(&ctx, mp + 20, mp + 24);
+    m68k_write32(&ctx, mp + 28, mp + 20);
+    enqueue(&msg_b);
+    ULONG next = get();
+    CHECK(shadow_lookup(&ctx, next) == &msg_b, "inline removal transfers the first message to the program");
+    reply_msg(mi); reply_msg(next);
+    CHECK(replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "inline removal and ordinary take each reply once");
+
+    static IPTR (*const yield[])(struct M68KEmuContext *, void *) = {
+        thunk_dos_Delay, thunk_dos_Delay_m, thunk_gfx_WaitTOF_m,
+        thunk_exec_Wait_m, thunk_exec_WaitPort
+    };
+    for (unsigned i = 0; i < sizeof yield / sizeof yield[0]; i++)
+    {
+        setup_port(COPIED);
+        armed = TRUE;
+        on_frame = &msg_a;
+        regs_a[0] = mp; regs_d[0] = 1UL << 9; regs_d[1] = 1;
+        IPTR result = yield[i](&ctx, NULL);
+        if (yield[i] == thunk_exec_Wait_m)
+            CHECK(result == (1UL << 9) && !signals && empty(), "Wait returns its bits without publishing");
+        else if (yield[i] == thunk_exec_WaitPort)
+            CHECK(result == mp && waits == 1 && empty(), "WaitPort wakes without publishing");
+        else
+            CHECK(shadow_lookup(&ctx, head()) == &msg_a, "WaitTOF and Delay publish the arriving event");
+        reply_msg(get());
+    }
+}
+
+static void check_gadget_state(void)
+{
+    struct Gadget gadget = { .Flags = GFLG_SELECTED };
+    setup_port(COPIED);
+    ended[0] = M68KEmu_HeapAlloc(&ctx, 32, 0);
+    shadow_register(&ctx, ended[0], &ended[0], SHADOW_CLASSIC_REQUESTER);
+    ctx.num_requesters = 1;
+    const ULONG mg = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_GADGET, 0);
+    m68k_write16(&ctx, mg + M68K_GAD_FLAGS, GFLG_DISABLED);
+    ctx.gadmap[0].native = &gadget;
+    ctx.gadmap[0].m68k = mg;
+    ctx.num_gadmap = 1;
+    string_syncs = 0;
+    enqueue(&msg_a);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ULONG mi = head();
+    CHECK(shadow_lookup(&ctx, mi) == &msg_a && !string_syncs && ctx.num_requesters == 1 &&
+          m68k_read16(&ctx, mg + M68K_GAD_FLAGS) == GFLG_DISABLED,
+          "publication leaves the program's gadgets and requesters alone");
+    CHECK(get() == mi && string_syncs == 1 && !ctx.num_requesters &&
+          m68k_read16(&ctx, mg + M68K_GAD_FLAGS) == GFLG_SELECTED && shadow_lookup(&ctx, mi) == &msg_a,
+          "GetMsg copies the gadget and string state back");
+    ctx.num_gadmap = 0;
+    reply_msg(mi);
+    CHECK(string_syncs == 1 && replies_of(&msg_a) == 1, "the reply does not copy it again");
+}
+
+static void check_retry(void)
+{
+    setup_port(TWIN);
+    enqueue(&msg_a); enqueue(&msg_b);
+    UWORD used = ctx.num_shadows;
+    ctx.num_shadows = M68KEMU_MAX_SHADOWS;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty() && !num_replied && twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node &&
+          msg_a.ExecMessage.mn_Node.ln_Succ == &msg_b.ExecMessage.mn_Node,
+          "a full shadow table restores the same native head ahead of its successor");
+    ctx.num_shadows = M68KEMU_MAX_SHADOWS - 1;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty() && !num_replied && twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node,
+          "a table with room for only one entry publishes nothing without a reply port");
+    ctx.num_shadows = used;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    reply_msg(head());
+    CHECK(empty() && replies_of(&msg_a) == 1, "direct reply unlinks the retried head");
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    regs_a[1] = head();
+    thunk_exec_FreeVec(&ctx, NULL);
+    CHECK(empty() && replies_of(&msg_b) == 1 && !get(), "freeing a linked copy restores both sentinels");
+
+    setup_port(TWIN);
+    enqueue(&msg_a);
+    ctx.num_shadows = M68KEMU_MAX_SHADOWS - 1;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(empty() && ctx.num_shadows == M68KEMU_MAX_SHADOWS - 1,
+          "a failed publication gives the entry of a new reply port back");
+    ULONG mi = get();
+    CHECK(mi && shadow_lookup(&ctx, mi) == &msg_a && !num_replied, "GetMsg still converts the message");
+    reply_msg(mi);
+    CHECK(replies_of(&msg_a) == 1, "the message is replied");
+}
+
 static void check_filter(void)
 {
     setup_port(COPIED);
     enqueue(&msg_a);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     ULONG linked = head();
     regs_a[1] = linked;
     thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
@@ -905,7 +1180,7 @@ static void check_filter(void)
     {
         setup_port(COPIED);
         enqueue(&msg_a);
-        if (published) seed_head();
+        if (published) thunk_gfx_WaitTOF_m(&ctx, NULL);
         CHECK(empty() == !published, "conversion failure starts on the selected queue");
         fail_conversion = TRUE;
         regs_a[0] = mp;
@@ -916,7 +1191,7 @@ static void check_filter(void)
 
     setup_port(COPIED);
     enqueue(&msg_a); enqueue(&msg_b);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     regs_a[0] = mp;
     ULONG mi = thunk_gadtools_GT_GetIMsg_t(&ctx, NULL);
     CHECK(filtered == &msg_a && shadow_lookup(&ctx, mi) == &replacement &&
@@ -930,7 +1205,7 @@ static void check_filter(void)
     setup_port(COPIED);
     consumed = &msg_a;
     enqueue(&msg_a); enqueue(&msg_b);
-    seed_head();
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
     regs_a[0] = mp;
     mi = thunk_gadtools_GT_GetIMsg_t(&ctx, NULL);
     CHECK(replies_of(&msg_a) == 1 && filtered == &msg_b && shadow_lookup(&ctx, mi) == &replacement,
@@ -938,6 +1213,74 @@ static void check_filter(void)
     regs_a[1] = mi;
     thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
     CHECK(num_replied == 2 && replies_of(&msg_b) == 1, "filter loop leaves neither original outstanding");
+}
+
+static void check_guards(void)
+{
+    setup_port(TWIN);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(!disables, "empty queues take no port lock");
+    enqueue(&msg_a);
+    ctx.gil.owner = &other_task;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ctx.gil.owner = current;
+    unregistered = TRUE;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    unregistered = FALSE;
+    ctx.disable = TRUE;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ctx.disable = FALSE;
+    ctx.state.cause_depth = 1;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ctx.state.cause_depth = 0;
+    ctx.removed = TRUE;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ctx.removed = FALSE;
+    ctx.faulted = TRUE;
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ctx.faulted = FALSE;
+    CHECK(empty() && !num_replied, "disabled, interrupt, removed and faulted calls leave input native");
+    ULONG node = M68KEmu_HeapAlloc(&ctx, 20, 0);
+    ml_addtail(&ctx, mp + 20, node);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(head() == node && m68k_read32(&ctx, mp + 28) == node &&
+          twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node, "a program node prevents publication");
+    ml_remove(&ctx, node);
+    m68k_write32(&ctx, mp + 28, 0);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    CHECK(head() == mp + 24 && !m68k_read32(&ctx, mp + 28), "an invalid tail predecessor is left alone");
+    m68k_write32(&ctx, mp + 28, mp + 20);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, 0);
+    close_window(0);
+    CHECK(empty() && replies_of(&msg_a) == 1 && !deletes, "a cleared UserPort still retires an unstripped head");
+
+    setup_port(COPIED);
+    enqueue(&msg_a); enqueue(&msg_b);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ULONG published = head();
+    node = M68KEmu_HeapAlloc(&ctx, 20, 0);
+    ml_addhead(&ctx, mp + 20, node);
+    regs_a[0] = mp;
+    CHECK(thunk_exec_WaitPort(&ctx, NULL) == published && !waits && get() == published && head() == node &&
+          m68k_read32(&ctx, node) == mp + 24, "a prepended program node survives collection of the published copy");
+    reply_msg(published);
+    ml_remove(&ctx, node);
+    reply_msg(get());
+
+    setup_port(OWNED);
+    ULONG alias = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
+    shadow_register(&ctx, alias, &user_port, L_PORT.shadow_type);
+    enqueue(&msg_a); enqueue(&msg_b);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    ULONG mi = head();
+    regs_a[0] = alias;
+    CHECK(thunk_exec_GetMsg(&ctx, NULL) == mi && empty(), "an alias collects the same head first");
+    reply_msg(mi);
+    thunk_gfx_WaitTOF_m(&ctx, NULL);
+    m68k_msgport_destroy(&ctx, alias);
+    CHECK(empty() && !shadow_lookup(&ctx, mp) && !shadow_lookup(&ctx, alias) &&
+          replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "deleting via an alias clears the original list");
 }
 
 int main(void)
@@ -1032,10 +1375,20 @@ int main(void)
     check_shared_copy();
     check_cleared_userport();
     check_broken_queue();
+    check_native_readers();
+    check_verify();
+    check_poll(OWNED);
+    check_poll(TWIN);
+    check_poll(COPIED);
     check_linked_copy();
+    check_collected();
     check_order();
     check_twin_restart();
     check_teardown();
+    check_yields();
+    check_guards();
+    check_gadget_state();
+    check_retry();
     check_filter();
     CHECK(!bad_frees && !lock_depth, "balanced native locks and valid frees");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);

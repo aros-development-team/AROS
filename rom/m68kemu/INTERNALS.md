@@ -1886,6 +1886,7 @@ struct {
     ULONG stream_handle[3];     /* ... and the handles they had */
     UBYTE exec_task;            /* a Task the program started with AddTask() */
     UBYTE program_window;       /* opened through an OpenWindow vector */
+    UBYTE idcmp_owed;           /* published, gadget state not copied back yet */
     ULONG idcmp_port;           /* program port holding this linked IntuiMessage */
 } shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
 UWORD num_shadows;
@@ -2731,19 +2732,50 @@ up to 16 chained `InputEvent`s.
 
 ### IDCMP Message Flow
 
-1. `OpenWindow` creates the Window shadow; `window_userport_sync()` gives the
-   native `UserPort` a 34-byte m68k MsgPort (`mp_Flags`, `mp_SigBit` copied, so
-   programs can `Wait()` on `1 << mp_SigBit` themselves) at `M68K_WIN_USERPORT`
-   (86); `ModifyIDCMP` makes it come and go
-2. `WaitPort`/`GetMsg` resolve the port shadow; `GetMsg` creates an IntuiMessage
-   shadow (`imsg_to_m68k()`), fills `MouseX/MouseY`, `Seconds/Micros`,
-   `IDCMPWindow` (reverse lookup of the Window shadow) and `IAddress` (the
-   program's own gadget through `gadmap`), updates the window's mouse position,
-   and syncs gadget and menu state back
-3. `ReplyMsg` replies natively and destroys the shadow; `GT_GetIMsg`/
-   `GT_ReplyIMsg` follow the same pattern
-4. A program that sets `Window->UserPort` itself (a shared port) has the native
-   window follow (`window_userport_in()`)
+Only the bridge's `OpenWindow` and `OpenWindowTagList` vectors mark
+a Window entry as `program_window`. `OpenWindowTags` calls the latter.
+A Window entry alone says nothing about who reads the port. System
+requesters use native `SysReqHandler` and `window.class` uses native
+`WM_HANDLEINPUT`. Their queues stay native, including a port shared
+with a known native window. Workbench and screen ports are outside
+this mechanism.
+
+1. `window_userport_sync()` copies an Intuition port into a 34-byte MsgPort
+   (type 4) at the address stored at Window offset 86. A program can instead
+   store its own port there and call `ModifyIDCMP`. `window_userport_in()`
+   attaches its native twin or a port from `CreateMsgPort`.
+2. On return from graphics `WaitTOF` or DOS `Delay`, `idcmp_publish()`
+   checks the calling task, the destination port and the empty program list.
+   Under the same exclusion as Exec `GetMsg`, `idcmp_take()` takes only
+   the native head. The reply port identifies Intuition and `IDCMPWindow`
+   identifies the window. Conversion and replies run outside the port lock.
+3. `imsg_to_m68k()` maps the reply port, window and gadget, copies mouse
+   coordinates and timestamps and updates menu state. Outside publication
+   it also copies the gadget and string state back.
+   A classic requester's gadgets stay alive while a message naming them
+   is being converted for publication or is still published. Publication
+   leaves requesters and gadgets for the collection of the message.
+   `idcmp_collected()` then ends the
+   requester and copies the gadget and string state back, once, when
+   `GetMsg` takes the copy or, if the program unlinked it itself, before
+   its reply. The message entry records the program port address.
+   `ml_addtail()` links the copy at port offset 20. If the copy or its
+   reply port cannot be allocated, the native head is restored and an
+   entry just made for the reply port is given back.
+4. Publication leaves signals alone. `Wait`, `SetSignal` and `WaitPort`
+   publish nothing. `WaitPort` returns a published copy without taking it.
+   `GetMsg` unlinks and returns the copy first. For `GT_GetIMsg` the bridge
+   puts the original back at the native head for GadTools to filter.
+   A program can also unlink the copy itself. It must reply to input it
+   takes. `ReplyMsg` replies natively and retires the mapping.
+5. On private close the original goes back for Intuition's close drain.
+   On disable or shared close the bridge clears the native `UserPort`,
+   retires that window's linked copies and strips its input from the
+   current queue. It deletes a private port before calling native
+   `ModifyIDCMP(window, 0)`, which then sees a null port. Deleting an
+   owned port or freeing a twin retires the publication before address
+   reuse. Discarding a queued verify request clears its window, code
+   and qualifier as in Intuition's close drain.
 
 `OpenWindow`, `OpenWindowTagList` and system requester windows copy the native
 `IDCMPFlags` to offset 82, including zero. The `ModifyIDCMP` thunk writes back
@@ -3206,6 +3238,28 @@ Further limitations visible in the code:
   native device has run it, as the native device does its work in the
   caller. If the unit is held by another task or program, the calling
   task waits for it and the program's other tasks run on.
+- Polling exposes at most one IntuiMessage per port. A nonempty program
+  list, a device reply or other native message at the head blocks further
+  publication. `MENUVERIFY`, `SIZEVERIFY` and `REQVERIFY` stay native.
+  Collect them with `GetMsg` before polling for subsequent events.
+  Polling without `WaitTOF` or `Delay` reveals no new messages.
+- When the shadow table is full, `GetMsg` cannot convert an IntuiMessage.
+  It returns zero and the message it took is lost.
+- Publication requires a valid list and a `PA_SIGNAL` port targeting the
+  calling program task. The bridge never publishes to a Process's
+  `pr_MsgPort` or to a borrowed port found through native `FindPort`.
+  Looking up the program's own public port preserves its ownership.
+  Publication is suppressed during `Forbid`, `Disable` and interrupt
+  handling. Pointer state may be sampled at the wait.
+  Intuition can coalesce only messages still on its native queue. Avoid
+  sharing a polled port with independent native readers unknown to the bridge.
+- Drain the old port before changing a window's destination. Teardown
+  finds linked copies by window, but cannot drain an earlier native
+  queue. Close windows before task exit. Native class disposal and an
+  implicit child close can leave stale window entries in the bridge.
+- On SMP a sender on another CPU may already hold a port pointer when
+  the bridge clears `UserPort`. The queue lock protects list operations
+  and cannot keep that pointer alive across deletion.
 - The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
   `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
   `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially
