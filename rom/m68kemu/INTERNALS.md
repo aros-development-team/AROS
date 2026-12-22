@@ -2151,10 +2151,10 @@ the device kind saved at open. For commands that pass, `io_in()` copies
 `io_Actual/io_Length/io_Data/io_Offset`. `IND_SETTHRESH` and
 `IND_SETPERIOD` of `input.device` carry `tr_time` too. The native
 `io_Error` starts at zero, since `input.device` leaves it alone for
-several commands. After the
-call `m68k_ioreq_out()` copies back `io_Error`, `io_Flags` and the count,
-time or audio key and length. A runner stopped during native `DoIO()` or
-`WaitIO()`
+several commands. After the call `m68k_ioreq_out()` copies back
+`io_Error`, `io_Flags` and the count, time or audio key and length, plus
+the offset and any clip ID for clipboard requests. A runner stopped
+during native `DoIO()` or `WaitIO()`
 skips the result copy on return and clears pending on the matching binding.
 Before releasing the program lock for native `DoIO()`, the bridge sets
 `IOF_QUICK` and clears the node type. A peer closing the device then sees
@@ -2168,6 +2168,25 @@ sets `io_Actual` even on error, the program receives that value. The device
 uses the buffer directly. Successful native query structures and their
 command pointers have no 68k conversion.
 
+For `clipboard.device`, the open and each copy use a native `IOClipReq`.
+The bridge transfers `io_Offset` at byte 44 in both directions. For the
+signed `io_ClipID` at byte 48, it checks each request's own `mn_Length`
+(big-endian word at byte 18). If the length is at least 52 and the first
+52 bytes fit in program memory, `io_prepare()` reads the ID and
+`m68k_ioreq_out()` writes it back.
+
+On an accepted clipboard command, the first copy-out returns the fields
+with `io_Actual`, including on error, quick completion or collection after
+`AbortIO()`. It clears `pending` and `result_pending`. After `CheckIO()`
+publishes the result, the reply remains queued but collecting it leaves
+the program's new field values alone.
+
+With a full request, a zero ID starts a write or read. The program
+keeps the returned ID and offset across chunks. `CMD_UPDATE` ends a write
+with ID -1. Reset both fields to zero before reading and continue through
+the zero-byte read that ends the read with ID -1. `CBD_CURRENTREADID` and
+`CBD_CURRENTWRITEID` both return the native unit's write ID on this device.
+
 `OpenDevice()` takes no command payload from the program for clipboard,
 trackdisk or keyboard. On both the opened request and its copies,
 `DoIO()`, `SendIO()` and the device's `BeginIO()` refuse the
@@ -2177,7 +2196,7 @@ message carries the reply to the port selected for the copy.
 
 On a local refusal the bridge leaves the program's hook, interrupt or
 clipboard post port alone. The `refused` flag keeps completion from
-copying an old `io_Actual` out of the twin.
+copying an old count, clipboard offset or clip ID out of the twin.
 Only `io_Error` (`IOERR_NOCMD`), `io_Flags` and the message type are
 updated. `DoIO()` returns the error immediately. `SendIO()` posts a reply.
 `BeginIO()` preserves the supplied flags and replies unless `IOF_QUICK`
@@ -2225,7 +2244,8 @@ sets `close_deferred` and runs `io_drain_bounded()` with the program lock
 released within the same 50-tick bound: it aborts when the device has a
 unit (`DEV_TIMER` or `io_Unit != NULL`), polls completion, collects the
 reply, writes the completion fields the device kind carries (`io_Error`
-and `io_Flags`, `io_Actual` or the time of a timer request, and
+and `io_Flags`, `io_Actual` or the time of a timer request,
+`io_Offset` and any `io_ClipID` for clipboard requests, and
 `NT_FREEMSG` in `ln_Type`) back to the 68k request, and closes the device
 immediately so native units such as `console.device` dispose while
 resources like the program's window are still open. If a peer marks the
@@ -2558,7 +2578,11 @@ target when the bridge disarms a port.
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
 `trackdisk.device`, `clipboard.device`. `OpenDevice()` requires a 32-byte
-request header in program memory. With a valid header, an unsupported name
+request header in program memory. A clipboard copy needs room for a
+48-byte `IOStdReq`. It shares the unit with the open. It can exchange IDs
+with the program only if 52 bytes fit and its own `mn_Length` is at
+least 52. Otherwise the ID stays in that copy's native request.
+With a valid header, an unsupported name
 fails with `IOERR_OPENFAIL` and the log message "`<device>` is not supported
 for 68k programs yet".
 
@@ -2974,7 +2998,7 @@ wait and task-exit definitions from the selected source tree.
 | child projection | regressions/run_child_projection.py, test_child_projection.c | `create_proc`, `child_entry`, the `CreateNewProc` and `CreateProc` entries, the tag walker, the Process registry and the seglist copy extracted from the sources with a recording fixture: 191 checks in eight groups, among them a cancelled child, an owned copy and duplicate `NP_FreeSeglist` tags |
 | memory bounds | regressions/run_memory_bounds.py, test_memory_bounds.cpp | compiles `m68k_read16/32`, `m68k_write16/32` and `AROSMoira::read16/write16/read16OnReset/read16Dasm` extracted verbatim from the sources against a fixture; arenas of 0, 1, 2, 3, 4 and 17 bytes, the last complete word/longword, partial accesses, wrapping addresses near `UINT32_MAX`; rejected writes leave memory unchanged; custom-register dispatch, both sentinels and the low-vector guard; `--sanitize` adds ASan/UBSan |
 | device IORequests cleanup | regressions/run_device_ioreqs_cleanup.py, test_device_ioreqs_cleanup.c | task exit and teardown, peer submissions, audio reply routing and writeback, retained requests and late completion |
-| copied non-audio IORequests | regressions/run_io_copied_requests.py, test_io_copied_requests.c | timer, keyboard, console and input copies through the request paths, clipboard, trackdisk and keyboard refusals with separate replies, unmatched copies, owner close with completing and stalled copies, slot pressure, saved results, address reuse and teardown |
+| copied non-audio IORequests | regressions/run_io_copied_requests.py, test_io_copied_requests.c | timer, keyboard, console and input copies through the request paths, clipboard writes, update and reads across requests, clipboard, trackdisk and keyboard refusals with separate replies, unmatched copies, owner close with completing and stalled copies, slot pressure, saved results, address reuse and teardown |
 | input close and drain | regressions/run_input_close_drain_race.py, test_input_close_drain_race.c | a drain during handler removal, deferred close and replacement during a close delay |
 
 `make test` runs all of them; `make test-memory-bounds` and
@@ -3038,7 +3062,8 @@ Messages the code prints mark the first group.
   installation and removal. Clipboard changes cannot invoke a program hook.
 - `clipboard.device` refuses `CBD_POST` with `IOERR_NOCMD`. Deferred writes
   would let a later reader send a native message to a program port that
-  may no longer exist. Programs can still write directly with `CMD_WRITE`.
+  may no longer exist. Programs can write directly with one or more
+  `CMD_WRITE` calls followed by `CMD_UPDATE`.
 - `trackdisk.device` refuses `TD_ADDCHANGEINT` and `TD_REMCHANGEINT` with
   `IOERR_NOCMD`. No disk change interrupt is installed.
 - `trackdisk.device` refuses `TD_REMOVE` with `IOERR_NOCMD` when `io_Data`
@@ -3128,6 +3153,17 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- Program memory bounds cannot identify allocation boundaries. If a
+  clipboard request declares 52 bytes or more in `mn_Length` and its
+  allocation is smaller, the bridge reads the next four bytes as an ID
+  and overwrites them on completion.
+- A full `IOClipReq` with `mn_Length` unset is served as a short one: its
+  `io_ClipID` is neither read nor written.
+- `SendIO()` and `BeginIO()` enter the native clipboard device with the
+  program lock held. If another program owns the unit lock, all tasks
+  of the calling 68k program can stall until the owner releases the unit.
+  If a task of the same program holds the unit between transfers or in
+  a native call, it may need the program lock to finish, causing deadlock.
 - The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
   `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
   `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially

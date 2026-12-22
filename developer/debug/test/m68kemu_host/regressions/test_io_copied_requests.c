@@ -1166,6 +1166,223 @@ static void test_refused_copies(void)
     finish(&ctx, "refusals allocate nothing");
 }
 
+static BOOL clip_result(const struct M68KEmuContext *ctx, ULONG addr, ULONG count, ULONG offset, LONG id)
+{
+    return !ctx->mem[addr + IO_ERROR] && m68k_read32(ctx, addr + IO_ACTUAL) == count &&
+           m68k_read32(ctx, addr + IO_OFFSET) == offset && m68k_read32(ctx, addr + CLIP_ID) == (ULONG)id;
+}
+
+static void test_clipboard(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    const LONG write_id = 1, read_id = 0x12340001;
+
+    reset(&ctx, &cpu);
+    /* Build a full request by hand. */
+    memset(memory + REQ, 0, CLIP_SIZE);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open clipboard for direct writes");
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    memcpy(memory + POOL, "one two", 7);
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 3);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 3, 3, write_id),
+          "the first write returns a new ID and the next offset");
+    m68k_write32(&ctx, REQ + IO_DATA, POOL + 3);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 4);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 4, 7, write_id) &&
+          clipboard.size == 7 && !memcmp(clipboard.bytes, "one two", 7),
+          "the second write appends under the same ID");
+    command(&ctx, REQ, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clipboard.updated && clip_result(&ctx, REQ, 4, 7, -1),
+          "update consumes the write ID and leaves count and offset alone");
+
+    /* Reuse the twin that now holds -1. Only the program resets the ID. */
+    memset(memory + POOL, 0, 7);
+    command(&ctx, REQ, CMD_READ);
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 0);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 4, 4, read_id) &&
+          !memcmp(memory + POOL, "one ", 4), "zero starts a new read after update");
+    m68k_write32(&ctx, REQ + IO_DATA, POOL + 4);
+    send_io(&ctx, &cpu, REQ);
+    CHECK(clip_result(&ctx, REQ, 4, 4, read_id) && check_io(&ctx, &cpu, REQ) == REQ &&
+          clip_result(&ctx, REQ, 3, 7, read_id) && !memcmp(memory + POOL, "one two", 7) &&
+          port && !IsListEmpty(&port->mp_MsgList), "CheckIO publishes the short read but leaves its reply");
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 0);
+    CHECK(check_io(&ctx, &cpu, REQ) == REQ && !wait_io(&ctx, &cpu, REQ) &&
+          clip_result(&ctx, REQ, 3, 0, 0) && port && IsListEmpty(&port->mp_MsgList),
+          "polling again and collecting with WaitIO preserve the reset fields");
+    m68k_write32(&ctx, REQ + CLIP_ID, read_id);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 7);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 0, 7, -1),
+          "the final read returns zero and ends the read at the same offset");
+
+    command(&ctx, REQ, CBD_CURRENTREADID);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 0, 7, write_id),
+          "CURRENTREADID returns the unit's write ID");
+    command(&ctx, REQ, CBD_CURRENTWRITEID);
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    memory[REQ + IO_FLAGS] = IOF_QUICK;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(clip_result(&ctx, REQ, 0, 7, write_id) && port && IsListEmpty(&port->mp_MsgList),
+          "quick CURRENTWRITEID returns the ID without posting");
+
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 0);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 7);
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(!wait_io(&ctx, &cpu, REQ) && !clipboard.input_id &&
+          clip_result(&ctx, REQ, 7, 7, write_id + 1) && clipboard.unit_locks == 1,
+          "a reset after both queries starts a new write through non-quick BeginIO");
+    command(&ctx, REQ, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 7, 7, -1) &&
+          !clipboard.unit_locks && !memcmp(clipboard.bytes, "one two", 7),
+          "the second transaction commits the complete clip and releases the unit");
+    m68k_write32(&ctx, REQ + IO_LENGTH, 4);
+
+    /* Continue a second read on a fresh native copy with a different port. */
+    command(&ctx, REQ, CMD_READ);
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 0);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    send_io(&ctx, &cpu, REQ);
+    m68k_AbortIO(&ctx, &cpu);
+    dev_AbortIO(&ctx, &cpu);
+    CHECK(!aborts && !wait_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 4, 4, read_id + 1),
+          "abort leaves a completed clipboard reply for WaitIO");
+    copy_request(&ctx, COPY, REQ, CLIP_SIZE);
+    m68k_write32(&ctx, COPY + IO_REPLYPORT, PORT2);
+    m68k_write32(&ctx, COPY + IO_DATA, POOL + 4);
+    memset(memory + POOL + 4, 0, 3);
+    send_io(&ctx, &cpu, COPY);
+    struct MsgPort *second = shadow_lookup(&ctx, PORT2);
+    struct Message *reply = second ? GetMsg(second) : NULL;
+    CHECK(reply && reply->mn_Length == sizeof(struct IOClipReq) &&
+          m68k_ioreq_getmsg(&ctx, reply) == COPY && clip_result(&ctx, COPY, 3, 7, read_id + 1) &&
+          !memcmp(memory + POOL, "one two", 7) && clip_result(&ctx, REQ, 4, 4, read_id + 1),
+          "GetMsg returns the continuation to the copy and leaves the open alone");
+    memory[COPY + IO_FLAGS] = IOF_QUICK;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(clip_result(&ctx, COPY, 0, 7, -1) && second && IsListEmpty(&second->mp_MsgList),
+          "quick BeginIO ends the copied read without a reply");
+
+    /* Skip the prefix, then read the suffix using the returned offset. */
+    m68k_write32(&ctx, COPY + CLIP_ID, 0);
+    m68k_write32(&ctx, COPY + IO_OFFSET, 0);
+    m68k_write32(&ctx, COPY + IO_DATA, 0);
+    send_io(&ctx, &cpu, COPY);
+    CHECK(check_io(&ctx, &cpu, COPY) == COPY && clip_result(&ctx, COPY, 4, 4, read_id + 2),
+          "a null data pointer skips bytes and advances the read");
+    m68k_write32(&ctx, COPY + CLIP_ID, 0);
+    m68k_write32(&ctx, COPY + IO_OFFSET, 0);
+    reply = second ? GetMsg(second) : NULL;
+    CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == COPY && clip_result(&ctx, COPY, 4, 0, 0),
+          "GetMsg leaves the reset ID and offset alone after CheckIO");
+    m68k_write32(&ctx, COPY + CLIP_ID, read_id + 2);
+    m68k_write32(&ctx, COPY + IO_OFFSET, 4);
+    m68k_write32(&ctx, COPY + IO_DATA, POOL);
+    send_io(&ctx, &cpu, COPY);
+    m68k_devices_task_end(&ctx, &task, NULL);
+    struct M68KIoMap *saved = io_find(&ctx, COPY);
+    CHECK(saved && saved->result_pending && !saved->queued &&
+          clip_result(&ctx, COPY, 4, 4, read_id + 2) && !wait_io(&ctx, &cpu, COPY) &&
+          clip_result(&ctx, COPY, 3, 7, read_id + 2) && !memcmp(memory + POOL, "two", 3),
+          "a surviving waiter receives the suffix after the task-exit drain");
+    send_io(&ctx, &cpu, COPY);
+    CHECK(saved && saved->pending && saved->queued && clip_result(&ctx, COPY, 3, 7, read_id + 2),
+          "the final read still has an unpublished reply");
+    close_device(&ctx, &cpu, REQ);
+    CHECK(!io_find(&ctx, COPY) && closes[CLIPBOARD] == 1 && clip_result(&ctx, COPY, 0, 7, -1) &&
+          memory[COPY + MSG_TYPE] == NT_FREEMSG && second && IsListEmpty(&second->mp_MsgList),
+          "owner close publishes and removes the copy's final read");
+    m68k_devices_cleanup(&ctx);
+    finish(&ctx, "clipboard open and copy released");
+}
+
+static void test_clipboard_errors(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open clipboard for errors");
+    clipboard.write_id = 9;
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 2);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 5);
+    m68k_write32(&ctx, REQ + IO_ACTUAL, 42);
+    m68k_write32(&ctx, REQ + CLIP_ID, 8);
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && (BYTE)memory[REQ + IO_ERROR] == IOERR_ABORTED &&
+          !m68k_read32(&ctx, REQ + IO_ACTUAL) && m68k_read32(&ctx, REQ + IO_OFFSET) == 5 &&
+          m68k_read32(&ctx, REQ + CLIP_ID) == 8 && clipboard.input_id == 8,
+          "a stale write clears the count but keeps the stale ID and offset");
+    command(&ctx, REQ, CMD_UPDATE);
+    memory[REQ + IO_ERROR] = 0;
+    m68k_write32(&ctx, REQ + IO_ACTUAL, 43);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 11);
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && (BYTE)memory[REQ + IO_ERROR] == IOERR_ABORTED &&
+          !m68k_read32(&ctx, REQ + IO_ACTUAL) && m68k_read32(&ctx, REQ + IO_OFFSET) == 11 &&
+          m68k_read32(&ctx, REQ + CLIP_ID) == (ULONG)-1 && !clipboard.updated,
+          "a wrong update clears the count and invalidates the ID at the same offset");
+    command(&ctx, REQ, CMD_WRITE);
+    memory[REQ + IO_ERROR] = 0;
+    m68k_write32(&ctx, REQ + IO_ACTUAL, 44);
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && (BYTE)memory[REQ + IO_ERROR] == IOERR_ABORTED &&
+          !m68k_read32(&ctx, REQ + IO_ACTUAL) && m68k_read32(&ctx, REQ + IO_OFFSET) == 11 &&
+          m68k_read32(&ctx, REQ + CLIP_ID) == (ULONG)-1 && clipboard.input_id == -1,
+          "a write with the invalidated ID keeps -1");
+    command(&ctx, REQ, CMD_READ);
+    m68k_write32(&ctx, REQ + CLIP_ID, 8);
+    m68k_write32(&ctx, REQ + IO_ACTUAL, 42);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 0, 11, 8),
+          "a stale read returns zero without an error or ID change");
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    m68k_write32(&ctx, REQ + IO_LENGTH, sizeof(clipboard.bytes));
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && !clipboard.unit_locks &&
+          m68k_read32(&ctx, REQ + CLIP_ID) == (ULONG)-1 && !m68k_read32(&ctx, REQ + IO_ACTUAL),
+          "a write past the model's capacity releases the lock and returns the invalidated ID");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "clipboard errors leave no pending reply");
+}
+
+static void test_clipboard_close_pending(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open for a pending read");
+    /* Force the bounded drain too. The native clipboard normally replies inline. */
+    reads_wait = TRUE;
+    command(&ctx, REQ, CMD_READ);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 2);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 3);
+    m68k_write32(&ctx, REQ + CLIP_ID, 7);
+    send_io(&ctx, &cpu, REQ);
+    CHECK(last_begin && !CheckIO(last_begin), "the device still holds the read at close");
+    if (last_begin)
+    {
+        struct IOClipReq *clip = (struct IOClipReq *)last_begin;
+        clip->io_Offset = 5;
+        clip->io_ClipID = -1;
+    }
+    close_device(&ctx, &cpu, REQ);
+    CHECK(aborts == 1 && closes[CLIPBOARD] == 1 && !io_find(&ctx, REQ) &&
+          (BYTE)memory[REQ + IO_ERROR] == IOERR_ABORTED && memory[REQ + MSG_TYPE] == NT_FREEMSG &&
+          m68k_read32(&ctx, REQ + IO_OFFSET) == 5 && m68k_read32(&ctx, REQ + CLIP_ID) == (ULONG)-1,
+          "close aborts and drains the held read before releasing the open");
+    finish(&ctx, "pending clipboard request released");
+}
+
 static void test_copy_refusals(void)
 {
     static const struct { int device, kind; UWORD cmd; } cases[] = {
@@ -1866,6 +2083,9 @@ int main(void)
     test_owned_port();
     test_timer_copy();
     test_refused_copies();
+    test_clipboard();
+    test_clipboard_errors();
+    test_clipboard_close_pending();
     test_copy_refusals();
     test_copy_refusal_reuse();
     test_owner_close_in_flight();

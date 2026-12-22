@@ -42,7 +42,8 @@ def definitions(source, names):
 
 def device_functions():
     return (
-        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_takes_time', 'io_in',
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_takes_time',
+        'clip_id_fits', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
         'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',

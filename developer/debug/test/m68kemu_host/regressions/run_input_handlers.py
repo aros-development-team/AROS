@@ -129,7 +129,7 @@ def prepare_bridge(output, devices, intern):
     body = re.search(r'^#define IO_DRAIN_TICKS [^\n]+', intern, re.M)[0] + '\n'
     body += devices[devices.index('static BOOL input_request('):
                     devices.index('static BOOL input_handler_command(')]
-    names = ('io_slot_done', 'input_handler_command', 'io_takes_time', 'io_in', 'm68k_ioreq_getmsg',
+    names = ('io_slot_done', 'input_handler_command', 'io_takes_time', 'clip_id_fits', 'io_in', 'm68k_ioreq_getmsg',
              'io_wait_drained', 'io_unlink_reply', 'io_has_copy', 'io_prepare', 'dev_BeginIO',
              'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports',
              'io_drain_bounded', 'io_close_ready', 'io_equal_open', 'm68k_CloseDevice',

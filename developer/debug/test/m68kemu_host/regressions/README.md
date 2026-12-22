@@ -2241,6 +2241,24 @@ not, a full table, an open and a different copy at a copy's address, and
 teardown. The fixture requires the copied-request and command preparation
 paths in the selected tree.
 
+The runner takes `IOClipReq` and the command numbers from the public
+headers. A model clipboard receives two writes and an update on one
+request. The program resets the ID and offset, reads the bytes in two
+pieces and reads again for zero bytes. Checks cover the advancing offset,
+the separate read and write IDs, both current-ID queries and the -1 ID
+at update and end of read. A second read continues on a copy with its
+own port. The fixture checks quick completion, `CheckIO()`, `WaitIO()`,
+`GetMsg()` and abort after the device has replied. It resets the ID and
+offset after polling and verifies that collection preserves both resets.
+Other cases cover stale reads and writes, a wrong update ID, a failed
+write, a read that skips bytes with null data, a result saved at task
+exit and an unread reply collected on close.
+
+The full conversation uses a 52-byte request with the length set to 52.
+After the current-ID queries the program resets the ID and writes again.
+The model tracks unit lock nesting across commands and
+requires the unit to be free at the end of each case.
+
 The runner also takes the request creation, deletion and Remove thunks
 and the native port ownership and destruction functions. Cases cover a
 busy delete followed by completion and deletion, an idle private queue,

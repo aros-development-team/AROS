@@ -43,10 +43,12 @@ void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
 /* m68k IORequest: Message 0..19 (mn_ReplyPort 14), io_Device 20, io_Unit 24,
    io_Command 28, io_Flags 30, io_Error 31; IOStdReq: io_Actual 32,
-   io_Length 36, io_Data 40, io_Offset 44; timerequest: tv_secs 32, tv_micro 36 */
+   io_Length 36, io_Data 40, io_Offset 44; IOClipReq adds io_ClipID 48.
+   timerequest: tv_secs 32, tv_micro 36 */
 #define IO_MSGTYPE    8
 #define IO_MSGPRI     9
 #define IO_REPLYPORT 14
+#define IO_MSGLENGTH 18
 #define IO_DEVICE    20
 #define IO_UNIT      24
 #define IO_COMMAND   28
@@ -56,6 +58,7 @@ void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 #define IO_LENGTH    36
 #define IO_DATA      40
 #define IO_OFFSET    44
+#define IO_CLIPID    48
 
 /* Distinct from Intuition's Window->UserPort (4), ExecBase list (17) and generated layouts (20+) */
 #define SHADOW_PORT_TWIN 19
@@ -142,6 +145,13 @@ static BOOL io_takes_time(const struct M68KIoMap *m)
             (m->native->io_Command == IND_SETTHRESH || m->native->io_Command == IND_SETPERIOD));
 }
 
+/* Only the declared length tells an IOClipReq from a plain IOStdReq. An
+   unset one says nothing about the four bytes after the standard fields. */
+static BOOL clip_id_fits(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return m68k_read16(ctx, addr + IO_MSGLENGTH) >= IO_CLIPID + 4 && m68k_in_mem(ctx, addr, IO_CLIPID + 4);
+}
+
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
@@ -204,6 +214,11 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
         if (ctx->ioreqs[i].native == native) break;
     if (i == M68KEMU_MAX_IOREQS) return;
+    /* CheckIO can publish before the reply is removed. The program can
+       already have reset the offset and ID when the collector gets here. */
+    if (ctx->ioreqs[i].kind == DEV_CLIPBOARD && !ctx->ioreqs[i].refused &&
+        !ctx->ioreqs[i].pending && !ctx->ioreqs[i].result_pending)
+        return;
     ctx->ioreqs[i].pending = FALSE;
     ctx->ioreqs[i].result_pending = FALSE;
     ctx->mem[a + IO_ERROR] = (UBYTE)io->io_Error;
@@ -253,6 +268,13 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
         if (ctx->ioreqs[i].refused)
             return;
         m68k_write32(ctx, a + IO_ACTUAL, ((struct IOStdReq *)io)->io_Actual);
+        if (ctx->ioreqs[i].kind == DEV_CLIPBOARD)
+        {
+            struct IOClipReq *clip = (struct IOClipReq *)io;
+            m68k_write32(ctx, a + IO_OFFSET, clip->io_Offset);
+            if (clip_id_fits(ctx, a))
+                m68k_write32(ctx, a + IO_CLIPID, (ULONG)clip->io_ClipID);
+        }
     }
 }
 
@@ -1206,6 +1228,8 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
                  (m->kind == DEV_KEYBOARD &&
                   (cmd == KBD_ADDRESETHANDLER || cmd == KBD_REMRESETHANDLER ||
                    cmd == KBD_RESETHANDLERDONE));
+    if (m->kind == DEV_CLIPBOARD && !m->refused && clip_id_fits(ctx, m->m68k))
+        ((struct IOClipReq *)io)->io_ClipID = (LONG)m68k_read32(ctx, m->m68k + IO_CLIPID);
     if (!m->refused)
     {
         io_in(ctx, m);
@@ -3144,7 +3168,12 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
                 m->pending = FALSE;
             }
             else
+            {
+                /* Synchronous clipboard I/O has no pending submission mark. */
+                if (m->kind == DEV_CLIPBOARD)
+                    m->result_pending = TRUE;
                 m68k_ioreq_out(ctx, io);
+            }
             io_slot_done(ctx, m);
         }
         return (IPTR)(LONG)err;

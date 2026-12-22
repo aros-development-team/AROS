@@ -3805,6 +3805,7 @@ static void test_callback_commands(void)
             cases[i].data)
             make_68k_port(&ctx, DATA, 18);
         m68k_write32(&ctx, REQUEST + IO_REPLYPORT, make_68k_port(&ctx, 0x1000, 17));
+        m68k_write16(&ctx, REQUEST + IO_MSGLENGTH, IO_CLIPID + 4);  /* an ID query needs the field */
         m68k_write16(&ctx, REQUEST + IO_COMMAND, cases[i].command);
         m68k_write32(&ctx, REQUEST + IO_LENGTH, cases[i].length);
         m68k_write32(&ctx, REQUEST + IO_DATA, cases[i].data);
