@@ -1,0 +1,5 @@
+# Hosted SMP (IPI port, CPU slots, masks) is built only into the SMP variant;
+# the ordinary build stays the upstream uniprocessor kernel.
+ifeq ($(AROS_TARGET_PLATFORM)$(AROS_TARGET_SUFFIX),linux-x86_64-smp)
+USER_CPPFLAGS += -DAROS_LINUX_HOSTED_IPI
+endif

@@ -15,11 +15,18 @@ AROS_LH0(void, KrnSti,
 {
     AROS_LIBFUNC_INIT
 
-    if (!UKB(KernelBase)->SupervisorCount)
+    if (!SUPERVISOR_COUNT(KernelBase))
     {
         if (KernelBase->kb_PlatformData->iface)
         {
-            KernelBase->kb_PlatformData->iface->KRN_SIGMASK(SIG_UNBLOCK, &KernelBase->kb_PlatformData->sig_int_mask, NULL);
+            struct PlatformData *pd = KernelBase->kb_PlatformData;
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+            sigset_t mask = pd->sig_int_mask;
+            core_HostedDeviceSignals(pd, &mask, FALSE);
+            pd->iface->KRN_SIGMASK(SIG_UNBLOCK, &mask, NULL);
+#else
+            pd->iface->KRN_SIGMASK(SIG_UNBLOCK, &pd->sig_int_mask, NULL);
+#endif
             AROS_HOST_BARRIER
         }
     }

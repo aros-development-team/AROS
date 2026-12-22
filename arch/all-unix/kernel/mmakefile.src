@@ -49,6 +49,13 @@ FUNCS := cause cli issuper kernel_debug maygetchar sti setprotection \
 	 allocpages freepages
 FILES := kernel_startup kernel kernel_cpu kernel_intr cpu_$(CPU)
 SUPPORTFILES := kernel_cpusupport
+# The Linux SMP port (all-linux make.opts) has its own CPU masks and CPU
+# figures; the ordinary build keeps the generic ones of rom/kernel. Its
+# scheduler and IPI call queues are in arch/all-linux/smp/kernel.
+ifneq ($(filter -DAROS_LINUX_HOSTED_IPI,$(USER_CPPFLAGS)),)
+FUNCS += schedulecpu alloccpumask clearcpumask cpuinmask freecpumask getcpumask \
+	 getcpucount getcpunumber getcpuattr
+endif
 
 %build_archspecific \
   mainmmake=kernel-kernel maindir=rom/kernel \
