@@ -14,10 +14,6 @@
 
 /* ------------------------------- defines -------------------------------- */
 
-/* Allocate file metadata in the owner instance pool, initialize node and
- * macro lists, and attach the record to ag_Files; return NULL on allocation
- * failure.
- */
 struct AmigaGuideFile *AllocAGFile(Class *cl, Object *obj)
 {
    INSTDATA;
@@ -101,10 +97,6 @@ static BOOL AddMacro(Class *cl, Object *obj, struct AmigaGuideFile *agf,
    return TRUE;
 }
 
-/* Parse a writable node declaration and append its name and source position
- * to the file node list. ScanFile records the length at ENDNODE. Return NULL
- * when node allocation fails.
- */
 static
 struct AmigaGuideNode *
 ParseNodeLine(Class *cl, Object *obj, struct AmigaGuideFile *agf,
@@ -153,7 +145,6 @@ ParseNodeLine(Class *cl, Object *obj, struct AmigaGuideFile *agf,
 }
 
 
-/* Return FALSE if storing a macro fails; ScanFile owns failure propagation. */
 static
 BOOL ParseMacroLine(Class *cl, Object *obj,
                     struct AmigaGuideFile *agf, STRPTR args)
@@ -207,29 +198,29 @@ BOOL ParseMacroLine(Class *cl, Object *obj,
     NAME
 	AmigaGuide commands
 
-    FUNCTION
+    DESCRIPTION
         The following commands can be used within the global section of an
         AmigaGuide database.
 
     GLOBAL COMMANDS
 
-        @$VER: <string> -- version string stored for the database.
+        @$VER: <string> -- AmigaOS version string
 
         @(C) <string> -- Copyright notice for the AmigaGuide database
 
-        @AMIGAGUIDE <name> -- sets the database name.
+        @AMIGAGUIDE <file> -- file name of this AmigaGuide database.
 
         @AUTHOR <string> -- string describing the author of this AmigaGuide
             database.
-        @DATABASE <name> -- sets the database name, like @AMIGAGUIDE.
+        @DATABASE <file> -- file name of this AmigaGuide database.
 
-        @DNODE -- recognized but not implemented.
+        @DNODE -- obsolete
 
         @FONT <name> <size> -- specifies the font to be used for the whole
             AmigaGuide database.
 
-        @HEIGHT <lines> -- specifies the nominal height in text lines, used
-            to calculate DTA_NominalVert.
+        @HEIGHT <lines> -- specifies the nominal height of the document. This
+            height is used to open an appropriate sized window.
 
         @HELP <file/node> -- specifies the help file or node for this
             AmigaGuide database.
@@ -240,40 +231,39 @@ BOOL ParseMacroLine(Class *cl, Object *obj,
         @MACRO <name> <macro> -- defines a macro for this AmigaGuide database.
             This macro can be used as a normal AmigaGuide attribute. It
             supports arguments which can be accessed through "$1", "$2", etc.
-            Supports up to 10 arguments. Expansion is limited to 32
-            active macro calls.
+            Maximal number of supported arguments are 10.
 
-        @MASTER <file> -- recognized but ignored by the current datatype.
+        @MASTER <file> -- specifies the name of the source for the AmigaGuide
+            database.
 
         @NODE <name> [<title>] -- defines a new node named <name> within the
             AmigaGuide database. The title is optional.
 
-        @ONCLOSE <file> -- stores a database close-script name. The current
-            datatype does not execute this command during disposal.
+        @ONCLOSE <file>-- specifies an ARexx script which is executed when the
+            AmigaGuide database is closed.
 
-        @ONOPEN <file> -- submits a database open script to the ARexx port
-            when the object is created (unless secure mode suppresses it).
-            Failure to submit can abort creation; the script result is not
-            awaited and cannot veto an already created object.
+        @ONOPEN <file> -- specifies an ARexx script which is executed when the
+            AmigaGuide database is opened. If the script returns an error
+            code the database will not be opened.
 
-        @REM <string> -- comment line that is ignored.
+        @REM <string> -- remark line completely ignored.
 
-        @REMARK <string> -- comment line that is ignored.
+        @REMARK <string> -- remark line completely ignored.
 
-        @SMARTWRAP -- enables smart wrapping for all nodes in the database.
+        @SMARTWRAP -- turns smart-wrapping for all nodes in the database on.
 
-        @TAB <num> -- sets the default tab width in spaces (1 to 65535).
-            Other values leave the existing width unchanged.
+        @TAB <num> -- specifies the number of space to use for a regular tab
+            stop
 
         @TOC <file/node> -- specifies the contents file or node for this
             AmigaGuide database.
 
-        @WIDTH <chars> -- specifies the nominal width in characters, used
-            to calculate DTA_NominalHoriz.
+        @WIDTH <chars> -- specifies the nominal width of the document. This
+            width is used to open an appropriate sized window.
 
-        @WORDWRAP -- enables word wrapping for all nodes in the database.
+        @WORDWRAP -- turns word-wrapping for all nodes in the database on.
 
-        @WORDDELIM -- specifies word-delimiter characters for this database.
+        @WORDDELIM -- specified word delimiter charaters for this database.
             Default is "\t *-,<>()[]{};.\"". New for V50.
 
     NODE COMMANDS
@@ -292,34 +282,37 @@ BOOL ParseMacroLine(Class *cl, Object *obj,
         @NEXT <file/node> -- specifies the next logical file or node for this
             node.
 
-        @ONCLOSE <file> -- recognized for a node but not executed by the
-            current node parser or navigation path.
+        @ONCLOSE <file>-- specifies an ARexx script which is executed when
+            this node is closed.
 
-        @ONOPEN <file> -- recognized for a node but not executed by the
-            current node parser or navigation path.
+        @ONOPEN <file> -- specifies an ARexx script which is executed when the
+            node is opened. If the script returns an error code the node
+            will not be opened.
 
         @PREV <file/node> -- specifies the previous logical file or node for
             this node.
 
-        @REM <string> -- comment line that is ignored.
+        @REM <string> -- remark line completely ignored.
 
-        @REMARK <string> -- comment line that is ignored.
+        @REMARK <string> -- remark line completely ignored.
 
         @SMARTWRAP -- turns smart-wrapping for this node on.
 
-        @TAB <num> -- sets this node's tab width in spaces (1 to 65535).
-            Other values leave the existing width unchanged.
+        @TAB <num> -- specifies the number of space to use for a regular tab
+            stop.
 
         @TITLE <title> -- specifies the title for this node.
 
         @TOC <file/node> -- specifies the contents file or node for this node.
 
-        @WORDWRAP -- enables word wrapping for this node.
+        @WORDWRAP -- turns word-wrapping for all nodes in the database on.
 
     SEE ALSO
-        --attributes--
+        --attribites--
 
-******************************************************************************/
+******************************************************************************
+*
+*/
 
 /* Read a full Guide line, distinguishing end-of-file from I/O failure.
  * Return 1 for a line, 0 for clean EOF, -1 for an I/O/allocation failure.

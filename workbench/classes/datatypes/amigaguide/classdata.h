@@ -370,9 +370,6 @@ BOOL SendAGLayout(Class *cl, Object *obj, struct gpLayout *gpl);
 
 /* ------------------------ some inline functions ------------------------- */
 
-/* Skip spaces and tabs in a NUL-terminated token stream; return the first
- * non-horizontal-whitespace character.
- */
 static inline
 STRPTR eatws(STRPTR p)
 {
