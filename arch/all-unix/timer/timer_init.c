@@ -81,6 +81,12 @@ static void TimerTick(struct TimerBase *TimerBase, struct ExecBase *SysBase)
      * The host's monotonic clock counts all of it. Without clock_gettime()
      * a tick is still the period.
      */
+    /*
+     * Another CPU can read the clock or set it (TR_SETSYSTIME) while this
+     * tick advances it: the clock lock keeps the fields consistent there,
+     * as Disable() does on one CPU. See TimerClockLock().
+     */
+    TimerClockLock(TimerBase);
     if (TimerBase->tb_Platform.clock_gettime)
     {
         UQUAD now = HostNow(TimerBase);
@@ -101,6 +107,7 @@ static void TimerTick(struct TimerBase *TimerBase, struct ExecBase *SysBase)
         ADDTIME(&TimerBase->tb_Elapsed, &TimerBase->tb_Platform.tb_VBlankTime);
         TimerBase->tb_ticks_total++;
     }
+    TimerClockUnlock(TimerBase);
 
     handleMicroHZ(TimerBase, SysBase);
 
@@ -131,6 +138,23 @@ static int Timer_Init(struct TimerBase *TimerBase)
     APTR BootLoaderBase;
     struct itimerval interval;
     int ret;
+
+#if defined(__AROSEXEC_SMP__)
+    /*
+     * The request lists and the clock are shared by every CPU, and
+     * Disable() only keeps out the caller's own: rom/timer takes these
+     * locks when they exist, as on the native ports.
+     */
+    struct ExecLockBase *ExecLockBase;
+    if ((ExecLockBase = OpenResource("execlock.resource")) != NULL)
+    {
+        TimerBase->tb_ListLock = AllocLock();
+        TimerBase->tb_ClockLock = AllocLock();
+        if (!TimerBase->tb_ListLock || !TimerBase->tb_ClockLock)
+            return FALSE;
+        TimerBase->tb_ExecLockBase = ExecLockBase;
+    }
+#endif
 
     HostLibBase = OpenResource("hostlib.resource");
     if (!HostLibBase)
