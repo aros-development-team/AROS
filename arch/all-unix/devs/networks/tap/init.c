@@ -64,8 +64,11 @@ static int GM_UNIQUENAME(init)(LIBBASETYPEPTR LIBBASE)
         return FALSE;
     }
 
-    for (i = 0; i < MAX_TAP_UNITS; i ++)
+    InitSemaphore(&LIBBASE->lock);
+    for (i = 0; i < MAX_TAP_UNITS; i ++) {
         LIBBASE->unit[i].num = i;
+        InitSemaphore(&LIBBASE->unit[i].lock);
+    }
 
     return TRUE;
 }
@@ -113,6 +116,8 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
             flags & SANA2OPF_MINE ? " SANA2OPF_MINE" : ""));
     
     req->ios2_Req.io_Unit = NULL;
+
+    ObtainSemaphore(&LIBBASE->lock);
 
     /* remember the callers buffer management functions */
     tags = req->ios2_BufferManagement;
@@ -279,9 +284,9 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
     if (error == 0) {
         req->ios2_Req.io_Unit = (APTR) unit;
 
-        Disable();
+        ObtainSemaphore(&unit->lock);
         AddTail((APTR) &(unit->openers), (APTR) opener);
-        Enable();
+        ReleaseSemaphore(&unit->lock);
 
         unit->refcount ++;
 
@@ -318,6 +323,7 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
             /* fastest way to kill it */
             memset(unit, 0, sizeof(struct tap_unit));
             unit->num = unitnum;
+            InitSemaphore(&unit->lock);
         }
 
         /* free the opener structure too */
@@ -325,6 +331,7 @@ static int GM_UNIQUENAME(open)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req, U
     }
 
     req->ios2_Req.io_Error = error;
+    ReleaseSemaphore(&LIBBASE->lock);
 
     D(bug("[tap] open returning %d\n", error));
 
@@ -340,21 +347,25 @@ static int GM_UNIQUENAME(close)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req) 
 
     D(bug("[tap] in close\n"));
 
+    ObtainSemaphore(&LIBBASE->lock);
+
     /* an opener's S2_ONEVENT requests still waiting end with it (the
-     * caller should have aborted them; the others' go on waiting) */
+     * caller should have aborted them; the others' go on waiting), and
+     * the opener leaves the unit before the unit may go */
     {
         struct MinList done;
         struct IOSana2Req *ev, *ev_next;
 
         NEWLIST((struct List *) &done);
-        Disable();
+        ObtainSemaphore(&unit->lock);
         ForeachNodeSafe(&unit->events, ev, ev_next) {
             if (ev->ios2_BufferManagement == (APTR) opener) {
                 Remove((struct Node *) ev);
                 AddTail((struct List *) &done, (struct Node *) ev);
             }
         }
-        Enable();
+        Remove((APTR) opener);
+        ReleaseSemaphore(&unit->lock);
         while ((ev = (struct IOSana2Req *) RemHead((struct List *) &done)) != NULL) {
             ev->ios2_Req.io_Error = IOERR_ABORTED;
             ev->ios2_WireError = S2WERR_GENERIC_ERROR;
@@ -400,24 +411,25 @@ static int GM_UNIQUENAME(close)(LIBBASETYPEPTR LIBBASE, struct IOSana2Req *req) 
         /* fastest way to kill it */
         memset(unit, 0, sizeof(struct tap_unit));
         unit->num = unitnum;
+        InitSemaphore(&unit->lock);
     }
 
-    /* cleanup the opener structure too */
-    Disable();
-    Remove((APTR) opener);
-    Enable();
+    /* cleanup the opener structure too: it is off the unit's list */
     FreeVec(opener);
 
     /* a frame held for its reads would wait for good: the I/O task drops
      * it, and the remaining openers record their types again */
     if (unit->refcount > 0) {
+        ObtainSemaphore(&unit->lock);
         unit->rxreset = TRUE;
+        ReleaseSemaphore(&unit->lock);
         Signal(unit->iotask, 1 << unit->io_signal);
     }
 
     req->ios2_Req.io_Unit = NULL;
     req->ios2_BufferManagement = NULL;
 
+    ReleaseSemaphore(&LIBBASE->lock);
     return TRUE;
 }
 
@@ -441,20 +453,25 @@ AROS_LH1(long, abort_io, AROS_LHA(struct IOSana2Req *, req, A1), LIBBASETYPEPTR,
     AROS_LIBFUNC_INIT
 
     struct tap_opener *opener = (struct tap_opener *) req->ios2_BufferManagement;
+    struct tap_unit *unit = (struct tap_unit *) req->ios2_Req.io_Unit;
     struct Node *node;
     long result = -1;   /* not ours / not pending -> nothing aborted */
 
     D(bug("[tap] abort_io req=%p cmd=%d\n", req, req->ios2_Req.io_Command));
 
+    if (unit == NULL)
+        return result;
+
     /*
      * A queued CMD_READ sits on the opener's read_pending port until a matching
      * packet arrives (see tap_read()/iotask).  Without this the request can only
      * ever complete on traffic, so a caller tearing an interface down would hang
-     * in WaitIO().  Pull it back off the queue under Disable() (the same lock the
-     * iotask uses to Remove()) and reply it IOERR_ABORTED.
+     * in WaitIO().  Pull it back off the queue under the unit's lock, which the
+     * iotask holds while it takes a request and replies it, and reply it
+     * IOERR_ABORTED.  A request the iotask has taken is not found here.
      */
+    ObtainSemaphore(&unit->lock);
     if (opener != NULL) {
-        Disable();
         ForeachNode(&(opener->read_pending.mp_MsgList), node) {
             if (node == (struct Node *) req) {
                 Remove((struct Node *) req);
@@ -462,14 +479,10 @@ AROS_LH1(long, abort_io, AROS_LHA(struct IOSana2Req *, req, A1), LIBBASETYPEPTR,
                 break;
             }
         }
-        Enable();
     }
 
     /* an S2_ONEVENT request waits on its unit's list (command.c) */
-    if (result != 0 && req->ios2_Req.io_Unit != NULL) {
-        struct tap_unit *unit = (struct tap_unit *) req->ios2_Req.io_Unit;
-
-        Disable();
+    if (result != 0) {
         ForeachNode(&unit->events, node) {
             if (node == (struct Node *) req) {
                 Remove((struct Node *) req);
@@ -477,8 +490,8 @@ AROS_LH1(long, abort_io, AROS_LHA(struct IOSana2Req *, req, A1), LIBBASETYPEPTR,
                 break;
             }
         }
-        Enable();
     }
+    ReleaseSemaphore(&unit->lock);
 
     if (result == 0) {
         req->ios2_Req.io_Error = IOERR_ABORTED;

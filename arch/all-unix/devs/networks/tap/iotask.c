@@ -40,15 +40,18 @@ static void tap_receive(struct tap_base *TAPBase, struct tap_unit *unit)
         nread = unit->rxheld;
     else
         nread = Hidd_UnixIO_ReadFile(TAPBase->unixio, unit->fd, buf, unit->frame_max, &ioerr);
+    ObtainSemaphore(&unit->lock);
     unit->rxheld = 0;
     if (nread == -1)
     {
         D(bug("[tap] [io:%d] read failed (%d)\n", unit->num, ioerr));
+        ReleaseSemaphore(&unit->lock);
         return;
     }
 
     if (!(unit->flags & tu_ONLINE)) {
         D(bug("[tap] [io:%d] we're offline, dropping it\n", unit->num));
+        ReleaseSemaphore(&unit->lock);
         return;
     }
 
@@ -148,9 +151,7 @@ static void tap_receive(struct tap_base *TAPBase, struct tap_unit *unit)
                     D(bug("[tap] [io:%d] packet copied successfully\n", unit->num));
                 }
 
-                Disable();
                 Remove((APTR) req);
-                Enable();
                 ReplyMsg((APTR) req);
 
                 accepted = TRUE;
@@ -172,7 +173,6 @@ static void tap_receive(struct tap_base *TAPBase, struct tap_unit *unit)
     if (! wanted) {
         ULONG i;
 
-        Disable();
         for (i = 0; i < unit->nrxtypes && unit->rxtypes[i] != packet_type; i++)
             ;
         if (i < unit->nrxtypes) {
@@ -181,12 +181,12 @@ static void tap_receive(struct tap_base *TAPBase, struct tap_unit *unit)
             else
                 unit->rxheld = nread;
         }
-        Enable();
         unit->rxexpired = FALSE;
         if (unit->rxheld) {
             D(bug("[tap] [io:%d] no request for the packet yet, holding it\n", unit->num));
             if (! was_held)
                 unit->rxholdseq++;
+            ReleaseSemaphore(&unit->lock);
             return;
         }
     }
@@ -212,6 +212,7 @@ static void tap_receive(struct tap_base *TAPBase, struct tap_unit *unit)
     unit->stats.PacketsReceived ++;
     if (! accepted)
         unit->stats.UnknownTypesReceived ++;
+    ReleaseSemaphore(&unit->lock);
 }
 
 /* this fires whenever we can write to the tap descriptor */
@@ -225,8 +226,11 @@ static void tap_send(struct tap_base *TAPBase, struct tap_unit *unit)
     int ioerr, nwritten = 0;
     struct tap_tracker *tracker, *tracker_next;
 
-    if (!unit->write_queue->mp_MsgList.lh_Head->ln_Succ)
+    ObtainSemaphore(&unit->lock);
+    if (!unit->write_queue->mp_MsgList.lh_Head->ln_Succ) {
+        ReleaseSemaphore(&unit->lock);
         return;
+    }
 
     /* grab the first pending request */
     req = (struct IOSana2Req *) unit->write_queue->mp_MsgList.lh_Head;
@@ -261,9 +265,8 @@ static void tap_send(struct tap_base *TAPBase, struct tap_unit *unit)
         req->ios2_Req.io_Error = S2ERR_MTU_EXCEEDED;
         req->ios2_WireError = S2WERR_GENERIC_ERROR;
 
-        Disable();
         Remove((APTR) req);
-        Enable();
+        ReleaseSemaphore(&unit->lock);
         ReplyMsg((APTR) req);
         return;
     }
@@ -321,9 +324,8 @@ static void tap_send(struct tap_base *TAPBase, struct tap_unit *unit)
     }
 
     /* remove and reply to the request */
-    Disable();
     Remove((APTR) req);
-    Enable();
+    ReleaseSemaphore(&unit->lock);
     ReplyMsg((APTR) req);
 };
 
@@ -373,8 +375,13 @@ static void tap_link_check(struct tap_base *TAPBase, struct tap_unit *unit)
 {
     int up = tap_link_read(TAPBase, unit);
 
-    if (up < 0 || !(unit->flags & tu_LINKWATCH))
+    if (up < 0)
         return;
+    ObtainSemaphore(&unit->lock);
+    if (!(unit->flags & tu_LINKWATCH)) {
+        ReleaseSemaphore(&unit->lock);
+        return;
+    }
     if (up && !(unit->flags & tu_LINKUP)) {
         unit->flags |= tu_LINKUP;
         D(bug("[tap] [io:%d] link up\n", unit->num));
@@ -384,6 +391,7 @@ static void tap_link_check(struct tap_base *TAPBase, struct tap_unit *unit)
         D(bug("[tap] [io:%d] link down\n", unit->num));
         tap_event(unit, S2EVENT_DISCONNECT);
     }
+    ReleaseSemaphore(&unit->lock);
 }
 
 void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
@@ -472,6 +480,7 @@ void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
         {
             ULONG mode;
 
+            ObtainSemaphore(&unit->lock);
             if (unit->rxreset) {
                 unit->rxreset = FALSE;
                 unit->rxheld = 0;
@@ -480,9 +489,13 @@ void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
 
             /* a held frame first: a read request may have come for it;
              * while it stays held, the descriptor is not read */
-            if (unit->rxheld)
+            if (unit->rxheld) {
+                ReleaseSemaphore(&unit->lock);
                 tap_receive(TAPBase, unit);
+                ObtainSemaphore(&unit->lock);
+            }
             mode = (unit->rxheld ? 0 : vHidd_UnixIO_Read) | write_flag;
+            ReleaseSemaphore(&unit->lock);
             if (mode == 0)
                 break;
 
@@ -511,6 +524,7 @@ void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
 
         /* one timer per hold: a frame held since timer_seq's hold is
          * dropped when it fires; without a timer, a frame is not held */
+        ObtainSemaphore(&unit->lock);
         if (timer_armed && (! unit->rxheld || timer_seq != unit->rxholdseq)) {
             AbortIO((struct IORequest *) timer);
             WaitIO((struct IORequest *) timer);
@@ -526,9 +540,11 @@ void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
                 timer_armed = TRUE;
             } else {
                 unit->rxexpired = TRUE;
+                ReleaseSemaphore(&unit->lock);
                 continue;
             }
         }
+        ReleaseSemaphore(&unit->lock);
 
         D(bug("[tap] [io:%d] waiting for an event\n", unit->num));
 
@@ -537,11 +553,13 @@ void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
         if (timer_armed && (signaled & timer_signal_mask) && CheckIO((struct IORequest *) timer)) {
             WaitIO((struct IORequest *) timer);
             timer_armed = FALSE;
+            ObtainSemaphore(&unit->lock);
             if (unit->rxheld && timer_seq == unit->rxholdseq) {
                 D(bug("[tap] [io:%d] no read request in %d ms, dropping the held frame\n",
                       unit->num, TAP_HOLD_MS));
                 unit->rxexpired = TRUE;
             }
+            ReleaseSemaphore(&unit->lock);
         }
 
         if (link_timer != NULL && (signaled & link_signal_mask) &&
@@ -589,21 +607,18 @@ void tap_iotask(struct tap_base *TAPBase, struct tap_unit *unit)
     }
     if (link_port != NULL)
         DeleteMsgPort(link_port);
-    unit->flags &= ~(tu_LINKWATCH | tu_LINKUP);
-
     /* what still waits for an event will have none from this unit */
     {
         struct IOSana2Req *req;
 
-        Disable();
+        ObtainSemaphore(&unit->lock);
+        unit->flags &= ~(tu_LINKWATCH | tu_LINKUP);
         while ((req = (struct IOSana2Req *) RemHead((struct List *) &unit->events)) != NULL) {
-            Enable();
             req->ios2_Req.io_Error = IOERR_ABORTED;
             req->ios2_WireError = S2WERR_GENERIC_ERROR;
             ReplyMsg((struct Message *) req);
-            Disable();
         }
-        Enable();
+        ReleaseSemaphore(&unit->lock);
     }
 
     Hidd_UnixIO_RemInterrupt(TAPBase->unixio, &unit->irq);

@@ -105,26 +105,22 @@ static BOOL tap_onevent(struct IOSana2Req *req, struct tap_unit *unit) {
     /* in flight until it is replied to: CheckIO() and WaitIO() go by that */
     req->ios2_Req.io_Flags &= ~IOF_QUICK;
     req->ios2_Req.io_Message.mn_Node.ln_Type = NT_MESSAGE;
-    Disable();
     AddTail((struct List *) &unit->events, (struct Node *) req);
-    Enable();
     return FALSE;
 }
 
-/* An event: the requests that wait for it come back with it. */
+/* An event: the requests that wait for it come back with it. unit->lock is held. */
 void tap_event(struct tap_unit *unit, ULONG event) {
     struct MinList done;
     struct IOSana2Req *req, *next;
 
     NEWLIST((struct List *) &done);
-    Disable();
     ForeachNodeSafe(&unit->events, req, next) {
         if (req->ios2_WireError & event) {
             Remove((struct Node *) req);
             AddTail((struct List *) &done, (struct Node *) req);
         }
     }
-    Enable();
     while ((req = (struct IOSana2Req *) RemHead((struct List *) &done)) != NULL) {
         req->ios2_Req.io_Error = 0;
         req->ios2_WireError = event;
@@ -193,7 +189,6 @@ static BOOL tap_read(struct IOSana2Req *req, struct tap_unit *unit) {
     opener = req->ios2_BufferManagement;
 
     req->ios2_Req.io_Flags &= ~IOF_QUICK;
-    Disable();
     /* a type an opener reads: a frame of it is held, not dropped, while
      * no request waits for it */
     for (i = 0; i < unit->nrxtypes && unit->rxtypes[i] != req->ios2_PacketType; i++)
@@ -202,7 +197,6 @@ static BOOL tap_read(struct IOSana2Req *req, struct tap_unit *unit) {
         unit->rxtypes[unit->nrxtypes++] = req->ios2_PacketType;
     PutMsg(&(opener->read_pending), (struct Message *) req);
     held = unit->rxheld;
-    Enable();
 
     /* the I/O task may hold a frame this request takes */
     if (held)
@@ -249,9 +243,7 @@ static BOOL tap_track_type(struct IOSana2Req *req, struct tap_unit *unit) {
     tracker->refcount = 1;
     tracker->packet_type = packet_type;
 
-    Disable();
     AddTail((APTR) &(unit->trackers), (APTR) tracker);
-    Enable();
 
     D(bug("[tap] [%d] now tracking\n", unit->num));
 
@@ -272,9 +264,7 @@ static BOOL tap_untrack_type(struct IOSana2Req *req, struct tap_unit *unit) {
             if (tracker->refcount == 0) {
                 D(bug("[tap] [%d] refcount is 0, not tracking any longer\n", unit->num));
 
-                Disable();
                 Remove((APTR) tracker);
-                Enable();
 
                 FreeVec(tracker);
             }
@@ -399,9 +389,7 @@ static BOOL tap_add_multicast(struct IOSana2Req *req, struct tap_unit *unit) {
     CopyMem((APTR) lower, range->lower, ETH_ALEN);
     CopyMem((APTR) upper, range->upper, ETH_ALEN);
 
-    Disable();
     AddTail((APTR) &(unit->mcast_ranges), (APTR) range);
-    Enable();
 
     return TRUE;
 }
@@ -424,9 +412,7 @@ static BOOL tap_del_multicast(struct IOSana2Req *req, struct tap_unit *unit) {
     }
 
     if (-- range->refcount == 0) {
-        Disable();
         Remove((APTR) range);
-        Enable();
 
         FreeVec(range);
     }
@@ -438,6 +424,7 @@ void tap_handle_request(struct IOSana2Req *req) {
     struct tap_unit *unit = (struct tap_unit *) req->ios2_Req.io_Unit;
     BOOL completed = FALSE;
 
+    ObtainSemaphore(&unit->lock);
     switch (req->ios2_Req.io_Command) {
 #if NEWSTYLE_DEVICE
         case NSCMD_DEVICEQUERY:
@@ -558,6 +545,7 @@ void tap_handle_request(struct IOSana2Req *req) {
             completed = TRUE;
             break;
     }
+    ReleaseSemaphore(&unit->lock);
 
     if (completed && ! (req->ios2_Req.io_Flags & IOF_QUICK))
         ReplyMsg((APTR) req);

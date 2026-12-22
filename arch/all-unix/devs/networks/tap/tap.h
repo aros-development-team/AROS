@@ -113,10 +113,28 @@ struct tap_mcast_range {
     UBYTE                       upper[ETH_ALEN];
 };
 
+/*
+ * Concurrency. A unit's state (its openers and their pending reads, the
+ * write queue, S2_ONEVENT requests, type trackers, multicast ranges, the
+ * held frame, flags and statistics) is shared by the tasks that send
+ * commands, abort them and open and close the unit, and by the unit's I/O
+ * task. No interrupt touches it (the unixio handler only signals the I/O
+ * task), so a semaphore guards it: unit->lock, held by every one of them
+ * while it reads or changes that state, also across the replies it makes
+ * and the opener's buffer functions. Opening and closing are serialised by
+ * tap_base->lock. Commands must come from tasks, as SANA-II has them.
+ *
+ * Disable() used to guard the changes, and the I/O task, at priority 50,
+ * walked the lists unguarded: on one CPU the senders could not run while
+ * it did. With more than one CPU neither holds, and a request could be
+ * replied twice (an abort and a reception on two CPUs).
+ */
 struct tap_unit
 {
     ULONG                       num;
     ULONG                       refcount;
+
+    struct SignalSemaphore      lock;           /* the unit's state, see above */
 
     int                         fd;
 
@@ -175,6 +193,7 @@ struct tap_unit
 struct tap_base
 {
     struct Device           tap_device;
+    struct SignalSemaphore  lock;               /* open and close */
     struct tap_unit         unit[MAX_TAP_UNITS];
     OOP_AttrBase	    UnixIOAttrBase;
     OOP_Object		   *unixio;
