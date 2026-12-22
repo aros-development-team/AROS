@@ -1593,6 +1593,12 @@ case "$target_os" in
                 ;;
         esac
         case "$aros_target_variant" in
+            smp)
+                if test "$aros_target_cpu" != "x86_64"; then
+                    AC_MSG_ERROR([The Linux hosted SMP variant requires x86_64])
+                fi
+                ENABLE_EXECSMP="#define __AROSEXEC_SMP__"
+            ;;
             android)
 
                 dnl Not all Linux CPUs are supported by Android

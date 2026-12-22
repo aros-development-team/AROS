@@ -10895,6 +10895,12 @@ case "$target_os" in
                 ;;
         esac
         case "$aros_target_variant" in
+            smp)
+                if test "$aros_target_cpu" != "x86_64"; then
+                    as_fn_error $? "The Linux hosted SMP variant requires x86_64" "$LINENO" 5
+                fi
+                ENABLE_EXECSMP="#define __AROSEXEC_SMP__"
+            ;;
             android)
 
                                 if test "$android_ndk_arch" = ""; then
