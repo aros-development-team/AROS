@@ -1222,6 +1222,28 @@ static void check_filter(void)
     CHECK(num_replied == 2 && replies_of(&msg_b) == 1, "filter loop leaves neither original outstanding");
 }
 
+/* A class window whose port a program window uses too. */
+static void check_class_detach(void)
+{
+    struct MsgPort *released, *kept;
+    setup_port(COPIED);
+    win[1].WindowPort = &intui_port;
+    win[1].UserPort = &user_port;
+    mw[1] = m68k_window_shadow(&ctx, &win[1]);
+    msg_b.IDCMPWindow = &win[1];
+    enqueue(&msg_a); enqueue(&msg_b);
+    CHECK(m68k_window_detach(&ctx, &win[1], FALSE, &released, &kept) && !kept && !released &&
+          win[1].UserPort == &user_port && !num_replied, "a program dispatcher is still to run");
+    CHECK(m68k_window_detach(&ctx, &win[1], TRUE, &released, &kept) && kept == &user_port && !released &&
+          !win[1].UserPort && !detaches && num_replied == 1 && replies_of(&msg_b) == 1 &&
+          user_port.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node,
+          "the class window leaves the port with only its own input");
+    win[0].UserPort = NULL;
+    win[1].UserPort = &user_port;
+    CHECK(m68k_window_detach(&ctx, &win[1], TRUE, &released, &kept) && !kept && released == &user_port &&
+          win[1].UserPort == &user_port && detaches == 1, "a port of its own goes with the window");
+}
+
 static void check_guards(void)
 {
     setup_port(TWIN);
@@ -1408,6 +1430,7 @@ int main(void)
     check_twin_restart();
     check_teardown();
     check_yields();
+    check_class_detach();
     check_guards();
     check_gadget_state();
     check_retry();

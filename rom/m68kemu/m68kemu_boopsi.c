@@ -1223,6 +1223,219 @@ static IPTR dt_proclayout(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG
     return r;
 }
 
+struct WindowClose
+{
+    struct Window *window;
+    struct MsgPort *port;       /* freed with the window */
+    struct MsgPort *kept;       /* taken off the window before it closes */
+    ULONG manual, generated;
+    Class *cl;
+    APTR object;
+    struct WindowClose *previous;
+    BOOL refused;
+};
+
+/* Whether next can close the Window with no program dispatcher in
+   between. WM_ICONIFY sends WM_CLOSE to the object itself. */
+static BOOL window_closes_next(struct M68KEmuContext *ctx, Class *next, Object *o, ULONG method)
+{
+    return !class_rec(ctx, next) && (method != WM_ICONIFY || !class_rec(ctx, OCLASS(o)));
+}
+
+/* The class left the Window open: it needs its port again. */
+static void window_restore_port(const struct WindowClose *closed)
+{
+    if (closed->kept && !closed->window->UserPort)
+        closed->window->UserPort = closed->kept;
+}
+
+/* A program subclass can refuse OM_GET or return zero after forwarding
+   the message. Ask window.class itself for its Window. */
+static BOOL window_close_prepare(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG method,
+                                 Class *next, struct WindowClose *closed)
+{
+    Class *cl = OCLASS(o);
+    IPTR value = 0;
+    struct opGet get = { OM_GET, WINDOW_Window, &value };
+
+    while (cl && (!cl->cl_ID || strcmp((const char *)cl->cl_ID, "window.class")))
+        cl = cl->cl_Super;
+    if (!cl)
+        return TRUE;
+    closed->cl = cl;
+    if (!CoerceMethodA(cl, o, (Msg)&get))
+        return FALSE;
+
+    for (ULONG attempts = 0; value; attempts++)
+    {
+        struct Window *w = (struct Window *)value;
+        const ULONG mw = native_to_m68k(ctx, w, M68K_SHADOW_WINDOW);
+        const ULONG generated = native_to_m68k(ctx, w, shadow_find_layout("Window")->shadow_type);
+
+        if (attempts == M68KEMU_MAX_IOREQS || !m68k_console_close_window(ctx, w) ||
+            shadow_lookup(ctx, mo) != o)
+            return FALSE;
+        /* A peer can close and even reopen the window during the drain.
+           Disposal still owns the object. Drain any replacement first. */
+        if (method == OM_DISPOSE)
+        {
+            if (!CoerceMethodA(cl, o, (Msg)&get))
+                return FALSE;
+            if (!value)
+                return TRUE;
+            if (value != (IPTR)w)
+                continue;
+        }
+        if ((mw && shadow_lookup(ctx, mw) != w) ||
+            (generated && shadow_lookup(ctx, generated) != w))
+        {
+            /* A reopened Window can reuse the native address with
+               different program mappings. Take a fresh snapshot. */
+            if (method == OM_DISPOSE)
+                continue;
+            return FALSE;
+        }
+
+        if (!m68k_window_detach(ctx, w, window_closes_next(ctx, next, o, method),
+                                &closed->port, &closed->kept))
+            return FALSE;
+        closed->window = w;
+        closed->manual = mw;
+        closed->generated = generated;
+        break;
+    }
+    return TRUE;
+}
+
+/* DisposeObject has no result. Remember a refusal across the program
+   dispatcher so neither the class hook nor the caller retires the object. */
+static BOOL window_dispose_refused(const struct M68KTaskState *ts, const void *object)
+{
+    return ts->window_dispose && ts->window_dispose->object == object &&
+           ts->window_dispose->refused;
+}
+
+/* A dispatcher can open another unit before it calls its superclass.
+   Drain without sending the method back through the same dispatcher. */
+static BOOL window_super_ready(struct M68KEmuContext *ctx, ULONG mo, APTR object, ULONG method,
+                               Class *super, struct WindowClose *closed)
+{
+    if (method != WM_CLOSE && method != WM_ICONIFY && method != OM_DISPOSE)
+        return TRUE;
+    struct WindowClose *outer = m68k_ts(ctx)->window_dispose;
+    const BOOL ready = window_close_prepare(ctx, mo, object, method, super, closed);
+    if (method == OM_DISPOSE && outer && outer->object == object)
+    {
+        outer->refused = !ready;
+        if (ready)
+        {
+            outer->window = closed->window;
+            outer->port = closed->port;
+            outer->manual = closed->manual;
+            outer->generated = closed->generated;
+        }
+    }
+    return ready;
+}
+
+/* Remove only mappings that still name what the class freed. */
+static void window_unmap(struct M68KEmuContext *ctx, const struct WindowClose *closed)
+{
+    const struct M68KStructLayout *layout = shadow_find_layout("Window");
+    const struct M68KStructLayout *port = shadow_find_layout("MsgPort");
+    const BOOL manual = closed->manual && shadow_lookup(ctx, closed->manual) == closed->window;
+    const BOOL generated = closed->generated && closed->generated != closed->manual &&
+                           shadow_lookup(ctx, closed->generated) == closed->window;
+    ULONG copy;
+
+    /* Without either mapping the port address can already serve a window
+       that was opened since. */
+    if ((manual || generated) && closed->port && (copy = native_to_m68k(ctx, closed->port, 4)))
+        shadow_destroy(ctx, port, copy);
+    if (manual)
+        shadow_destroy(ctx, layout, closed->manual);
+    if (generated)
+        shadow_destroy(ctx, layout, closed->generated);
+}
+
+/* The superclass has returned to a program dispatcher, which still runs.
+   Its mappings of a Window that is gone must not reach native calls. */
+static void window_super_finish(struct M68KEmuContext *ctx, ULONG mo, APTR object, ULONG method,
+                                const struct WindowClose *closed)
+{
+    struct WindowClose *outer = m68k_ts(ctx)->window_dispose;
+
+    if (!closed->window)
+        return;
+    if (method == OM_DISPOSE)
+    {
+        if (outer && outer->object == object)
+        {
+            /* A class further up can still have refused. */
+            if (outer->refused)
+                return;
+            outer->window = NULL;
+        }
+    }
+    else
+    {
+        IPTR value = 0;
+        struct opGet get = { OM_GET, WINDOW_Window, &value };
+        if (shadow_lookup(ctx, mo) == object && CoerceMethodA(closed->cl, object, (Msg)&get) &&
+            value == (IPTR)closed->window)
+        {
+            window_restore_port(closed);
+            return;
+        }
+    }
+    window_unmap(ctx, closed);
+}
+
+static IPTR window_close_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG method,
+                                Class *next, struct WindowClose *closed)
+{
+    if (!window_close_prepare(ctx, mo, o, method, next, closed))
+        return FALSE;
+    if (method == OM_DISPOSE)
+    {
+        if (closed->cl)
+        {
+            struct M68KTaskState *ts = m68k_ts(ctx);
+            closed->object = o;
+            closed->previous = ts->window_dispose;
+            ts->window_dispose = closed;
+        }
+        return TRUE;
+    }
+
+    IPTR value = 0;
+    struct opGet get = { OM_GET, WINDOW_Window, &value };
+    const IPTR result = DoMethod(o, method);
+    /* WM_ICONIFY can succeed without actually closing the Window. */
+    if (closed->window && shadow_lookup(ctx, mo) == o &&
+        CoerceMethodA(closed->cl, o, (Msg)&get) && value == (IPTR)closed->window)
+    {
+        window_restore_port(closed);
+        closed->window = NULL;
+    }
+    return result;
+}
+
+/* A program destructor can still use the Window before calling its
+   superclass. Retire only mappings that survived native dispatch. */
+static BOOL window_close_finish(struct M68KEmuContext *ctx, const struct WindowClose *closed)
+{
+    if (closed->object)
+    {
+        m68k_ts(ctx)->window_dispose = closed->previous;
+        if (closed->refused)
+            return FALSE;
+    }
+    if (closed->window)
+        window_unmap(ctx, closed);
+    return TRUE;
+}
+
 static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mmsg,
                       struct Window *win, struct Requester *req, BOOL gadget)
 {
@@ -1242,10 +1455,27 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
     case OM_GET:
         r = get_attr(ctx, mo, o, m68k_read32(ctx, mmsg + 4), m68k_read32(ctx, mmsg + 8));
         break;
+    case WM_CLOSE:
+    case WM_ICONIFY:
     case OM_DISPOSE:
-        DisposeObject(o);
-        finish_object_dispose(ctx, mo, o);
-        return 0;   /* the native object is gone */
+    {
+        struct WindowClose closed = {0};
+        r = window_close_method(ctx, mo, o, id, OCLASS(o), &closed);
+        if (id == OM_DISPOSE)
+        {
+            if (r)
+            {
+                DisposeObject(o);
+                if (window_close_finish(ctx, &closed))
+                    finish_object_dispose(ctx, mo, o);
+            }
+            return 0;
+        }
+        window_close_finish(ctx, &closed);
+        if (!r)
+            return 0;
+        break;
+    }
     case WM_OPEN:
     {
         struct Window *w = (struct Window *)DoMethod(o, WM_OPEN);
@@ -1277,16 +1507,6 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
         r = w ? (mw ? mw : m68k_window_shadow(ctx, w)) : 0;
         return r;
     }
-    case WM_CLOSE:
-    {
-        struct Window *w = NULL;
-        ULONG mw;
-        GetAttr(WINDOW_Window, o, (IPTR *)&w);
-        r = DoMethod(o, WM_CLOSE);
-        if (w && (mw = native_to_m68k(ctx, w, 1)))
-            shadow_remove(ctx, mw);
-        break;
-    }
     case WM_HANDLEINPUT:
     {
         WORD code = 0;
@@ -1297,7 +1517,6 @@ static IPTR do_method(struct M68KEmuContext *ctx, ULONG mo, Object *o, ULONG mms
         return (ULONG)r;
     }
     case WM_NEWPREFS:
-    case WM_ICONIFY:
     case WM_RETHINK:
         r = DoMethod(o, id);
         break;
@@ -1407,9 +1626,14 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
 
         if (!super)
             return 0;
+        struct WindowClose closed = {0};
+        const ULONG method = nmsg->MethodID;
+        if (!window_super_ready(ctx, mo, no, method, super, &closed))
+            return 0;
         native_super_list(ctx, super, nmsg);
         r = CoerceMethodA(super, no, nmsg);
-        if (nmsg->MethodID == OM_NEW)
+        window_super_finish(ctx, mo, no, method, &closed);
+        if (method == OM_NEW)
             return m68k_object_of(ctx, (Object *)r);
         return (ULONG)r;
     }
@@ -1474,10 +1698,22 @@ static IPTR thunk_boopsi_dispatch(struct M68KEmuContext *ctx, void *cpu)
                 return (ULONG)r;
             }
             case OM_DISPOSE:
-                if (no)
+                if (no && object_dispose_active(ts, no))
                 {
+                    struct WindowClose closed = {0};
+                    if (window_super_ready(ctx, mo, no, id, super, &closed))
+                    {
+                        CoerceMethod(super, no, OM_DISPOSE);
+                        window_super_finish(ctx, mo, no, id, &closed);
+                    }
+                }
+                else if (no)
+                {
+                    struct WindowClose closed = {0};
+                    if (!window_close_method(ctx, mo, no, id, super, &closed))
+                        return 0;
                     CoerceMethod(super, no, OM_DISPOSE);
-                    if (!object_dispose_active(ts, no))
+                    if (window_close_finish(ctx, &closed))
                         finish_object_dispose(ctx, mo, no);
                 }
                 return 0;
@@ -2115,8 +2351,12 @@ IPTR m68k_DisposeObject(struct M68KEmuContext *ctx, void *cpu)
     Object *o = shadow_lookup(ctx, mo);
     if (o)
     {
+        struct WindowClose closed = {0};
+        if (!window_close_method(ctx, mo, o, OM_DISPOSE, OCLASS(o), &closed))
+            return 0;
         DisposeObject(o);
-        finish_object_dispose(ctx, mo, o);
+        if (window_close_finish(ctx, &closed))
+            finish_object_dispose(ctx, mo, o);
     }
     else if (guest_owned(ctx, mo))
     {
@@ -2746,7 +2986,8 @@ AROS_UFH3(static IPTR, m68k_class_hook,
             ts->gnewstack[count - 1].obj = r;
         return (IPTR)no;
     }
-    if (msg->MethodID == OM_DISPOSE && !object_dispose_active(ts, o))
+    if (msg->MethodID == OM_DISPOSE && !object_dispose_active(ts, o) &&
+        !window_dispose_refused(ts, o))
         finish_object_dispose(ctx, mobj, o);
     return r;
 

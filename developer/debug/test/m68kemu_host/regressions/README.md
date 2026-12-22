@@ -2363,6 +2363,20 @@ a request replies to its port, the start message of an audio write
 included. A keyboard read on that port defers
 `FreeSysRequest` as it does `CloseWindow`.
 
+The fixture drives the `window.class` close, iconify and disposal arms of
+`do_method` and the `DisposeObject` thunk against recording native methods.
+It models subclasses that return zero or refuse the attribute query,
+a busy drain, and a peer sending `WM_CLOSE` during disposal with and
+without a subsequent reopen. It checks both Window mappings inside the
+destructor. A simulated dispatcher opens a console after the first
+drain. The forwarding arms of `thunk_boopsi_dispatch` must drain it
+or refuse the superclass call, including disposal with a fresh message.
+When the superclass returns, the closed Window must have no mapping left,
+and one opened at the same address keeps its own. A keyboard read on the
+class window's own `UserPort` refuses the close; one on a port the
+program made or another window uses does not, and native close must not
+find that port on the Window. The fixture does not run 68k code.
+
 The `Wait`, `WaitPort` and `GetMsg` thunks show how the closing task
 can consume the read reply. `RawKeyConvert` runs with and without a
 separate unit -1 open across window closure.

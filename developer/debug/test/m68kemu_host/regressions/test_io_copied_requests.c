@@ -929,9 +929,12 @@ static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLa
 {
     return shadow_register(ctx, PORT, p, layout->shadow_type);
 }
+static unsigned window_copies_freed;
 static void shadow_destroy(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout,
                            ULONG addr)
 {
+    if (layout == shadow_find_layout("Window"))
+        window_copies_freed++;
     for (ULONG i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == addr)
         {
@@ -2523,9 +2526,17 @@ static void FreeScreenDrawInfo(const void *screen, const struct DrawInfo *info) 
 static void image_free(const struct Image *image) { abort(); }
 static void grow_forget(const struct M68KEmuContext *ctx, const struct Window *w) {}
 static void requesters_close_window(const struct M68KEmuContext *ctx, ULONG addr) {}
+/* Native close deletes the port the Window still has. */
+static struct MsgPort *port_at_close, *stripped_port;
+static void idcmp_strip(struct MsgPort *port, const struct Window *w)
+{
+    CHECK(!w->UserPort, "no new input reaches a port that is being stripped");
+    stripped_port = port;
+}
 static void CloseWindow(const struct Window *w)
 {
     windows_closed++;
+    port_at_close = w->UserPort;
     units_at_close = closes[CONSOLE];
 }
 #define WFLG_RMBTRAP 1
@@ -2566,6 +2577,97 @@ static void FreeSysRequest(const struct Window *w)
     units_at_close = closes[CONSOLE];
 }
 #include "console_thunks.inc"
+
+#include "console_method_defs.inc"
+typedef struct Class { const char *cl_ID; struct Class *cl_Super; } Class;
+static Class window_class = { "window.class", NULL };
+static Class private_class = { NULL, &window_class };
+static Class program_class = { "program.window", &private_class };
+typedef struct {
+    Class *cl;
+    struct Window *window;
+    ULONG called;
+    BOOL keep_open;
+    struct M68KEmuContext *ctx;
+    unsigned queries, hooks;
+} Object;
+struct Requester;
+struct opGet { ULONG MethodID, opg_AttrID; IPTR *opg_Storage; };
+typedef struct opGet *Msg;
+#define OCLASS(o) ((o)->cl)
+static BOOL GetAttr(ULONG attr, Object *o, IPTR *value)
+{
+    if (attr != WINDOW_Window)
+        abort();
+    if (o->cl != &window_class)
+    {
+        o->hooks++;
+        *value = 0;
+        return o->cl == &program_class;  /* forwarded zero or outright refusal */
+    }
+    *value = (IPTR)o->window;
+    return TRUE;
+}
+static IPTR DoMethod(Object *o, ULONG id);
+static IPTR CoerceMethodA(const Class *cl, Object *o, const struct opGet *get)
+{
+    if (get->MethodID != OM_GET)
+        return DoMethod(o, get->MethodID);
+    if (get->opg_AttrID != WINDOW_Window)
+        abort();
+    if (cl != &window_class)
+        return GetAttr(get->opg_AttrID, o, get->opg_Storage);
+    o->queries++;
+    *get->opg_Storage = (IPTR)o->window;
+    return TRUE;
+}
+static IPTR (*dispatcher)(Object *, ULONG);
+static IPTR DoMethod(Object *o, ULONG id)
+{
+    if (dispatcher)
+        return dispatcher(o, id);
+    if (o->called && !(o->called == WM_CLOSE && id == OM_DISPOSE))
+        abort();
+    o->called = id;
+    if (id == WM_ICONIFY && o->keep_open)
+        return TRUE;
+    if (o->window)
+    {
+        CloseWindow(o->window);
+        o->window = NULL;
+    }
+    return TRUE;
+}
+static void DisposeObject(Object *o)
+{
+    if (o->window)
+        CHECK(shadow_lookup(o->ctx, WIN) == o->window &&
+              shadow_lookup(o->ctx, WIN + 768) == o->window,
+              "both Window mappings survive until the destructor");
+    DoMethod(o, OM_DISPOSE);
+}
+static void shadow_remove(struct M68KEmuContext *ctx, ULONG addr) { shadow_destroy(ctx, NULL, addr); }
+static void finish_object_dispose(struct M68KEmuContext *ctx, ULONG mo, const void *o) { shadow_remove(ctx, mo); }
+static void sync_gadget(const struct M68KEmuContext *ctx, ULONG mo, const Object *o) { abort(); }
+static ULONG value_to_m68k(const struct M68KEmuContext *ctx, IPTR v) { return (ULONG)v; }
+static BOOL guest_owned(const struct M68KEmuContext *ctx, ULONG mo) { abort(); }
+static BOOL guest_in_new(const struct M68KEmuContext *ctx, ULONG mo) { abort(); }
+static void guest_disown(const struct M68KEmuContext *ctx, ULONG mo) { abort(); }
+static ULONG guest_method(const struct M68KEmuContext *ctx, ULONG mo, ULONG id, ULONG a, ULONG b) { abort(); }
+struct M68KTaskState {
+    struct WindowClose *window_dispose;
+    UWORD msgdepth;
+    struct { APTR obj; Msg native; } msgstack[1];
+};
+static struct M68KTaskState method_task;
+static struct M68KTaskState *m68k_ts(const struct M68KEmuContext *ctx) { return &method_task; }
+/* Only this class has a dispatcher in the program. */
+static BOOL class_rec(const struct M68KEmuContext *ctx, const Class *cl) { return cl == &program_class; }
+/* These close methods carry no attribute list. */
+static void native_super_list(const struct M68KEmuContext *ctx, const Class *cl,
+                              const struct opGet *msg) {}
+#define CoerceMethod(cl, obj, id) DoMethod(obj, id)
+#include "console_methods.inc"
 
 static void test_console_open(void)
 {
@@ -2942,6 +3044,280 @@ static void test_console_port_wait(BOOL wait_port)
           wait_io(&ctx, &cpu, REQ) == IOERR_NOCMD, "close consumed the original read's reply");
     close_device(&ctx, &cpu, REQ2);
     finish(&ctx, "port waiter leaves no requests");
+}
+
+static BOOL own_dispose, reuse_window;
+static IPTR reopen_in_dispatch(Object *o, ULONG id)
+{
+    struct M68KEmuContext *ctx = o->ctx;
+    struct Cpu cpu = { 0 };
+    struct opGet msg = { id, 0, NULL };
+    dispatcher = NULL;
+    CHECK(!io_find(ctx, REQ) && closes[CONSOLE] == 1, "first drain precedes dispatch");
+    m68k_write32(ctx, REQ2 + IO_DATA, WIN);
+    CHECK(!open_device(ctx, &cpu, CONSOLE, REQ2, 0, PORT), "dispatcher opens another unit");
+    pending_read(ctx, &cpu, REQ2);
+    method_task.msgdepth = 1;
+    method_task.msgstack[0].obj = o;
+    method_task.msgstack[0].native = &msg;
+    const IPTR result = forward_close(ctx, WIN + 256, o, &msg, own_dispose);
+    method_task.msgdepth = 0;
+    method_task.msgstack[0].native = NULL;
+    CHECK((shadow_lookup(ctx, WIN) != NULL) == ignore_abort &&
+          (shadow_lookup(ctx, WIN + 768) != NULL) == ignore_abort,
+          "the dispatcher cannot reach a Window its superclass freed");
+    if (reuse_window)
+        shadow_register(ctx, WIN, &native_window, 1);
+    if (id == OM_DISPOSE)
+        CHECK(window_dispose_refused(&method_task, o) == ignore_abort,
+              "class hook sees a refused superclass disposal");
+    return result;
+}
+
+static void test_console_super(ULONG id, BOOL own, BOOL stall, BOOL reuse)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    Object o = { .cl = &program_class, .window = &native_window, .ctx = &ctx };
+    const ULONG mo = WIN + 256, msg = WIN + 512;
+
+    open_console_window(&ctx, &cpu);
+    shadow_register(&ctx, mo, &o, 31);
+    shadow_register(&ctx, WIN + 768, o.window, shadow_find_layout("Window")->shadow_type);
+    m68k_write32(&ctx, msg, id);
+    own_dispose = own;
+    reuse_window = reuse;
+    ignore_abort = stall;
+    dispatcher = reopen_in_dispatch;
+    const IPTR result = do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+    CHECK(!dispatcher && !method_task.window_dispose, "dispatcher and disposal scope returned");
+    if (stall)
+    {
+        CHECK(!result && !o.called && !windows_closed && closes[CONSOLE] == 1 &&
+              io_find(&ctx, REQ2) && shadow_lookup(&ctx, mo) == &o &&
+              shadow_lookup(&ctx, WIN) == &native_window && shadow_lookup(&ctx, WIN + 768) == &native_window,
+              "refusal keeps the object and both Window mappings live");
+        ignore_abort = FALSE;
+        do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+    }
+    if (reuse)
+    {
+        CHECK(shadow_lookup(&ctx, WIN) == &native_window,
+              "a window opened at the freed address keeps its mapping");
+        shadow_remove(&ctx, WIN);
+        reuse_window = FALSE;
+    }
+    CHECK(o.called == id && windows_closed == 1 && units_at_close == 2 &&
+          !io_find(&ctx, REQ2) && !shadow_lookup(&ctx, WIN) && !shadow_lookup(&ctx, WIN + 768) &&
+          shadow_lookup(&ctx, mo) == (id == OM_DISPOSE ? NULL : &o),
+          "superclass closes only after the dispatcher's unit");
+    finish(&ctx, "superclass close releases the new unit");
+}
+
+static void test_console_method(ULONG id, BOOL direct, Class *cl)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    Object o = { .cl = cl, .window = &native_window, .ctx = &ctx };
+    const ULONG mo = WIN + 256, msg = WIN + 512;
+    open_console_window(&ctx, &cpu);
+    shadow_register(&ctx, mo, &o, 31);
+    shadow_register(&ctx, WIN + 768, &native_window, shadow_find_layout("Window")->shadow_type);
+    pending_read(&ctx, &cpu, REQ);
+    m68k_write32(&ctx, msg, id);
+    cpu.a[0] = mo;
+    window_copies_freed = 0;
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        ignore_abort = !attempt;
+        const IPTR result = direct ? m68k_DisposeObject(&ctx, &cpu) :
+                      do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+        if (!attempt)
+            CHECK(!result && !o.called && !windows_closed && !closes[CONSOLE] &&
+                  shadow_lookup(&ctx, WIN) == &native_window && shadow_lookup(&ctx, mo) == &o &&
+                  io_find(&ctx, REQ), "busy console blocks the native window method");
+        else
+            CHECK(result == (id != OM_DISPOSE) && o.called == id && windows_closed == 1 &&
+                  units_at_close == 1 && !io_find(&ctx, REQ) &&
+                  (BYTE)memory[REQ + IO_ERROR] == IOERR_ABORTED &&
+                  !shadow_lookup(&ctx, WIN) && !shadow_lookup(&ctx, WIN + 768) &&
+                  window_copies_freed == 2 &&
+                  shadow_lookup(&ctx, mo) == (id == OM_DISPOSE ? NULL : &o),
+                  "native method closes after the unit and only disposal retires the object");
+    }
+    CHECK(o.queries >= 2 && !o.hooks, "only window.class sees the Window queries");
+    close_device(&ctx, &cpu, REQ);
+    CHECK(closes[CONSOLE] == 1, "late CloseDevice after a window method does nothing");
+    if (id == WM_ICONIFY)
+    {
+        o = (Object){ .cl = cl, .window = &second_window, .keep_open = TRUE, .ctx = &ctx };
+        shadow_register(&ctx, WIN, &second_window, 1);
+        m68k_write32(&ctx, REQ + IO_DATA, WIN);
+        CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, 0, PORT), "open a console after iconify");
+        CHECK(do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE) && o.called == WM_ICONIFY &&
+              o.queries >= 2 && !o.hooks && windows_closed == 1 &&
+              shadow_lookup(&ctx, WIN) == &second_window && closes[CONSOLE] == 2 &&
+              !io_find(&ctx, REQ), "a second iconify can leave the window open without its console");
+    }
+    finish(&ctx, "window method releases the request");
+}
+
+/* The class frees its Window's own port. A port the program made stays,
+   and a request may go on replying to it. */
+static void test_class_userport(ULONG id, BOOL program)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    const ULONG mo = WIN + 256, msg = WIN + 512;
+    reset(&ctx, &cpu);
+    windows_closed = 0;
+    CHECK(!open_device(&ctx, &cpu, KEYBOARD, REQ2, 0, PORT), "open with the port");
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    if (!program)
+    {
+        port = CreateMsgPort();
+        shadow_register(&ctx, PORT2, port, 4);
+        m68k_write32(&ctx, REQ2 + IO_REPLYPORT, PORT2);
+    }
+    struct Window w = { .UserPort = port };
+    Object o = { .cl = &window_class, .window = &w, .ctx = &ctx };
+    shadow_register(&ctx, WIN, &w, 1);
+    shadow_register(&ctx, WIN + 768, &w, shadow_find_layout("Window")->shadow_type);
+    shadow_register(&ctx, mo, &o, 31);
+    m68k_write32(&ctx, msg, id);
+    pending_read(&ctx, &cpu, REQ2);
+    const struct M68KIoMap *m = io_find(&ctx, REQ2);
+    CHECK(m->native->io_Message.mn_ReplyPort == port, "the read replies to the UserPort");
+    do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+    if (!program)
+    {
+        CHECK(!windows_closed && shadow_lookup(&ctx, WIN) == &w && shadow_lookup(&ctx, mo) == &o &&
+              !CheckIO(m->native), "the class keeps the window while a request needs its port");
+        complete(m->native, 0);
+        do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+        CHECK(!m->native->io_Message.mn_ReplyPort && IsListEmpty(&port->mp_MsgList) &&
+              !shadow_lookup(&ctx, PORT2), "nothing names the port that went with the window");
+        DeleteMsgPort(port);
+    }
+    else
+    {
+        CHECK(m->native->io_Message.mn_ReplyPort == port && !CheckIO(m->native) && !aborts &&
+              shadow_lookup(&ctx, PORT) == port, "the program's port and its read outlive the window");
+        complete(m->native, 0);
+    }
+    CHECK(port_at_close == (program ? NULL : port), "native close deletes only the class's own port");
+    CHECK(windows_closed == 1 && !shadow_lookup(&ctx, WIN) && !shadow_lookup(&ctx, WIN + 768) &&
+          !wait_io(&ctx, &cpu, REQ2), "the window closes once and the read's result is collected");
+    if (id == WM_CLOSE)
+        shadow_remove(&ctx, mo);
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "class close leaves the request alone");
+}
+
+static BOOL reopen_object;
+static IPTR refuse_in_dispatch(Object *o, ULONG id)
+{
+    CHECK(o->window->UserPort, "a program dispatcher still finds the window's port");
+    return 0;
+}
+
+/* Another window uses the port of a class window. */
+static void test_class_shared_port(ULONG id)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    const ULONG mo = WIN + 256, msg = WIN + 512;
+    reset(&ctx, &cpu);
+    struct MsgPort *port = CreateMsgPort();
+    struct Window w = { .UserPort = port }, other = { .UserPort = port };
+    Object o = { .cl = &program_class, .window = &w, .ctx = &ctx };
+    shadow_register(&ctx, PORT2, port, 4);
+    shadow_register(&ctx, WIN, &w, 1);
+    shadow_register(&ctx, WIN + 768, &w, shadow_find_layout("Window")->shadow_type);
+    shadow_register(&ctx, BUFFER, &other, 1);
+    shadow_register(&ctx, mo, &o, 31);
+    CHECK(!open_device(&ctx, &cpu, KEYBOARD, REQ2, 0, PORT2), "open with the shared port");
+    pending_read(&ctx, &cpu, REQ2);
+    struct IORequest *io = io_find(&ctx, REQ2)->native;
+    windows_closed = 0;
+    port_at_close = stripped_port = NULL;
+    if (id != OM_DISPOSE)
+    {
+        m68k_write32(&ctx, msg, id);
+        dispatcher = refuse_in_dispatch;
+        do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+        dispatcher = NULL;
+        o.cl = &window_class;
+        o.keep_open = TRUE;
+        m68k_write32(&ctx, msg, WM_ICONIFY);
+        do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+        CHECK(!windows_closed && w.UserPort == port, "a window that stays open keeps its port");
+        o.keep_open = FALSE;
+        o.called = 0;
+        stripped_port = NULL;
+    }
+    o.cl = &window_class;
+    m68k_write32(&ctx, msg, id);
+    do_method(&ctx, mo, &o, msg, NULL, NULL, FALSE);
+    CHECK(windows_closed == 1 && !port_at_close && stripped_port == port && other.UserPort == port &&
+          !shadow_lookup(&ctx, WIN) && !shadow_lookup(&ctx, WIN + 768) &&
+          shadow_lookup(&ctx, BUFFER) == &other && shadow_lookup(&ctx, PORT2) == port,
+          "native close leaves the port to the other window");
+    CHECK(io->io_Message.mn_ReplyPort == port && !CheckIO(io) && !aborts, "the read still replies there");
+    complete(io_find(&ctx, REQ2)->native, 0);
+    CHECK(!wait_io(&ctx, &cpu, REQ2), "the read's result is collected");
+    if (id != OM_DISPOSE)
+        shadow_remove(&ctx, mo);
+    close_device(&ctx, &cpu, REQ2);
+    shadow_remove(&ctx, PORT2);
+    DeleteMsgPort(port);
+    finish(&ctx, "the port outlives the class window");
+}
+
+static void peer_closes_object(void)
+{
+    const ULONG mo = WIN + 256, msg = WIN + 512;
+    Object *o = shadow_lookup(peer_ctx, mo);
+    delay_hook = NULL;
+    CHECK(wait_io(peer_ctx, peer_cpu, REQ) == IOERR_ABORTED, "peer collects the aborted read");
+    m68k_write32(peer_ctx, msg, WM_CLOSE);
+    CHECK(do_method(peer_ctx, mo, o, msg, NULL, NULL, FALSE) && !o->window &&
+          !shadow_lookup(peer_ctx, WIN) && !shadow_lookup(peer_ctx, WIN + 768) &&
+          shadow_lookup(peer_ctx, mo) == o, "peer closes the window and keeps the object");
+    if (reopen_object)
+    {
+        o->window = &second_window;
+        shadow_register(peer_ctx, WIN, o->window, 1);
+        shadow_register(peer_ctx, WIN + 768, o->window, shadow_find_layout("Window")->shadow_type);
+        m68k_write32(peer_ctx, REQ2 + IO_DATA, WIN);
+        CHECK(!open_device(peer_ctx, peer_cpu, CONSOLE, REQ2, 0, PORT),
+              "peer opens another console on the replacement window");
+    }
+}
+
+static void test_console_peer_dispose(BOOL reopen)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    Object o = { .cl = &program_class, .window = &native_window, .ctx = &ctx };
+    const ULONG mo = WIN + 256;
+    open_console_window(&ctx, &cpu);
+    shadow_register(&ctx, mo, &o, 31);
+    shadow_register(&ctx, WIN + 768, o.window, shadow_find_layout("Window")->shadow_type);
+    pending_read(&ctx, &peer, REQ);
+    io_find(&ctx, REQ)->waiting = TRUE;
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    reopen_object = reopen;
+    delay_hook = peer_closes_object;
+    cpu.a[0] = mo;
+    m68k_DisposeObject(&ctx, &cpu);
+    CHECK(delays == 1 && !delay_hook && aborts == 1 && !o.hooks && o.called == OM_DISPOSE &&
+          windows_closed == (reopen ? 2u : 1u) && units_at_close == windows_closed &&
+          closes[CONSOLE] == windows_closed && !shadow_lookup(&ctx, mo) &&
+          !shadow_lookup(&ctx, WIN) && !shadow_lookup(&ctx, WIN + 768),
+          "disposal completes after peer WM_CLOSE and drains any replacement window");
+    finish(&ctx, "peer WM_CLOSE leaves no console open");
 }
 
 static void test_console_convert(BOOL library)
@@ -3363,6 +3739,14 @@ int main(void)
     test_console_close(TRUE);
     test_console_userport(FALSE);
     test_console_userport(TRUE);
+    for (unsigned program = 0; program < 2; program++)
+    {
+        test_class_userport(WM_CLOSE, program);
+        test_class_userport(OM_DISPOSE, program);
+    }
+    test_class_shared_port(WM_CLOSE);
+    test_class_shared_port(WM_ICONIFY);
+    test_class_shared_port(OM_DISPOSE);
     test_console_requester();
     test_console_peer(CLOSE_DEVICE);
     test_console_peer(CLOSE_WINDOW);
@@ -3370,8 +3754,27 @@ int main(void)
     test_console_peer(REOPEN_ORIGINAL);
     test_console_peer(REOPEN_COPY);
     test_console_peer(REOPEN_BOTH);
+    for (unsigned stall = 0; stall < 2; stall++)
+    {
+        test_console_super(WM_CLOSE, FALSE, stall, FALSE);
+        test_console_super(WM_ICONIFY, FALSE, stall, FALSE);
+        test_console_super(OM_DISPOSE, FALSE, stall, FALSE);
+        test_console_super(OM_DISPOSE, TRUE, stall, FALSE);
+    }
+    test_console_super(OM_DISPOSE, FALSE, FALSE, TRUE);
+    test_console_super(OM_DISPOSE, TRUE, FALSE, TRUE);
+    test_console_peer_dispose(FALSE);
+    test_console_peer_dispose(TRUE);
     test_console_port_wait(FALSE);
     test_console_port_wait(TRUE);
+    Class *const classes[] = { &window_class, &program_class, &private_class };
+    for (unsigned i = 0; i < sizeof(classes) / sizeof(classes[0]); i++)
+    {
+        test_console_method(WM_CLOSE, FALSE, classes[i]);
+        test_console_method(WM_ICONIFY, FALSE, classes[i]);
+        test_console_method(OM_DISPOSE, FALSE, classes[i]);
+        test_console_method(OM_DISPOSE, TRUE, classes[i]);
+    }
     test_console_convert(FALSE);
     test_console_convert(TRUE);
     test_console_keymaps(0);

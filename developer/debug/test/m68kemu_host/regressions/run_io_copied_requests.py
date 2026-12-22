@@ -48,11 +48,57 @@ def prepare(root, output):
                           ('M68K_WIN_MENUSTRIP', 'M68K_WIN_USERPORT',
                            'M68K_WIN_FLAGS', 'M68K_WIN_FLAGS_SYNC'))
     offsets += definitions(thunks, ('M68K_WIN_PROGRAM_FLAGS',))
+    offsets += definitions((bridge / 'm68kemu_shadow.h').read_text(), ('M68K_SHADOW_WINDOW',))
     (output / 'console_thunks.inc').write_text(
         offsets + ''.join(extract_function(bridge / 'm68kemu_thunks.c', name) for name in (
             'thunk_intuition_CloseWindow', 'm68k_window_flags_in', 'thunk_exec_GetMsg',
             'thunk_exec_Wait_m', 'thunk_exec_WaitPort', 'sysrequest_window',
-            'thunk_intuition_FreeSysRequest_m')))
+            'thunk_intuition_FreeSysRequest_m', 'idcmp_program_port', 'm68k_window_detach')))
+
+    # Keep the window close arms of do_method without the unrelated
+    # gadget, listbrowser and datatype methods.
+    boopsi = bridge / 'm68kemu_boopsi.c'
+    method = extract_function(boopsi, 'do_method')
+    start = method.index('    case WM_CLOSE:')
+    end = method.index('    case WM_OPEN:', start)
+    headers = root / 'compiler/include'
+    constants = ''
+    for path, names in (
+            ('utility/tagitem.h', ('TAG_USER',)),
+            ('reaction/reaction.h', ('REACTION_Dummy',)),
+            ('classes/window.h', ('WINDOW_Dummy', 'WINDOW_Window', 'WM_CLOSE', 'WM_ICONIFY')),
+            ('intuition/classusr.h', ('OM_Dummy', 'OM_DISPOSE', 'OM_GET'))):
+        constants += definitions((headers / path).read_text(encoding='latin1'), names)
+    (output / 'console_method_defs.inc').write_text(constants)
+    # Use both forwarding sites, omitting unrelated message conversion.
+    dispatch = extract_function(boopsi, 'thunk_boopsi_dispatch')
+    forward = dispatch.index('        struct WindowClose closed = {0};')
+    dispose = dispatch.index('            case OM_DISPOSE:')
+    (output / 'console_methods.inc').write_text(
+        extract_function(boopsi, 'native_to_m68k') +
+        re.search(r'^struct WindowClose\s*\{[^}]*\};', boopsi.read_text(), re.M)[0] + '\n' +
+        extract_function(boopsi, 'object_dispose_active') +
+        extract_function(boopsi, 'window_closes_next') +
+        extract_function(boopsi, 'window_restore_port') +
+        extract_function(boopsi, 'window_close_prepare') +
+        extract_function(boopsi, 'window_dispose_refused') +
+        extract_function(boopsi, 'window_super_ready') +
+        extract_function(boopsi, 'window_unmap') +
+        extract_function(boopsi, 'window_super_finish') +
+        extract_function(boopsi, 'window_close_method') +
+        extract_function(boopsi, 'window_close_finish') +
+        method[:method.index('    case OM_SET:')] + method[start:end] +
+        '    default: abort();\n    }\n' + method[method.rindex('    if (gadget)\n'):] +
+        extract_function(boopsi, 'm68k_DisposeObject') +
+        'static IPTR forward_close(struct M68KEmuContext *ctx, ULONG mo, Object *no, Msg nmsg, BOOL own)\n'
+        '{\n    struct M68KTaskState *ts = m68k_ts(ctx);\n'
+        '    Class *super = &window_class;\n    ULONG id = nmsg->MethodID;\n    IPTR r;\n'
+        '    if (!own)\n    {\n' +
+        dispatch[forward:dispatch.index('        if (method == OM_NEW)', forward)] +
+        '        return r;\n    }\n    switch (id)\n    {\n' +
+        dispatch[dispose:dispatch.index('            case OM_ADDTAIL:', dispose)] +
+        '    default: abort();\n    }\n}\n')
+
     lifecycle = thunks[thunks.index('static IPTR thunk_exec_CreateIORequest_m('):
                        thunks.index('/* -282: AddTask(')]
     lifecycle += re.search(r'^#define ML_NATIVE.*$', thunks, re.M)[0] + '\n'

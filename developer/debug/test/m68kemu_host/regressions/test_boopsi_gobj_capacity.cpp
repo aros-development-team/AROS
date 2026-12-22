@@ -293,6 +293,13 @@ static Object *NewObjectA(Class *cl, unsigned char *, TagItem *t)
 /* This fixture sends no drawing methods or GadgetInfo. */
 static BOOL method_out(M68KEmuContext *, ULONG, Msg, struct MethodShadows *) { return TRUE; }
 static void method_done(M68KEmuContext *, const struct MethodShadows *) {}
+/* No window.class objects in this fixture. */
+struct WindowClose { int unused; };
+static IPTR window_close_method(M68KEmuContext *, ULONG, APTR, ULONG, Class *, WindowClose *) { return TRUE; }
+static BOOL window_close_finish(M68KEmuContext *, const WindowClose *) { return TRUE; }
+static BOOL window_super_ready(M68KEmuContext *, ULONG, APTR, ULONG, Class *, WindowClose *) { return TRUE; }
+static void window_super_finish(M68KEmuContext *, ULONG, APTR, ULONG, const WindowClose *) {}
+static BOOL window_dispose_refused(const M68KTaskState *, APTR) { return FALSE; }
 #include "boopsi.inc"
 
 static unsigned checks = 0, failures = 0;

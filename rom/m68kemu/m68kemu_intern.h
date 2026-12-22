@@ -134,6 +134,7 @@ struct M68KTaskState
     void   *run_cpu;                      /* the entry CPU, also visible while the task waits */
     void   *nest_cpu[M68KEMU_MAX_NEST];   /* CPUs for calls from native code into 68k code */
     UWORD   nest_depth;
+    struct WindowClose *window_dispose;  /* current window destructor on this task */
     struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];   /* methods passed to 68k dispatchers */
     UWORD   msgdepth;
     struct { APTR cl; ULONG obj; UWORD depth; } gnewstack[16];   /* guest NewObjectA requests */
@@ -752,6 +753,8 @@ BOOL  m68k_port_has_twin(struct M68KEmuContext *ctx, ULONG mport);
 BOOL  m68k_port_is_twin(const struct M68KEmuContext *ctx, const struct MsgPort *port);
 void  m68k_port_twin_pin(struct M68KEmuContext *ctx, struct MsgPort *port);
 BOOL  m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port);
+BOOL  m68k_window_detach(struct M68KEmuContext *ctx, struct Window *w, BOOL closing,
+                         struct MsgPort **released, struct MsgPort **kept);
 void  m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 void  m68k_port_twins_cleanup(struct M68KEmuContext *ctx);
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m);

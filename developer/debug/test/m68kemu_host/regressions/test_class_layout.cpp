@@ -182,6 +182,10 @@ static ULONG M68KEmu_GetA(void *cpu, int n) { return static_cast<FakeCpu *>(cpu)
 
 #undef NULL
 #define NULL nullptr
+/* No window.class objects in this fixture. */
+struct WindowClose { int unused; };
+static IPTR window_close_method(M68KEmuContext *, ULONG, APTR, ULONG, Class *, WindowClose *) { return TRUE; }
+static BOOL window_close_finish(M68KEmuContext *, const WindowClose *) { return TRUE; }
 #include "functions.inc"
 
 static unsigned checks;

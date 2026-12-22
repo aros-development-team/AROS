@@ -2259,6 +2259,25 @@ the requester. At program exit, device cleanup runs first. If a surviving
 unit still names a tracked system requester or a request still replies
 to its port, its Window and borrowed texts stay allocated.
 
+For `WM_CLOSE`, `WM_ICONIFY` and `OM_DISPOSE` in `do_method`, direct
+`DisposeObject` and independent superclass disposal, the bridge looks
+for `window.class` in the public class chain. It asks that class for
+`WINDOW_Window` directly, bypassing any program subclass for this query
+only. It drains the returned Window before dispatch and again when a
+program dispatcher forwards the method to its superclass. A dispatcher
+can open another unit in between. A refused superclass disposal leaves
+the object and Window mapped for the caller. If a peer closes
+the Window during disposal, the bridge can still destroy the object.
+It checks for a replacement Window and drains it first. After the units,
+`m68k_window_detach()` detaches device requests from the window's own
+`UserPort`. The native close deletes whatever port the Window still has.
+Before the native class runs, the bridge therefore takes the Window off
+a port the program made or another mapped window uses, and replies its
+input there. Requests that name such a port keep it. Window mappings
+remain available to a program dispatcher until the superclass returns.
+If the Window is gone by then, the bridge frees its mappings and the
+copy of its port before the dispatcher goes on.
+
 `OpenDevice()` takes no command payload from the program for clipboard,
 trackdisk or keyboard. On both the opened request and its copies,
 `DoIO()`, `SendIO()` and the device's `BeginIO()` refuse the
@@ -3155,18 +3174,32 @@ Messages the code prints mark the first group.
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
 - A mapped Window can belong to another program.
   A close outside the bridged paths above bypasses console cleanup.
-  Close units explicitly before closing a Window through BOOPSI.
   Keep the native Window live until the unit is closed.
 - When tasks of the same program close the same Window through
   `CloseWindow` or `FreeSysRequest`, the later close can match a
   replacement Window that reuses its native and program addresses.
+- Closing a window drops the entries of its Window and port. The copies
+  of its `RastPort` and `Layer` stay until the program ends.
+- If `WM_ICONIFY` leaves the window open, device requests on its
+  `UserPort` have already been detached. A finished one keeps its result
+  for `WaitIO` and posts no message to the port.
 - A stalled drain, repeated new opens or a busy UserPort can defer window closure.
   Earlier units may already be closed. A stalled unit marked
   `close_deferred` refuses further commands on the open and its copies.
-  `CloseWindow` and `FreeSysRequest` return no status
+  `CloseWindow`, `FreeSysRequest` and `DisposeObject` return no status
   to signal refusal. The program must retry a deferred close itself.
   Once a request has lost its Process port (`lost_process_port`), the
   drain cannot succeed on retry.
+- A retry that passes the initial drain runs the program's destructor
+  again after a refused superclass disposal.
+- `WM_CLOSE` can return zero when a peer has already closed the
+  Window during the drain. The bridge skips the second close.
+- If native `WM_ICONIFY` leaves the window open, its mapping remains
+  but its console units have already been closed.
+  This happens on a second `WM_ICONIFY` after reopening with `WM_OPEN`.
+- If the program's dispatcher handles `WM_CLOSE` or `WM_ICONIFY` without
+  closing the window, the console units drained before dispatch stay
+  closed.
 - Finish reads before closing the window. A close can abort a pending
   read and consume its reply, leaving `IOERR_ABORTED` in the request.
   A task in `Wait` may wake to an empty port and `WaitPort` may keep

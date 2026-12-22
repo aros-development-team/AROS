@@ -3681,6 +3681,54 @@ static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Wi
     return TRUE;
 }
 
+/* A window class is about to free this Window and with it a port of its
+   own, which a device request can name as its reply port. The port is
+   returned when it goes with the window. FALSE while a request needs it.
+   CloseWindow deletes any port it finds. When the native class is next
+   (closing), take the Window off a port that the program made or another
+   window uses, and return it as kept. */
+BOOL m68k_window_detach(struct M68KEmuContext *ctx, struct Window *w, BOOL closing,
+                        struct MsgPort **released, struct MsgPort **kept)
+{
+    struct MsgPort *port = w->UserPort;
+    BOOL mapped = FALSE, shared;
+
+    *released = *kept = NULL;
+    if (!port)
+        return TRUE;
+    shared = idcmp_program_port(ctx, port);
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        const struct Window *other = ctx->shadow_map[i].native_ptr;
+        if (ctx->shadow_map[i].saved_addr_only)
+            continue;
+        if (ctx->shadow_map[i].type == M68K_SHADOW_WINDOW && other && other != w && other->UserPort == port)
+            shared = TRUE;
+        if (ctx->shadow_map[i].native_ptr == port)
+        {
+            if (msgport_is_embedded_proc_port(ctx, ctx->shadow_map[i].m68k_addr))
+                shared = TRUE;
+            mapped = TRUE;
+        }
+    }
+    if (shared)
+    {
+        if (closing)
+        {
+            w->UserPort = NULL;
+            idcmp_strip(port, w);
+            *kept = port;
+        }
+        return TRUE;
+    }
+    if (!mapped)
+        return TRUE;
+    if (!m68k_devices_detach_port(ctx, port))
+        return FALSE;
+    *released = port;
+    return TRUE;
+}
+
 /* A twin walk must restart when shadow_destroy moved an entry. */
 BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
 {
