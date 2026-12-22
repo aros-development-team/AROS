@@ -258,6 +258,13 @@ static void SetRast(struct RastPort *rp, ULONG pen)
     seen.clear_pen = pen;
 }
 
+static BOOL idcmp_release_window(const struct M68KEmuContext *c, ULONG mw, const struct Window *w,
+                                 const struct MsgPort *port, BOOL closing)
+{
+    (void)mw; (void)w; (void)closing;
+    return !port || m68k_devices_detach_port(c, port);
+}
+
 #include "backfill_thunks.inc"
 
 struct Scenario {

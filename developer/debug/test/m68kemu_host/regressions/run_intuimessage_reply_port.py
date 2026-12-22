@@ -2,7 +2,7 @@
 """Run the production IntuiMessage copy on messages with and without a reply port, then reply, PutMsg() and free the copies."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 # imsg_to_m68k, its reply port helper and the exec message thunks come verbatim from m68kemu_thunks.c; exec, the heap and
-# the shadow layouts are fixture doubles.
+# the shadow layouts are fixture doubles. The window port, port twin and port lifetime functions come from the files in BRIDGE.
 import argparse
 import importlib.util
 import os
@@ -18,15 +18,34 @@ REQUIRED = ('imsg_to_m68k',
 GADGETS = ('gt_gadget_native', 'gadget_m68k', 'gadget_index', 'gadget_first', 'gadgets_sync_back',
            'gt_generic_free', 'thunk_gadtools_FreeGadgets_g')
 OPTIONAL = ('imsg_copy_freed', 'gt_strinfo_stride')
-OFFSETS = ('M68K_IMSG_IDCMPWINDOW', 'M68K_WIN_MOUSEY', 'M68K_WIN_MOUSEX')
+OFFSETS = ('M68K_IMSG_IDCMPWINDOW', 'M68K_WIN_MOUSEY', 'M68K_WIN_MOUSEX', 'M68K_WIN_USERPORT',
+           'M68K_WIN_MENUSTRIP', 'M68K_WIN_IDCMPFLAGS', 'M68K_SIZEOF_MSGPORT', 'M68K_SIZEOF_WINDOW_SHADOW')
+CONSTANTS = (('m68kemu_shadow.h', ('M68K_SHADOW_WINDOW',)),
+             ('m68kemu_intern.h', ('SIGB_M68KEMU', 'SIGF_M68KEMU')),
+             ('m68kemu_devices.c', ('SHADOW_PORT_TWIN',)),
+             ('m68kemu_thunks.c', ('ML_NATIVE',)))
+BRIDGE = (('m68kemu_intern.h', ('m68k_write_allowed',)),
+          ('../intuition/sysrequest_intern.c', ('sysreqhandler_getmsg',)),
+          ('m68kemu_devices.c', ('m68k_port_twin', 'm68k_port_has_twin', 'm68k_port_is_twin', 'm68k_port_twin_pin',
+                                 'io_port_task', 'm68k_port_twins_freed')),
+          ('m68kemu_thunks.c', (
+              'ml_addhead', 'ml_addtail', 'ml_remove', 'ml_slot_ok', 'ml_guest_linked', 'thunk_exec_Remove_m',
+              'window_userport_in', 'window_userport_sync', 'm68k_window_shadow', 'program_window_shadow',
+              'idcmp_verify', 'idcmp_take', 'idcmp_program_port', 'idcmp_strip',
+              'idcmp_release_window',
+              'thunk_exec_GetMsg', 'thunk_exec_WaitPort', 'thunk_exec_Wait_m', 'thunk_exec_SetSignal',
+              'thunk_gfx_WaitTOF_m', 'thunk_dos_Delay', 'thunk_dos_Delay_m',
+              'thunk_intuition_ModifyIDCMP_p', 'thunk_intuition_CloseWindow',
+              'thunk_gadtools_GT_GetIMsg_t', 'thunk_gadtools_GT_ReplyIMsg_t')),
+          ('m68kemu_shadow.c', ('msgport_invalidate_aliases', 'm68k_msgport_own', 'm68k_msgport_destroy')))
 
 
-def definition(helper, source, name):
+def definition(helper, source, name, filename='m68kemu_thunks.c'):
     """The definition that starts a line: other functions call these in an if (...) followed by a brace."""
     match = re.search(r'^[A-Za-z][^\n;{}()]*\b' + name + r'\s*\([^;{}]*\)\s*\{', source, re.M)
     if not match:
         raise ValueError(f'definition of {name} not found')
-    text = helper.extract_function(source[match.start():], name)
+    text = helper.extract_function(source[match.start():], name, filename)
     line = source[:match.start()].count('\n')
     return re.sub(r'^#line (\d+)', lambda m: f'#line {int(m[1]) + line}', text, count=1)
 
@@ -46,6 +65,12 @@ def run(args, output):
         if not match:
             raise ValueError(f'definition of {name} not found')
         text += f'#define {name} {match[1]}\n'
+    constants = text
+    for filename, names in CONSTANTS:
+        header = (bridge / filename).read_text()
+        for name in names:
+            constants += re.search(r'^#define[ \t]+' + name + r'\b[^\n]*', header, re.M)[0] + '\n'
+    (output / 'imsg_constants.inc').write_text(constants)
     text += definition(helper, source, 'imsg_reply_port')
     # a helper the tree under test may not have yet is left out, not stubbed
     for name in OPTIONAL:
@@ -54,6 +79,9 @@ def run(args, output):
     text += ''.join(definition(helper, source, name) for name in TABLE)
     text += ''.join(definition(helper, source, name) for name in GADGETS)
     text += ''.join(helper.extract_function(source, name) for name in REQUIRED)
+    for filename, names in BRIDGE:
+        extra = (bridge / filename).read_text()
+        text += ''.join(definition(helper, extra, name, filename) for name in names)
     (output / 'imsg_reply_port.inc').write_text(text)
     if args.prepare_only:
         return

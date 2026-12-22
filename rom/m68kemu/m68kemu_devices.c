@@ -364,6 +364,15 @@ BOOL m68k_port_has_twin(struct M68KEmuContext *ctx, ULONG mport)
     return FALSE;
 }
 
+/* The same question asked of the native port */
+BOOL m68k_port_is_twin(const struct M68KEmuContext *ctx, const struct MsgPort *port)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN && ctx->shadow_map[i].native_ptr == port)
+            return TRUE;
+    return FALSE;
+}
+
 /* Mark a port twin that an untracked native holder (Window->UserPort,
    commodities object, WBStartup carrier, SendPkt) adopted: if its guest block
    is freed it is still forgotten and disarmed, but it stays allocated past

@@ -5,10 +5,12 @@
     the same 68k address for the same native port every time, a copy that reads as an empty MsgPort, and PutMsg() to it reaches
     the native port. A message without a reply port shows 0. ReplyMsg on a copy replies once. A copy the program frees with
     FreeVec() or FreeMem() replies its message once and leaves no entry, so the next copy at that address and its reply name
-    the next message. imsg_to_m68k, the shadow table and the exec message and memory thunks are the production ones; exec, the heap and shadow_create (whose field sync writes 0 into a
-    pointer field it has no entry for) are doubles. No CPU runs. This is not an AROS image test.
+    the next message. The window cases also exercise port ownership and queue teardown.
+    The fixture uses the production thunks, port twins and shadow table with doubles for native calls,
+    the heap and layout conversion. No CPU runs.
 */
 #include <stdint.h>
+#include "imsg_constants.inc"
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +20,9 @@ typedef intptr_t IPTR; typedef void *APTR; typedef int BOOL;
 #define FALSE 0
 #define NT_MESSAGE 5
 #define NT_MSGPORT 4
+#define IDCMP_SIZEVERIFY 0x1
+#define IDCMP_GADGETUP 0x40
+#define IDCMP_REQVERIFY 0x800
 #define IDCMP_MENUPICK 0x100
 #define IDCMP_MENUVERIFY 0x2000
 #define IDCMP_MOUSEBUTTONS 0x8
@@ -38,7 +43,28 @@ struct __attribute__((__may_alias__)) Node { struct Node *ln_Succ, *ln_Pred; UBY
 struct __attribute__((__may_alias__)) List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; UBYTE lh_Type, l_pad; };
 struct MsgPort { struct Node mp_Node; UBYTE mp_Flags, mp_SigBit; void *mp_SigTask; struct List mp_MsgList; };
 struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
-struct Window { WORD MouseY, MouseX; };
+struct Task { int id; };
+struct Image;
+struct Border;
+struct Screen;
+struct DrawInfo { struct Image *dri_CheckMark; };
+struct Window {
+    WORD MouseY, MouseX;
+    struct MsgPort *UserPort, *WindowPort;
+    ULONG IDCMPFlags;
+    struct Image *CheckMark;
+    struct Screen *WScreen;
+};
+struct NotifyMessage { struct Message nm_ExecMessage; ULONG nm_Class; UWORD nm_Code; };
+#define NOTIFY_CLASS 0x40000000
+#define NOTIFY_CODE 0x1234
+#define PA_SIGNAL 0
+#define PA_IGNORE 2
+#define MEMF_PUBLIC 1
+#define MEMF_CLEAR 2
+#define M68KEMU_MAX_OWNED_PORTS 4
+struct M68KChipset { BOOL active; };
+struct M68KTaskState { UBYTE cause_depth; };
 struct IntuiMessage
 {
     struct Message ExecMessage; ULONG Class; UWORD Code, Qualifier; APTR IAddress;
@@ -57,10 +83,18 @@ struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; 
 #define M68KEMU_MAX_SHADOWS 32
 struct M68KEmuContext
 {
-    UBYTE mem[0x4000]; ULONG mem_size;
+    UBYTE mem[0x6000]; ULONG mem_size;
+    struct { struct Task *owner; } gil;
+    struct M68KChipset chipset;
+    struct M68KTaskState state;
+    BOOL low_guard, faulted, forbid, disable, removed;
+    struct MsgPort *retired_twins, *owned_ports[M68KEMU_MAX_OWNED_PORTS];
+    struct Message *wb_startup;
+    UWORD num_port_twins, num_owned_ports;
+    ULONG pubports[16];
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
-        UBYTE saved_addr_only; UBYTE streams_valid;
+        UBYTE saved_addr_only, streams_valid, program_window;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
@@ -69,9 +103,10 @@ struct M68KEmuContext
     ULONG num_gadmap, num_menumap;
 };
 
-static ULONG regs_a[2], regs_d[1];
+static ULONG regs_a[2], regs_d[2];
 #define THUNK_A(n) regs_a[n]
 #define THUNK_D(n) regs_d[n]
+#define THUNK_PTR(n) shadow_lookup(ctx, THUNK_A(n))
 
 static void bug(const char *f, ...) { (void)f; }
 static void m68k_log(struct M68KEmuContext *ctx, const char *f, ...) { (void)ctx; (void)f; }
@@ -86,33 +121,39 @@ static ULONG m68k_read32(struct M68KEmuContext *ctx, ULONG a)
     return (ULONG)ctx->mem[a] << 24 | (ULONG)ctx->mem[a + 1] << 16 | (ULONG)ctx->mem[a + 2] << 8 | ctx->mem[a + 3];
 }
 
-/* The heap: 64-byte slots, the lowest free one first, so a freed block is the next one given out. */
+/* The heap: 256-byte slots, the lowest free one first, so a freed block is the next one given out. */
 #define HEAP_BASE 0x1000
 #define HEAP_SLOTS 64
+#define SLOT_SIZE 256
+void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 static BOOL slot_used[HEAP_SLOTS];
 static int heap_frees, bad_frees;
+static BOOL fail_conversion;
 static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG req)
 {
     (void)ctx; (void)req;
-    if (size > 64) return 0;
+    if (size > SLOT_SIZE) return 0;
     for (int i = 0; i < HEAP_SLOTS; i++)
-        if (!slot_used[i]) { slot_used[i] = TRUE; return HEAP_BASE + (ULONG)i * 64; }
+        if (!slot_used[i]) { slot_used[i] = TRUE; return HEAP_BASE + (ULONG)i * SLOT_SIZE; }
     return 0;
 }
 static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 {
     (void)ctx; (void)size;
     if (!addr) return;
-    if (addr < HEAP_BASE || (addr - HEAP_BASE) % 64 || (addr - HEAP_BASE) / 64 >= HEAP_SLOTS || !slot_used[(addr - HEAP_BASE) / 64])
+    if (addr < HEAP_BASE || (addr - HEAP_BASE) % SLOT_SIZE || (addr - HEAP_BASE) / SLOT_SIZE >= HEAP_SLOTS || !slot_used[(addr - HEAP_BASE) / SLOT_SIZE])
         { bad_frees++; return; }
-    slot_used[(addr - HEAP_BASE) / 64] = FALSE;
+    if (ctx->num_port_twins) m68k_port_twins_freed(ctx, addr, addr + SLOT_SIZE);
+    slot_used[(addr - HEAP_BASE) / SLOT_SIZE] = FALSE;
     heap_frees++;
 }
-static BOOL heap_is_free(ULONG addr) { return !slot_used[(addr - HEAP_BASE) / 64]; }
+static BOOL heap_is_free(ULONG addr) { return !slot_used[(addr - HEAP_BASE) / SLOT_SIZE]; }
 
+static const struct M68KStructLayout L_WINDOW = {"Window", M68K_SIZEOF_WINDOW_SHADOW, M68K_SHADOW_WINDOW};
 static const struct M68KStructLayout L_IMSG = {"IntuiMessage", 52, 166}, L_NMSG = {"NotifyMessage", 38, 205}, L_PORT = {"MsgPort", 34, 193};
 static const struct M68KStructLayout *shadow_find_layout(const char *n)
 {
+    if (!strcmp(n, "Window")) return &L_WINDOW;
     return !strcmp(n, "IntuiMessage") ? &L_IMSG : !strcmp(n, "NotifyMessage") ? &L_NMSG : !strcmp(n, "MsgPort") ? &L_PORT : NULL;
 }
 
@@ -125,6 +166,7 @@ void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLayout *layout, void *native)
 {
     ULONG m = 0;
+    if (fail_conversion && layout == &L_IMSG) return 0;
     for (UWORD i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].native_ptr == native && ctx->shadow_map[i].type == layout->shadow_type)
             { m = ctx->shadow_map[i].m68k_addr; break; }
@@ -148,6 +190,7 @@ static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLa
         memset(ctx->mem + m, 0, 20);
         ctx->mem[m + 8] = im->ExecMessage.mn_Node.ln_Type;
         m68k_write32(ctx, m + 20, im->Class);
+        m68k_write16(ctx, m + 24, im->Code);
         m68k_write32(ctx, m + 44, 0);
     }
     return m;
@@ -171,8 +214,8 @@ static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG m) { (void)ct
 static BOOL m68k_fh_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG m) { (void)ctx; (void)port; (void)m; return FALSE; }
 
 static unsigned released_gadgets, released_renders;
-static void image_free(APTR render) { (void)render; released_renders++; }
-static void border_free(APTR render) { (void)render; released_renders++; }
+static void image_free(struct Image *render) { (void)render; released_renders++; }
+static void border_free(struct Border *render) { (void)render; released_renders++; }
 
 /* Mark released nodes so a stale mapping remains detectable on the next message. */
 static void FreeGadgets(struct Gadget *g)
@@ -195,6 +238,173 @@ static void gt_labels_drop(struct M68KEmuContext *ctx, struct Gadget *g)
 { (void)ctx; (void)g; } /* Only generic gadgets in this chain. */
 static void menus_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 
+/* A native list with Exec sentinels. WaitTOF can deliver an event during
+   the wait. An unexpected blocking call records the error and returns. */
+static struct Task owner, *current;
+static struct MsgPort twin, user_port;
+static struct IntuiMessage *on_frame, *filtered, *consumed, replacement;
+static ULONG signals;
+static int waits, native_gets, deletes, closes, replies_at_delete, lock_depth;
+static BOOL busy, armed, unregistered;
+static int detaches, drains, disables, deletes_before_modify;
+static struct IntuiMessage *on_disable;
+static BOOL detached_at_strip;
+
+static void new_list(struct List *l)
+{
+    l->lh_Head = (struct Node *)&l->lh_Tail;
+    l->lh_Tail = NULL;
+    l->lh_TailPred = (struct Node *)&l->lh_Head;
+}
+#define NEWLIST(l) new_list(l)
+static BOOL IsListEmpty(const struct List *l) { return l->lh_Head == (const struct Node *)&l->lh_Tail; }
+static void Remove(struct Node *n)
+{
+    n->ln_Pred->ln_Succ = n->ln_Succ;
+    n->ln_Succ->ln_Pred = n->ln_Pred;
+}
+static void AddHead(struct List *l, struct Node *n)
+{
+    n->ln_Pred = (struct Node *)&l->lh_Head;
+    n->ln_Succ = l->lh_Head;
+    l->lh_Head->ln_Pred = n;
+    l->lh_Head = n;
+}
+static void enqueue(struct IntuiMessage *im)
+{
+    struct MsgPort *port = im->IDCMPWindow->UserPort;
+    struct List *l = &port->mp_MsgList;
+    struct Node *n = &im->ExecMessage.mn_Node;
+    n->ln_Pred = l->lh_TailPred;
+    n->ln_Succ = (struct Node *)&l->lh_Tail;
+    l->lh_TailPred->ln_Succ = n;
+    l->lh_TailPred = n;
+    signals |= 1UL << port->mp_SigBit;
+}
+static struct Message *GetMsg(struct MsgPort *port)
+{
+    native_gets++;
+    struct Node *n = port->mp_MsgList.lh_Head;
+    if (!n->ln_Succ) return NULL;
+    Remove(n);
+    return (struct Message *)n;
+}
+static struct Message *WaitPort(const struct MsgPort *port) { waits++; return NULL; }
+static void Disable(void)
+{
+    lock_depth++;
+    disables++;
+    if (on_disable) detached_at_strip = !on_disable->IDCMPWindow->UserPort;
+}
+static void Enable(void) { lock_depth--; }
+static void WaitTOF(void) { if (on_frame) { enqueue(on_frame); on_frame = NULL; } }
+static ULONG SetSignal(ULONG bits, ULONG mask)
+{
+    ULONG old = signals;
+    signals = (signals & ~mask) | (bits & mask);
+    return old;
+}
+static struct Task *FindTask(const char *name) { return current; }
+static APTR AllocVec(ULONG size, ULONG flags) { memset(&twin, 0, sizeof twin); return &twin; }
+static void FreeVec(APTR ptr) {}
+static struct MsgPort *CreateMsgPort(void) { return &user_port; }
+static void DeleteMsgPort(const struct MsgPort *p) { deletes++; replies_at_delete = num_replied; }
+static BOOL ModifyIDCMP(struct Window *w, ULONG flags)
+{
+    if (!flags)
+    {
+        deletes_before_modify = deletes;
+        if (on_disable)
+        {
+            /* A native sender sees either the port or a detached window. */
+            if (w->UserPort) enqueue(on_disable);
+            else ReplyMsg(&on_disable->ExecMessage);
+            on_disable = NULL;
+        }
+    }
+    if (!flags && w->UserPort) { DeleteMsgPort(w->UserPort); w->UserPort = NULL; }
+    w->IDCMPFlags = flags;
+    return TRUE;
+}
+static void CloseWindow(struct Window *w)
+{
+    closes++;
+    if (!w->UserPort) return;
+    struct IntuiMessage *im;
+    while ((im = (struct IntuiMessage *)GetMsg(w->UserPort)))
+    {
+        drains++;
+        im->IDCMPWindow = NULL;
+        im->Code = im->Qualifier = 0;
+        ReplyMsg(&im->ExecMessage);
+    }
+    DeleteMsgPort(w->UserPort);
+}
+static struct DrawInfo *GetScreenDrawInfo(const struct Screen *s) { return NULL; }
+static void FreeScreenDrawInfo(const struct Screen *s, const struct DrawInfo *d) {}
+static struct IntuiMessage *GT_FilterIMsg(struct IntuiMessage *im)
+{
+    filtered = im;
+    if (im == consumed) return NULL;
+    replacement = *im;
+    replacement.Code++;
+    return &replacement;
+}
+static struct IntuiMessage *GT_GetIMsg(struct MsgPort *port)
+{
+    struct IntuiMessage *im;
+    while ((im = (struct IntuiMessage *)GetMsg(port)))
+    {
+        struct IntuiMessage *result = GT_FilterIMsg(im);
+        if (result) return result;
+        ReplyMsg(&im->ExecMessage);
+    }
+    return NULL;
+}
+static void GT_ReplyIMsg(const struct IntuiMessage *im)
+{
+    if (im == &replacement) ReplyMsg(&filtered->ExecMessage);
+}
+
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, const struct Task *task) { return unregistered ? NULL : &ctx->state; }
+static BOOL m68k_task_removed(const struct M68KEmuContext *ctx) { return ctx->removed; }
+static BOOL m68k_chipset_irq_active_for(const struct M68KChipset *chip, const struct Task *task) { return chip->active; }
+static BOOL m68k_chipset_wait_armed(const struct M68KEmuContext *ctx, const void *cpu) { return armed; }
+static void m68k_delay_ticks(const struct M68KEmuContext *ctx, ULONG ticks) { WaitTOF(); }
+static ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG mask)
+{
+    waits++;
+    WaitTOF();
+    if (!(signals & mask)) ctx->faulted = TRUE;
+    return SetSignal(0, mask) & mask;
+}
+static void m68k_gil_release(const struct M68KEmuContext *ctx) {}
+static void m68k_gil_obtain(const struct M68KEmuContext *ctx) {}
+static void m68k_window_flags_in(const struct M68KEmuContext *ctx) {}
+static BOOL m68k_port_is_68k(const struct M68KEmuContext *ctx, ULONG mp) { return FALSE; }
+static ULONG m68k_port_wait(const struct M68KEmuContext *ctx, ULONG mp) { return 0; }
+static ULONG m68k_port_getmsg(const struct M68KEmuContext *ctx, ULONG mp) { return 0; }
+static ULONG m68k_ioreq_of(const struct M68KEmuContext *ctx, APTR native) { return 0; }
+static ULONG m68k_ioreq_getmsg(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
+static ULONG m68k_msg_from_native(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
+static ULONG m68k_wbstartup_in(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
+static ULONG notifymsg_to_m68k(const struct M68KEmuContext *ctx, const struct NotifyMessage *msg) { return 0; }
+static BOOL m68k_devices_detach_port(const struct M68KEmuContext *ctx, const struct MsgPort *port) { detaches++; return !busy; }
+static BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG mp) { return FALSE; }
+static BOOL strip_detach_window(const struct M68KEmuContext *ctx, const struct Window *w) { return TRUE; }
+static void grow_forget(const struct M68KEmuContext *ctx, const struct Window *w) {}
+static void requesters_close_window(const struct M68KEmuContext *ctx, ULONG mw) {}
+
+/* Only the window entry and its port are needed here. */
+static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, struct Window *w);
+static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w)
+{
+    ULONG mw = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_WINDOW_SHADOW, MEMF_CLEAR);
+    if (!mw || !shadow_register(ctx, mw, w, M68K_SHADOW_WINDOW)) return 0;
+    window_userport_sync(ctx, mw, w);
+    return mw;
+}
+
 #include "imsg_reply_port.inc"
 
 static unsigned checks, failed;
@@ -207,6 +417,7 @@ static struct IntuiMessage msg_a, msg_b, msg_c, msg_d, msg_e, msg_f;
 static void native_msg(struct IntuiMessage *m, struct MsgPort *reply)
 {
     memset(m, 0, sizeof *m);
+    m->ExecMessage.mn_Length = sizeof *m;
     m->ExecMessage.mn_Node.ln_Type = NT_MESSAGE;
     m->ExecMessage.mn_ReplyPort = reply;
     m->Class = IDCMP_MOUSEBUTTONS;
@@ -254,6 +465,229 @@ static void check_cut_gadget_chain(void)
     reply_msg(mi);
     regs_a[0] = other_addr;
     thunk_gadtools_FreeGadgets_g(&ctx, NULL);
+}
+
+enum PortKind { COPIED, TWIN, OWNED, SYSTEM_REQUEST, CLASS_WINDOW };
+static struct Window win[2];
+static ULONG mw[2], mp;
+
+static ULONG head(void) { return m68k_read32(&ctx, mp + 20); }
+static BOOL empty(void)
+{
+    return head() == mp + 24 && !m68k_read32(&ctx, mp + 24) && m68k_read32(&ctx, mp + 28) == mp + 20;
+}
+static ULONG get(void) { regs_a[0] = mp; return thunk_exec_GetMsg(&ctx, NULL); }
+static BOOL change(unsigned i, ULONG flags)
+{
+    regs_a[0] = mw[i]; regs_d[0] = flags;
+    return thunk_intuition_ModifyIDCMP_p(&ctx, NULL);
+}
+static void close_window(unsigned i) { regs_a[0] = mw[i]; thunk_intuition_CloseWindow(&ctx, NULL); }
+
+static void setup_port(enum PortKind kind)
+{
+    memset(&ctx, 0, sizeof ctx);
+    memset(slot_used, 0, sizeof slot_used);
+    memset(win, 0, sizeof win);
+    memset(&user_port, 0, sizeof user_port);
+    ctx.mem_size = sizeof ctx.mem;
+    ctx.gil.owner = current = &owner;
+    signals = waits = native_gets = num_replied = deletes = closes = replies_at_delete = 0;
+    on_frame = consumed = filtered = NULL;
+    on_disable = NULL;
+    deletes_before_modify = 0;
+    detached_at_strip = fail_conversion = FALSE;
+    armed = busy = unregistered = FALSE;
+    detaches = drains = disables = 0;
+    user_port.mp_SigTask = current;
+    user_port.mp_SigBit = 9;
+    new_list(&user_port.mp_MsgList);
+    if (kind == TWIN)
+    {
+        mp = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
+        ctx.mem[mp + 8] = NT_MSGPORT;
+        ctx.mem[mp + 15] = 9;
+        m68k_write32(&ctx, mp + 20, mp + 24);
+        m68k_write32(&ctx, mp + 28, mp + 20);
+    }
+    else if (kind == OWNED)
+        mp = m68k_msgport_own(&ctx, &user_port);
+    for (unsigned i = 0; i < (kind == TWIN ? 2u : 1u); i++)
+    {
+        win[i].WindowPort = &intui_port;
+        if (kind != TWIN && kind != OWNED) win[i].UserPort = &user_port;
+        if (kind == SYSTEM_REQUEST) mw[i] = setup_window_shadow(&ctx, &win[i]);
+        else if (kind == CLASS_WINDOW) mw[i] = m68k_window_shadow(&ctx, &win[i]);
+        else mw[i] = program_window_shadow(&ctx, &win[i]);
+        if (win[i].UserPort)
+            mp = m68k_read32(&ctx, mw[i] + M68K_WIN_USERPORT);
+        else
+            m68k_write32(&ctx, mw[i] + M68K_WIN_USERPORT, mp);
+        if (kind != SYSTEM_REQUEST && kind != CLASS_WINDOW)
+            CHECK(change(i, IDCMP_MOUSEBUTTONS) && win[i].UserPort == shadow_lookup(&ctx, mp),
+                  "ModifyIDCMP attaches the program port or keeps the copied port");
+    }
+    native_msg(&msg_a, &intui_port); msg_a.IDCMPWindow = &win[0];
+    native_msg(&msg_b, &intui_port); msg_b.IDCMPWindow = &win[kind == TWIN];
+    CHECK(empty(), "the program list starts empty");
+}
+
+static void check_shared_copy(void)
+{
+    for (int close = 0; close < 2; close++)
+    {
+        setup_port(COPIED);
+        win[1].WindowPort = &intui_port;
+        mw[1] = program_window_shadow(&ctx, &win[1]);
+        m68k_write32(&ctx, mw[1] + M68K_WIN_USERPORT, mp);
+        CHECK(change(1, IDCMP_MOUSEBUTTONS) && win[1].UserPort == win[0].UserPort &&
+              !ctx.num_port_twins && !ctx.num_owned_ports, "both windows use Intuition's port");
+        msg_b.IDCMPWindow = &win[1];
+        enqueue(&msg_a);
+        enqueue(&msg_b);
+        if (close) close_window(0);
+        else CHECK(change(0, 0), "disable the first window");
+        CHECK(closes == close && !detaches && !deletes && !win[0].UserPort &&
+              win[1].UserPort == &user_port && shadow_lookup(&ctx, mp) == &user_port &&
+              !heap_is_free(mp) && replies_of(&msg_a) == 1 && !replies_of(&msg_b) &&
+              user_port.mp_MsgList.lh_Head == &msg_b.ExecMessage.mn_Node,
+              "only the first window's input is stripped and the shared copy survives");
+        ULONG mi = get();
+        CHECK(shadow_lookup(&ctx, mi) == &msg_b, "the survivor collects its queued input");
+        reply_msg(mi);
+
+        native_msg(&msg_c, &intui_port);
+        msg_c.IDCMPWindow = &win[1];
+        enqueue(&msg_c);
+        mi = get();
+        CHECK(shadow_lookup(&ctx, mi) == &msg_c, "the survivor receives new input on the original port");
+        reply_msg(mi);
+        native_msg(&msg_d, &intui_port);
+        msg_d.IDCMPWindow = &win[1];
+        enqueue(&msg_d);
+        close_window(1);
+        CHECK(detaches == 1 && drains == 1 && deletes == 1 && !shadow_lookup(&ctx, mp) && heap_is_free(mp) &&
+              replies_of(&msg_b) == 1 && replies_of(&msg_c) == 1 && replies_of(&msg_d) == 1,
+              "only the last window drains and deletes the port and releases the copy");
+    }
+}
+
+static void check_cleared_userport(void)
+{
+    for (int disable = 0; disable < 2; disable++)
+    {
+        setup_port(TWIN);
+        enqueue(&msg_a);
+        enqueue(&msg_b);
+        ctx.forbid = TRUE;
+        CHECK(empty() && twin.mp_MsgList.lh_TailPred == &msg_b.ExecMessage.mn_Node,
+              "the program sees an empty list while the second window has native input");
+        m68k_write32(&ctx, mw[1] + M68K_WIN_USERPORT, 0);
+        if (disable) CHECK(change(1, 0), "disable the second window after clearing UserPort");
+        ctx.forbid = FALSE;
+        close_window(1);
+
+        CHECK(closes == 1 && !deletes && win[0].UserPort == &twin &&
+              shadow_lookup(&ctx, mp) == &twin && !heap_is_free(mp),
+              "closing the second window preserves the shared program port");
+        CHECK(empty() && replies_of(&msg_b) == 1 && !replies_of(&msg_a) &&
+              twin.mp_MsgList.lh_Head == &msg_a.ExecMessage.mn_Node &&
+              msg_a.ExecMessage.mn_Node.ln_Succ == (struct Node *)&twin.mp_MsgList.lh_Tail &&
+              twin.mp_MsgList.lh_TailPred == &msg_a.ExecMessage.mn_Node,
+              "only the first window's input remains queued after close");
+
+        regs_a[0] = mp;
+        ULONG mi = thunk_gadtools_GT_GetIMsg_t(&ctx, NULL);
+        CHECK(mi && filtered == &msg_a && m68k_read32(&ctx, mi + M68K_IMSG_IDCMPWINDOW) == mw[0] &&
+              IsListEmpty(&twin.mp_MsgList), "GadTools delivers the first window's pending input");
+        regs_a[1] = mi;
+        thunk_gadtools_GT_ReplyIMsg_t(&ctx, NULL);
+        CHECK(replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "each message is replied once");
+    }
+}
+
+static void check_broken_queue(void)
+{
+    setup_port(TWIN);
+    enqueue(&msg_b);
+    enqueue(&msg_a);
+    struct Node *first = &msg_b.ExecMessage.mn_Node;
+    struct Node *last = &msg_a.ExecMessage.mn_Node;
+    struct Node *tail = last->ln_Succ;
+    last->ln_Succ = first;
+    idcmp_strip(&twin, &win[0]);
+    CHECK(!lock_depth && !num_replied && twin.mp_MsgList.lh_Head == first &&
+          first->ln_Succ == last && last->ln_Succ == first,
+          "strip stops before removing a matching node that closes a cycle");
+    last->ln_Succ = NULL;
+    idcmp_strip(&twin, &win[0]);
+    CHECK(!lock_depth && !num_replied && first->ln_Succ == last && !last->ln_Succ,
+          "strip stops at a missing successor");
+    last->ln_Succ = tail;
+    first->ln_Pred = NULL;
+    idcmp_strip(&twin, &win[0]);
+    CHECK(!lock_depth && !num_replied && first->ln_Succ == last && !first->ln_Pred,
+          "a broken head predecessor stops the walk before the matching node");
+    first->ln_Pred = (struct Node *)&twin.mp_MsgList.lh_Head;
+    idcmp_strip(&twin, &win[0]);
+    CHECK(replies_of(&msg_a) == 1 && GetMsg(&twin) == &msg_b.ExecMessage && !lock_depth,
+          "repairing the links lets the same strip reach the matching node");
+}
+
+static void check_port_release(void)
+{
+    setup_port(COPIED);
+    ULONG stale = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
+    shadow_register(&ctx, stale, &user_port, 4);
+    close_window(0);
+    CHECK(deletes == 1 && !shadow_lookup(&ctx, mp) && heap_is_free(mp) &&
+          shadow_lookup(&ctx, stale) == &user_port && !heap_is_free(stale),
+          "private close drops its own copy even with a later stale entry");
+
+    setup_port(COPIED);
+    msg_a.Class = IDCMP_REQVERIFY;
+    msg_a.Code = msg_a.Qualifier = 1;
+    enqueue(&msg_a);
+    on_disable = &msg_b;
+    CHECK(change(0, 0) && detached_at_strip && deletes_before_modify == 1 &&
+          deletes == 1 && replies_at_delete == 1 && replies_of(&msg_a) == 1 &&
+          !msg_a.IDCMPWindow && !msg_a.Code && !msg_a.Qualifier &&
+          replies_of(&msg_b) == 1 && IsListEmpty(&user_port.mp_MsgList) &&
+          !shadow_lookup(&ctx, mp) && !win[0].UserPort,
+          "private disable detaches before stripping and deletes before native disable");
+
+    setup_port(CLASS_WINDOW);
+    CHECK(change(0, 0) && !deletes_before_modify && deletes == 1 && !disables,
+          "native disable still deletes an unmarked window's port");
+
+    setup_port(TWIN);
+    native_msg(&msg_c, &intui_port);
+    msg_c.IDCMPWindow = &win[0];
+    enqueue(&msg_a); enqueue(&msg_b); enqueue(&msg_c);
+    CHECK(change(0, 0) && !deletes && !detaches && num_replied == 2 &&
+          replied_msgs[0] == &msg_a.ExecMessage && replied_msgs[1] == &msg_c.ExecMessage &&
+          GetMsg(&twin) == &msg_b.ExecMessage && IsListEmpty(&twin.mp_MsgList),
+          "strip preserves another window's message and replies in queue order");
+
+    setup_port(OWNED);
+    enqueue(&msg_a);
+    close_window(0);
+    CHECK(!deletes && !detaches && replies_of(&msg_a) == 1 && shadow_lookup(&ctx, mp) == &user_port,
+          "closing a window keeps a program-created port alive");
+}
+
+/* A program can write another address over a UserPort it shares with
+   nobody. The native port is still the program's. */
+static void check_replaced_port(void)
+{
+    setup_port(TWIN);
+    close_window(1);
+    enqueue(&msg_a);
+    m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0));
+    close_window(0);
+    CHECK(closes == 2 && !deletes && !detaches && !drains && replies_of(&msg_a) == 1 &&
+          shadow_lookup(&ctx, mp) == &twin && IsListEmpty(&twin.mp_MsgList),
+          "closing after replacing UserPort leaves the program's port alive");
 }
 
 int main(void)
@@ -343,6 +777,12 @@ int main(void)
     CHECK(fresh && shadow_register(&ctx, fresh, &intui_port, L_PORT.shadow_type) &&
           imsg_reply_port(&ctx, &intui_port) == fresh && shadow_lookup(&ctx, rp) == &intui_port,
           "port readback uses the replacement while the saved address still translates");
+    check_port_release();
+    check_replaced_port();
+    check_shared_copy();
+    check_cleared_userport();
+    check_broken_queue();
+    CHECK(!bad_frees && !lock_depth, "balanced native locks and valid frees");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

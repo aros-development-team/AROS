@@ -10,6 +10,7 @@
 #include <proto/exec.h>
 #if defined(__AROSEXEC_SMP__)
 #include <proto/execlock.h>
+#include <proto/kernel.h>
 #endif
 #include <aros/atomic.h>
 #include <proto/locale.h>
@@ -2469,6 +2470,8 @@ static IPTR thunk_intuition_OpenWindowTagList(struct M68KEmuContext *ctx, void *
     return (IPTR)program_window_shadow(ctx, w);
 }
 
+static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Window *w, struct MsgPort *port, BOOL closing);
+
 /* intuition -72: CloseWindow(A0=window) */
 static IPTR thunk_intuition_CloseWindow(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -2476,26 +2479,10 @@ static IPTR thunk_intuition_CloseWindow(struct M68KEmuContext *ctx, void *cpu)
     struct Window *w = (struct Window *)shadow_lookup(ctx, mw);
     if (w)
     {
-        /* Intuition drains the port as IntuiMessages and then deletes it.
-           A shared port cleared by the program stays alive. */
-        ULONG mp = m68k_read32(ctx, mw + M68K_WIN_USERPORT);
-        if (!mp)
-            w->UserPort = NULL;
-        else if (w->UserPort)
+        if (!idcmp_release_window(ctx, mw, w, w->UserPort, TRUE))
         {
-            if (!m68k_devices_detach_port(ctx, w->UserPort))
-            {
-                m68k_log(ctx, "CloseWindow refused: device reply port still in use");
-                return 0;
-            }
-            /* Do not resolve a later submission to the dead UserPort. */
-            for (UWORD i = 0; i < ctx->num_shadows; i++)
-                if (ctx->shadow_map[i].type == 4 && ctx->shadow_map[i].m68k_addr == mp &&
-                    ctx->shadow_map[i].native_ptr == w->UserPort)
-                {
-                    shadow_destroy(ctx, shadow_find_layout("MsgPort"), mp);
-                    break;
-                }
+            m68k_log(ctx, "CloseWindow refused: device reply port still in use");
+            return 0;
         }
         strip_detach_window(ctx, w);
         m68k_write32(ctx, mw + M68K_WIN_MENUSTRIP, 0);
@@ -3354,6 +3341,128 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 0, NULL }
 };
 const ULONG m68kemu_thunks_exec_count = sizeof(m68kemu_thunks_exec) / sizeof(m68kemu_thunks_exec[0]);
+
+static BOOL idcmp_verify(struct IntuiMessage *im)
+{
+    return im->Class == IDCMP_MENUVERIFY || im->Class == IDCMP_SIZEVERIFY || im->Class == IDCMP_REQVERIFY;
+}
+
+/* Take only an ordinary head. For teardown, collect
+   this window's messages in order in one pass, leaving other traffic
+   in place. Only the detached nodes use ln_Succ as a private chain. */
+static struct IntuiMessage *idcmp_take(struct MsgPort *port, struct Window *w, BOOL strip)
+{
+    struct List *list = &port->mp_MsgList;
+    struct Node *first = NULL, **tail = &first;
+    struct Node *pred = (struct Node *)&list->lh_Head;
+    if (!w->WindowPort) return NULL;
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;
+#endif
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    for (struct Node *n = list->lh_Head, *next; n && n != (struct Node *)&list->lh_Tail; n = next)
+    {
+        struct Message *msg = (struct Message *)n;
+        next = n->ln_Succ;
+        /* A cycle cannot have reciprocal links all the way from the head. */
+        if (n->ln_Pred != pred || !next || next->ln_Pred != n) break;
+        if (n->ln_Type == NT_MESSAGE && msg->mn_ReplyPort == w->WindowPort &&
+            msg->mn_Length >= sizeof(struct IntuiMessage) && ((struct IntuiMessage *)msg)->IDCMPWindow == w)
+        {
+            if (!strip && idcmp_verify((struct IntuiMessage *)msg)) break;
+            Remove(n);
+            n->ln_Succ = n->ln_Pred = NULL;
+            *tail = n;
+            tail = &n->ln_Succ;
+        }
+        else
+            pred = n;
+        if (!strip) break;
+    }
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+#endif
+    Enable();
+    return (struct IntuiMessage *)first;
+}
+
+/* The program may have written another address to UserPort. Only the
+   native port tells whose it is. */
+static BOOL idcmp_program_port(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    if (m68k_port_is_twin(ctx, port))
+        return TRUE;
+    for (UWORD i = 0; i < ctx->num_owned_ports; i++)
+        if (ctx->owned_ports[i] == port)
+            return TRUE;
+    return FALSE;
+}
+
+/* DeleteMsgPort does not drain. Cancel discarded verify requests as in
+   CloseWindow so the reply cannot start an action on a live window. */
+static void idcmp_strip(struct MsgPort *port, struct Window *w)
+{
+    struct IntuiMessage *im = idcmp_take(port, w, TRUE);
+    while (im)
+    {
+        struct IntuiMessage *next = (struct IntuiMessage *)im->ExecMessage.mn_Node.ln_Succ;
+        im->ExecMessage.mn_Node.ln_Succ = NULL;
+        if (idcmp_verify(im))
+        {
+            im->IDCMPWindow = NULL;
+            im->Code = im->Qualifier = 0;
+        }
+        ReplyMsg(&im->ExecMessage);
+        im = next;
+    }
+}
+
+static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Window *w, struct MsgPort *port, BOOL closing)
+{
+    ULONG mp = m68k_read32(ctx, mw + M68K_WIN_USERPORT);
+    BOOL program = FALSE, shared = !mp || (port && idcmp_program_port(ctx, port));
+    ULONG preferred = mp && shadow_lookup(ctx, mp) == port ? mp : 0;
+    ULONG copy = 0;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+    {
+        /* Prefer the window's address over stale aliases of a recycled
+           native port. A store to UserPort alone can leave a different
+           address in the window copy, so keep a fallback for close. */
+        if (ctx->shadow_map[i].type == 4 && ctx->shadow_map[i].native_ptr == port &&
+            (!preferred || copy != preferred))
+            copy = ctx->shadow_map[i].m68k_addr;
+        if (ctx->shadow_map[i].type != M68K_SHADOW_WINDOW) continue;
+        struct Window *other = ctx->shadow_map[i].native_ptr;
+        if (other == w && ctx->shadow_map[i].m68k_addr == mw)
+            program = ctx->shadow_map[i].program_window;
+        if (port && other && other != w && other->UserPort == port)
+            shared = TRUE;
+    }
+    if (!port) return TRUE;
+    if (!mp || (program && shared))
+    {
+        w->UserPort = NULL;
+        m68k_write32(ctx, mw + M68K_WIN_USERPORT, 0);
+    }
+    else if (!m68k_devices_detach_port(ctx, port))
+        return FALSE;
+    if (program)
+    {
+        /* Stop new sends before draining a private port on disable.
+           ModifyIDCMP sees NULL and window_userport_sync frees the copy. */
+        BOOL deleting = !closing && !shared && preferred && copy == preferred;
+        if (deleting) w->UserPort = NULL;
+        if (!closing || shared) idcmp_strip(port, w);
+        if (deleting) DeleteMsgPort(port);
+    }
+    if (closing && w->UserPort && copy && (program || copy == mp))
+        shadow_destroy(ctx, shadow_find_layout("MsgPort"), copy);
+    return TRUE;
+}
 
 /* ── dos.library thunks ──────────────────────────────────────────── */
 
@@ -10039,8 +10148,9 @@ static IPTR thunk_intuition_ModifyIDCMP_p(struct M68KEmuContext *ctx, void *cpu)
     BOOL r;
 
     if (!w) return FALSE;
+    struct MsgPort *old = w->UserPort;
     window_userport_in(ctx, mw, w);
-    if (!THUNK_D(0) && w->UserPort && !m68k_devices_detach_port(ctx, w->UserPort))
+    if (!THUNK_D(0) && !idcmp_release_window(ctx, mw, w, w->UserPort ? w->UserPort : old, FALSE))
     {
         m68k_log(ctx, "ModifyIDCMP refused: device reply port still in use");
         return FALSE;

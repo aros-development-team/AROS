@@ -2458,12 +2458,17 @@ prevents deletion. A refused `DeleteMsgPort()` logs once per call. The
 port and signal remain allocated until the program retries successfully.
 A search that reaches its limit can leave earlier replies collected.
 
-`CloseWindow()` detaches device requests before Intuition drains and frees
-the UserPort and drops its matching window port shadow. A cleared shared
-port stays alive. A failed detach leaves the window open and logs the
-refusal. If the port is busy, `ModifyIDCMP(window, 0)` also logs the
-refusal and returns false. Programs must serialize collection, clear
-shared ports before close, replace stale port addresses before reuse and
+For a private UserPort, `CloseWindow()` detaches device requests and drops
+the port copy before Intuition drains and deletes the native port.
+A failed detach leaves the window open and logs the refusal.
+`ModifyIDCMP(window, 0)` also logs a failed detach and returns false.
+On a program-opened window, a program port or a port still shared with
+another window survives either operation with its device bindings intact.
+The bridge strips the window's messages in one linear pass over the
+queue under `Disable()`. It replies after `Enable()`. A long queue can
+therefore delay interrupts. For windows the program did not open itself,
+clear a shared `UserPort` before closing the window.
+Programs must serialize collection, replace stale port addresses before reuse and
 keep other foreign destinations alive. The bridge cannot observe a port
 freed outside these paths or collection by an independent native consumer.
 

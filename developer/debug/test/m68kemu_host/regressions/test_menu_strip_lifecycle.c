@@ -624,6 +624,15 @@ static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
 static void gadgets_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 static void bug(const char *format, ...) { (void)format; }
 
+static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Window *w, const struct MsgPort *port, BOOL closing)
+{
+    ULONG mp = m68k_read32(ctx, mw + M68K_WIN_USERPORT);
+    if (!mp) w->UserPort = NULL;
+    if (mp && port && !m68k_devices_detach_port(ctx, port)) return FALSE;
+    if (closing && mp && port) shadow_destroy(ctx, shadow_find_layout("MsgPort"), mp);
+    return TRUE;
+}
+
 #include "production.inc"
 
 static int g_checks = 0;
