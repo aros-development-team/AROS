@@ -132,26 +132,26 @@ static BOOL XHCIController__Init(struct PCIController *hc)
         pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Initializing hardware for controller @ 0x%p" DEBUGCOLOR_RESET" \n",
                         hc);
     }
-    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  CAPLENGTH: 0x%02x" DEBUGCOLOR_RESET" \n", xhciregs->caplength);
-    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  DBOFF: 0x%08x" DEBUGCOLOR_RESET" \n", AROS_LE2LONG(xhciregs->dboff));
-    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  RRSOFF: 0x%08x" DEBUGCOLOR_RESET" \n", AROS_LE2LONG(xhciregs->rrsoff));
+    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  CAPLENGTH: 0x%02x" DEBUGCOLOR_RESET" \n", XHCI_RD8(xhciregs->caplength));
+    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  DBOFF: 0x%08x" DEBUGCOLOR_RESET" \n", XHCI_RD32(xhciregs->dboff));
+    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  RRSOFF: 0x%08x" DEBUGCOLOR_RESET" \n", XHCI_RD32(xhciregs->rrsoff));
 
-    xhcic->xhc_XHCIOpR   = (APTR)((IPTR)xhciregs + xhciregs->caplength);
+    xhcic->xhc_XHCIOpR   = (APTR)((IPTR)xhciregs + XHCI_RD8(xhciregs->caplength));
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Operational Registers @ 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_XHCIOpR);
-    xhcic->xhc_XHCIDB    = (APTR)((IPTR)xhciregs + AROS_LE2LONG(xhciregs->dboff));
+    xhcic->xhc_XHCIDB    = (APTR)((IPTR)xhciregs + XHCI_RD32(xhciregs->dboff));
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Doorbells @ 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_XHCIDB);
     xhcic->xhc_XHCIPorts = (APTR)((IPTR)xhcic->xhc_XHCIOpR + 0x400);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Port Registers @ 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_XHCIPorts);
-    xhcic->xhc_XHCIIntR  = (APTR)((IPTR)xhciregs + AROS_LE2LONG(xhciregs->rrsoff) + 0x20);
+    xhcic->xhc_XHCIIntR  = (APTR)((IPTR)xhciregs + XHCI_RD32(xhciregs->rrsoff) + 0x20);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Interrupt Registers @ 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_XHCIIntR);
 
 
     /* Cache capability parameters once */
-    ULONG hcsparams1 = AROS_LE2LONG(xhciregs->hcsparams1);
-    ULONG hcsparams2 = AROS_LE2LONG(xhciregs->hcsparams2);
-    ULONG hcsparams3 = AROS_LE2LONG(xhciregs->hcsparams3);
-    ULONG hccparams1 = AROS_LE2LONG(xhciregs->hccparams1);
-    ULONG hccparams2 = AROS_LE2LONG(xhciregs->hccparams2);
+    ULONG hcsparams1 = XHCI_RD32(xhciregs->hcsparams1);
+    ULONG hcsparams2 = XHCI_RD32(xhciregs->hcsparams2);
+    ULONG hcsparams3 = XHCI_RD32(xhciregs->hcsparams3);
+    ULONG hccparams1 = XHCI_RD32(xhciregs->hccparams1);
+    ULONG hccparams2 = XHCI_RD32(xhciregs->hccparams2);
     ULONG xhciMaxIntrs = (hcsparams1 >> 8) & 0x7FF;
     UWORD xhciPortLimit = (UWORD)((hcsparams1 >> 24) & 0xFF);
 
@@ -168,7 +168,7 @@ static BOOL XHCIController__Init(struct PCIController *hc)
 
     while(xhciECPOff >= 0x40) {
         volatile ULONG *capreg = (volatile ULONG *)((IPTR)xhciregs + xhciECPOff);
-        ULONG caphdr = AROS_LE2LONG(*capreg);
+        ULONG caphdr = AROS_LE2LONG(xhciMMIORead32(capreg));
         ULONG nextcap = (caphdr >> XHCIS_EXT_CAP_NEXT) & XHCI_EXT_CAP_NEXT_MASK;
         UBYTE capid = caphdr & 0xFF;
 
@@ -188,19 +188,19 @@ takeownership:
                 /*
                  * Change the ownership flag and read back to ensure it is written
                  */
-                *capreg = AROS_LONG2LE(ownershipval);
-                (void)*capreg;
+                xhciMMIOWrite32(capreg, AROS_LONG2LE(ownershipval));
+                (void)xhciMMIORead32(capreg);
 
                 /*
                  * Wait for ownership change to take place.
                  * XHCI specification doesn't say how long it can take...
                  */
-                while((AROS_LE2LONG(*capreg) & XHCIF_USBLEGSUP_BIOSOWNED) && (--cnt > 0)) {
+                while((AROS_LE2LONG(xhciMMIORead32(capreg)) & XHCIF_USBLEGSUP_BIOSOWNED) && (--cnt > 0)) {
                     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Waiting for ownership to change..." DEBUGCOLOR_RESET" \n");
                     uhwDelayMS(10, timerreq);
                 }
                 if((ownershipval != XHCIF_USBLEGSUP_OSOWNED) &&
-                        (AROS_LE2LONG(*capreg) & XHCIF_USBLEGSUP_BIOSOWNED)) {
+                        (AROS_LE2LONG(xhciMMIORead32(capreg)) & XHCIF_USBLEGSUP_BIOSOWNED)) {
                     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Ownership of xHCI still with BIOS" DEBUGCOLOR_RESET" \n");
 
                     /* Try to force ownership */
@@ -212,21 +212,21 @@ takeownership:
             } else {
                 pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Forcing ownership of xHCI from (unknown)" DEBUGCOLOR_RESET" \n");
                 /* Try to force ownership */
-                *capreg = AROS_LONG2LE(XHCIF_USBLEGSUP_OSOWNED);
-                (void)*capreg;
+                xhciMMIOWrite32(capreg, AROS_LONG2LE(XHCIF_USBLEGSUP_OSOWNED));
+                (void)xhciMMIORead32(capreg);
             }
 
             /* disable the SMI sources, acknowledge latched events (RW1C bits 29-31) */
             volatile ULONG *smictl = (volatile ULONG *)((IPTR)capreg + 4);
-            ULONG smival = AROS_LE2LONG(*smictl);
+            ULONG smival = AROS_LE2LONG(xhciMMIORead32(smictl));
             smival &= ((0x7 << 1) | (0xff << 5) | (0x7 << 17));
             smival |= (0x7UL << 29);
-            *smictl = AROS_LONG2LE(smival);
-            (void)*smictl;
+            xhciMMIOWrite32(smictl, AROS_LONG2LE(smival));
+            (void)xhciMMIORead32(smictl);
         } else if(capid == XHCI_EXT_CAP_ID_SUPPORTED_PROTOCOL) {
-            ULONG caprev   = AROS_LE2LONG(*(capreg + 0));  /* DWORD0: revision */
-            ULONG capname  = AROS_LE2LONG(*(capreg + 1));  /* DWORD1: name string */
-            ULONG capports = AROS_LE2LONG(*(capreg + 2));  /* DWORD2: ports */
+            ULONG caprev   = AROS_LE2LONG(xhciMMIORead32(capreg + 0));  /* DWORD0: revision */
+            ULONG capname  = AROS_LE2LONG(xhciMMIORead32(capreg + 1));  /* DWORD1: name string */
+            ULONG capports = AROS_LE2LONG(xhciMMIORead32(capreg + 2));  /* DWORD2: ports */
 
             UBYTE major = (caprev >> XHCIS_XCP_REV_MAJOR) & XHCI_XCP_REV_MAJOR_MASK;
             UBYTE minor_bcd = (caprev >> XHCIS_XCP_REV_MINOR) & XHCI_XCP_REV_MINOR_MASK;
@@ -306,7 +306,7 @@ takeownership:
     }
 
     UWORD xhciversion;
-    xhciversion = AROS_LE2LONG(xhciregs->hciversion) & 0xFFFF;
+    xhciversion = XHCI_RD16(xhciregs->hciversion);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  HCIVERSION: 0x%04x" DEBUGCOLOR_RESET" \n", xhciversion);
     hc->hc_HCIVersionMajor = (UBYTE)((xhciversion >> 8) & 0xFF);
     hc->hc_HCIVersionMinor = (UBYTE)((xhciversion >> 4) & 0x0F);
@@ -335,7 +335,7 @@ takeownership:
                      (hccparams2 & XHCIF_HCCPARAMS2_PRS) ? 1 : 0,
                      (hccparams2 & XHCIF_HCCPARAMS2_CPSM) ? 1 : 0);
     pciusbXHCIDebugV("xHCI", DEBUGCOLOR_SET "  OPR.CONFIG: 0x%08x" DEBUGCOLOR_RESET" \n",
-                     AROS_LE2LONG(((volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR)->config));
+                     XHCI_RD32(((volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR)->config));
 
     hc->hc_NumPorts = xhciPortLimit;
     xhcic->xhc_NumSlots = (ULONG)(hcsparams1 & 0xFF);

@@ -342,4 +342,51 @@ struct pciusbXHCIIODevPrivate {
 /* Fallback: at least prevent compiler reordering if nothing better exists. */
 # define XHCI_MMIO_BARRIER() do { } while (0)
 #endif
+
+/*
+ * Register access. A hypervisor (KVM, HVF) can only emulate a trapped
+ * access with a valid syndrome, which AArch64 writeback and pair forms
+ * lack, and the compiler may use those for a plain volatile access.
+ */
+#if defined(__aarch64__)
+static inline UBYTE xhciMMIORead8(volatile void *reg)
+{
+    ULONG v;
+
+    __asm__ __volatile__("ldrb %w0, %1" : "=r"(v) : "Q"(*(volatile UBYTE *)reg));
+    return v;
+}
+
+static inline UWORD xhciMMIORead16(volatile void *reg)
+{
+    ULONG v;
+
+    __asm__ __volatile__("ldrh %w0, %1" : "=r"(v) : "Q"(*(volatile UWORD *)reg));
+    return v;
+}
+
+static inline ULONG xhciMMIORead32(volatile void *reg)
+{
+    ULONG v;
+
+    __asm__ __volatile__("ldr %w0, %1" : "=r"(v) : "Q"(*(volatile ULONG *)reg));
+    return v;
+}
+
+static inline void xhciMMIOWrite32(volatile void *reg, ULONG v)
+{
+    __asm__ __volatile__("str %w1, %0" : "=Q"(*(volatile ULONG *)reg) : "r"(v));
+}
+#else
+#define xhciMMIORead8(reg)       (*(volatile UBYTE *)(reg))
+#define xhciMMIORead16(reg)      (*(volatile UWORD *)(reg))
+#define xhciMMIORead32(reg)      (*(volatile ULONG *)(reg))
+#define xhciMMIOWrite32(reg, v)  (*(volatile ULONG *)(reg) = (v))
+#endif
+
+/* Little endian register fields */
+#define XHCI_RD8(r)              xhciMMIORead8(&(r))
+#define XHCI_RD16(r)             AROS_LE2WORD(xhciMMIORead16(&(r)))
+#define XHCI_RD32(r)             AROS_LE2LONG(xhciMMIORead32(&(r)))
+#define XHCI_WR32(r, v)          xhciMMIOWrite32(&(r), AROS_LONG2LE(v))
 #endif /* XHCICHIP_H */
