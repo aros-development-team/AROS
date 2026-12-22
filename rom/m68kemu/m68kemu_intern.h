@@ -318,8 +318,10 @@ struct M68KEmuContext
         struct IORequest *native;
         UBYTE kind;
         BOOL pending;
-        /* A native operation or its final reply is outstanding. */
+        /* A native operation or a reply (including a local one) is outstanding. */
         BOOL queued;
+        /* Native result collected without copying it to the program. */
+        BOOL result_pending;
         /* Native I/O wait, or the independent copy-out hold. */
         BOOL waiting;
         /* True while the bridge holds this request across a call that can

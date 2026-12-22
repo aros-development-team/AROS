@@ -76,7 +76,7 @@ struct M68KIoMap {
     struct IORequest *native;
     struct MsgPort *ownport;
     ULONG kind;
-    BOOL pending, queued, waiting, draining, close_deferred, lost_process_port;
+    BOOL pending, queued, result_pending, waiting, draining, close_deferred, lost_process_port;
     BOOL retry_reply_port;
     struct Task *submitter;
     struct Task *departed;
@@ -103,7 +103,8 @@ static const struct M68KThunkEntry dev_console_tab[3];
 static struct Device g_console_dev;
 static struct Device g_timer_dev;
 static struct Unit   g_unit;
-static struct MsgPort g_port;
+/* Heap storage: the open path may free a port it owns, never this one. */
+static struct MsgPort *g_port;
 static struct Task g_task;
 static BYTE g_next_open_err = 0;
 static BOOL g_next_null_device = FALSE;
@@ -149,7 +150,13 @@ static void io_port_task(struct MsgPort *p, struct Task *t) { (void)p; (void)t; 
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *slot)
 { (void)ctx; (void)slot; }
 static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG mp, BOOL *own)
-{ (void)ctx; (void)mp; *own = FALSE; return &g_port; }
+{
+    (void)ctx; (void)mp;
+    *own = FALSE;
+    if (!g_port)
+        g_port = calloc(1, sizeof(*g_port));
+    return g_port;
+}
 static struct M68KIoMap *io_open_slot(struct M68KEmuContext *ctx, ULONG mio)
 {
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)

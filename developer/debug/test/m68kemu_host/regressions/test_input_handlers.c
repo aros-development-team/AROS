@@ -494,6 +494,8 @@ static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG addr, ULONG bytes
     --guest_blocks;
 }
 
+static void (*control_peer)(void);
+
 static LONG DoIO(struct IORequest *io)
 {
     struct Interrupt *handler = ((struct IOStdReq *)io)->io_Data;
@@ -503,6 +505,8 @@ static LONG DoIO(struct IORequest *io)
           "handler command borrows the open on a reply port owned by its caller");
     if (context->gil.owner == current)
         ++controls_with_gil;
+    if (control_peer)
+        control_peer();
     if (dispatch_before_control)
         forward(context, &control_event);
     if (io->io_Command == IND_ADDHANDLER)
@@ -800,6 +804,15 @@ static void io_release(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 }
 
 #include "input_bridge.inc"
+
+static void wait_during_control(void)
+{
+    struct CPU cpu = {{0, OTHER_REQUEST}, {0}};
+    control_peer = NULL;
+    check(context->ioreqs[1].waiting && !context->ioreqs[1].queued &&
+          !m68k_CheckIO(context, &cpu) && (LONG)m68k_WaitIO(context, &cpu) == IOERR_NOCMD,
+          "a peer cannot see or collect an open's handler command before it posts");
+}
 
 static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
 {
@@ -1576,12 +1589,16 @@ int main(void)
     cpu.a[1] = OTHER_REQUEST;
     m68k_write16(&ctx, OTHER_REQUEST + IO_COMMAND, IND_ADDHANDLER);
     m68k_write32(&ctx, OTHER_REQUEST + IO_DATA, SECOND);
+    control_peer = wait_during_control;
     m68k_SendIO(&ctx, &cpu);
+    check(!control_peer && !ctx.ioreqs[1].waiting, "the control released its mark");
     check(handler_count == 2 && handlers[0]->is_Node.ln_Pri == 20 && handlers[1]->is_Node.ln_Pri == -15,
           "native device sees both priorities and runs the higher one first");
-    check(!IsMsgPortEmpty(&port) && m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST &&
-          m68k_WaitIO(&ctx, &cpu) == 0 && IsMsgPortEmpty(&port),
-          "SendIO queues a completion consumable by CheckIO and WaitIO");
+    check(ctx.ioreqs[1].queued && !IsMsgPortEmpty(&port) &&
+          m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST && ctx.ioreqs[1].queued,
+          "CheckIO leaves the posted handler reply for collection");
+    check(m68k_WaitIO(&ctx, &cpu) == 0 && !ctx.ioreqs[1].queued && IsMsgPortEmpty(&port),
+          "WaitIO collects the handler reply and clears queued");
 
     check_key_conversion(&ctx);
 
@@ -1611,17 +1628,31 @@ int main(void)
     m68k_write32(&ctx, REQUEST + IO_DATA, FIRST);
     mem[REQUEST + IO_FLAGS] = IOF_QUICK;
     dev_BeginIO(&ctx, &cpu);
-    check(handler_count == 1 && IsMsgPortEmpty(&port), "quick BeginIO registers and completes without a reply");
+    check(handler_count == 1 && !ctx.ioreqs[0].queued && IsMsgPortEmpty(&port),
+          "quick BeginIO registers and completes without a reply");
 
     m68k_write32(&ctx, REQUEST + IO_DATA, SECOND);
     m68k_SendIO(&ctx, &cpu);
     reply = GetMsg(&port);
-    check(reply && m68k_ioreq_getmsg(&ctx, reply) == REQUEST,
-          "GetMsg returns the handler command reply");
+    check(reply && m68k_ioreq_getmsg(&ctx, reply) == REQUEST && !ctx.ioreqs[0].queued,
+          "GetMsg collects the handler command reply and clears queued");
     ReplyMsg(&second_reply);
     m68k_CloseDevice(&ctx, &cpu);
     check(handler_count == 0 && closes == 1, "CloseDevice withdraws its handlers before closing");
     check(GetMsg(&port) == &second_reply, "CloseDevice preserves the next reply after GetMsg");
+
+    open_request(&ctx, REQUEST, 0, &port);
+    m68k_write16(&ctx, REQUEST + IO_COMMAND, IND_REMHANDLER);
+    m68k_SendIO(&ctx, &cpu);
+    check((BYTE)mem[REQUEST + IO_ERROR] == IOERR_BADADDRESS && ctx.ioreqs[0].queued &&
+          port.mp_MsgList.lh_Head == &ctx.ioreqs[0].native->io_Message.mn_Node,
+          "a failed handler command also posts a reply");
+    ReplyMsg(&second_reply);
+    m68k_CloseDevice(&ctx, &cpu);
+    check(closes == 2 && !ctx.ioreqs[0].native && mem[REQUEST + IO_MSGTYPE] == NT_FREEMSG &&
+          port.mp_MsgList.lh_Head == &second_reply.mn_Node &&
+          GetMsg(&port) == &second_reply && IsMsgPortEmpty(&port),
+          "close collects the outstanding handler reply and preserves the next message");
 
     cpu.a[1] = OTHER_REQUEST;
     check(control(&ctx, &cpu, IND_ADDHANDLER, SECOND) == 0 && handler_count == 1,

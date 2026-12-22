@@ -517,18 +517,25 @@ static IPTR probe_irq(M68KEmuContext *ctx, void *cpu)
 static void immediate_waits(M68KEmuContext *ctx, void *cpu)
 {
     auto *io = host.program;
+    auto &slot = ctx->ioreqs[0];
+    slot.pending = slot.queued = TRUE;
+    slot.submitter = child_task;
     io->io_Flags = IOF_QUICK;
     io->io_Error = IOERR_NOCMD;
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
     const LONG quick = static_cast<LONG>(m68k_WaitIO(ctx, cpu));
     assert(quick == IOERR_NOCMD);
     assert(ctx->mem[TIMER_IO + IO_FLAGS] == IOF_QUICK && !host.collections);
+    assert(!slot.pending && !slot.queued && !slot.submitter);
 
+    slot.pending = slot.queued = TRUE;
+    slot.submitter = child_task;
     io->io_Flags = 0;
     timer_reply(io);
     child_task->tc_SigRecvd |= REPLY_SIG;
     const LONG completed = static_cast<LONG>(m68k_WaitIO(ctx, cpu));
     assert(completed == IOERR_NOCMD);
+    assert(!slot.pending && !slot.queued && !slot.submitter);
     assert(host.collections == 1 && (child_task->tc_SigRecvd & REPLY_SIG));
     assert(!host.waits && host.irq_times.empty() && host.now == CLOCK_START);
     child_task->tc_SigRecvd &= ~REPLY_SIG;

@@ -3273,9 +3273,25 @@ the close drain lock drop without calling `WaitIO()` on the lost port; and
 a peer collecting a request before Process exit sets `lost_process_port`).
 A nested timer `WaitIO()` cannot take the outer waiter's slot. A peer
 `GetMsg()` during collection leaves no reply for a second removal.
-A stopped timer `DoIO()` clears its waiting mark without copying out the result.
-`test-input-handlers` covers `CloseDevice()` on `input.device`, including
-handler removal and linked handler replies. Cleanup leaves the binding and
+The idle request cases cover unmapped and open requests, `WaitIO()` after
+`CheckIO()`, and another wait after collection with `WaitIO()` or `GetMsg()`.
+They reopen `input.device` with `IND_ADDHANDLER` or `IND_REMHANDLER` still
+set, then submit that command to check that a posted reply remains
+collectible. The fixture uses `input_handler_complete()` to post the reply.
+A release hook checks the quick flag and node type visible to a peer
+between a quick console write and native `DoIO()`.
+A peer calls `WaitIO()` after a child exit drain, a stopped `WaitIO()`
+and a stopped timer `DoIO()`. Each case checks that the program receives
+the native result without a second removal. If the child already polled
+the result, its exit leaves fields the peer prepared alone.
+On an original audio request, a peer receives the native error after a
+stopped wait while the program fields stay unchanged.
+
+`test-input-handlers` covers quick completion, collection with `WaitIO()`
+and `GetMsg()`, and `CloseDevice()` with an uncollected error reply
+followed by an unrelated message. A peer tries to poll and wait during
+registration.
+Automatic cleanup leaves the binding and
 links of a possible input handler reply untouched, including a linked reply,
 a reopened request with an old command and a reply already taken by a native
 consumer. As before, a handler reply still queued on a 68k child's Process

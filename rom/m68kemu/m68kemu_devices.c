@@ -189,6 +189,7 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
         if (ctx->ioreqs[i].native == native) break;
     if (i == M68KEMU_MAX_IOREQS) return;
     ctx->ioreqs[i].pending = FALSE;
+    ctx->ioreqs[i].result_pending = FALSE;
     ctx->mem[a + IO_ERROR] = (UBYTE)io->io_Error;
     ctx->mem[a + IO_FLAGS] = io->io_Flags;
     if (ctx->ioreqs[i].kind == DEV_TIMER)
@@ -651,6 +652,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             io_refresh_reply_port(ctx, m);
         if (!m->native->io_Message.mn_ReplyPort)
             return NULL;
+        m->result_pending = FALSE;
         io_slot_done(ctx, m);
         return m;
     }
@@ -684,6 +686,9 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             return NULL;
         m->audio_owner = owner;
         m->native->io_Device = owner->native->io_Device;
+        m->queued = FALSE;
+        m->submitter = NULL;
+        m->result_pending = FALSE;
         io_slot_done(ctx, m);
         return m;
     }
@@ -708,6 +713,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
         return NULL;
     }
     m->kind = DEV_AUDIO;
+    m->result_pending = FALSE;
     m->pending = FALSE;
     m->queued = FALSE;
     m->waiting = FALSE;
@@ -1086,6 +1092,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->kind = kind;
     slot->pending = FALSE;
     slot->queued = FALSE;
+    slot->result_pending = FALSE;
     slot->waiting = FALSE;
     slot->draining = FALSE;
     slot->close_deferred = FALSE;
@@ -1238,8 +1245,6 @@ collected:
         m68k_gil_obtain(ctx);
     if (stop && __atomic_load_n(stop, __ATOMIC_RELAXED) && m->native == io && m->m68k == addr)
     {
-        /* Collection has happened, even though the stopped task skips copy-out. */
-        m->pending = FALSE;
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
     }
     return err;
@@ -1400,8 +1405,8 @@ static BOOL port_targets_other(const struct MsgPort *rp, struct Task *task,
            rp->mp_SigTask && rp->mp_SigTask != task;
 }
 
-/* Handler controls bypass queued accounting. The message type alone
-   cannot tell whether there is still a reply linked on the port. */
+/* Automatic cleanup cannot tell whether a native consumer has taken a
+   handler reply. Leave even a possible reply and its port intact. */
 static BOOL input_reply_may_be_linked(const struct M68KIoMap *m)
 {
     return input_handler_command(m) && m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG;
@@ -1521,7 +1526,12 @@ static BOOL io_drain_bounded(struct M68KEmuContext *ctx, struct M68KIoMap *m,
                         m68k_write32(ctx, addr + IOA_DATA, m68k_ioreq_of(ctx, audio->ioa_Data));
                 }
             }
-            else if (!task && release_gil)
+            else if (task)
+            {
+                /* CheckIO can have published a polled reply already. */
+                m->result_pending = m->pending;
+            }
+            else if (release_gil)
             {
                 m68k_ioreq_out(ctx, io);
                 if (m68k_in_mem(ctx, addr, IO_MSGTYPE + 1))
@@ -1683,7 +1693,10 @@ BOOL m68k_devices_busy(const struct M68KEmuContext *ctx)
     {
         const struct M68KIoMap *m = &ctx->ioreqs[i];
 
-        if (m->native && (m->queued || m->waiting || m->draining || m->lost_process_port))
+        /* A handler control has already finished using the program's memory
+           when it posts its reply. */
+        if (m->native && (m->waiting || m->draining || m->lost_process_port ||
+                          (m->queued && !input_handler_command(m))))
             return TRUE;
     }
     return FALSE;
@@ -1806,11 +1819,11 @@ IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
         if (m->native != io || m->m68k != addr)
             return 0;
     }
-    /* A reply nobody took is still on its port. Take it off first. */
-    if ((m->queued || input_handler_command(m)) &&
-        io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+    if (m->queued && io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
     {
         WaitIO(io);
+        m->queued = FALSE;
+        m->submitter = NULL;
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         m68k_ioreq_out(ctx, io);
         if (m68k_in_mem(ctx, addr, IO_MSGTYPE + 1))
@@ -2448,7 +2461,10 @@ static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap 
         io->io_Flags = flags;
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         if (!(flags & IOF_QUICK))
+        {
+            m->queued = TRUE;
             ReplyMsg(&io->io_Message);
+        }
         m68k_ioreq_out(ctx, io);
     }
     ReleaseSemaphore(&ctx->input_control);
@@ -2467,7 +2483,13 @@ static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE
 
     if (input_handler_command(m))
     {
+        struct IORequest *io = m->native;
+
+        /* A peer must not reuse the request while the control drops the lock. */
+        m->waiting = TRUE;
         input_handler_complete(ctx, m, flags);
+        if (m->native == io && m->m68k == a)
+            m->waiting = FALSE;
         return TRUE;
     }
     if (m->kind != DEV_INPUT || m->native->io_Command != IND_WRITEEVENT)
@@ -2493,6 +2515,10 @@ static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE
 static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
+    /* Match Exec before a peer close can see the waiting mark. An old
+       NT_MESSAGE without IOF_QUICK would look like abortable work. */
+    io->io_Flags = IOF_QUICK;
+    io->io_Message.mn_Node.ln_Type = 0;
     if (m->kind != DEV_TIMER)
     {
         m68k_gil_release(ctx);
@@ -2507,8 +2533,6 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
        must wait for that request without starting another one. */
     ULONG addr = m->m68k;
 
-    io->io_Flags = IOF_QUICK;
-    io->io_Message.mn_Node.ln_Type = 0;
     if (!io->io_Device)
         return -1;
     BeginIO(io);
@@ -2555,7 +2579,10 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
             m->queued = FALSE;
             m->submitter = NULL;
             if (m68k_task_removed(ctx))
+            {
+                m->result_pending = !m->audio_owner && m->pending;
                 m->pending = FALSE;
+            }
             else if (m->pending)
                 m68k_ioreq_out(ctx, io);
             if (m->native == io && m->m68k == addr)
@@ -2598,7 +2625,13 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
             m->queued = FALSE;
             m->submitter = NULL;
             if (m68k_task_removed(ctx))
+            {
+                /* Only a timer request is marked pending here, unless it
+                   was quick. A peer's CheckIO that published the result
+                   has cleared the mark. */
+                m->result_pending = m->pending || m->kind != DEV_TIMER || (io->io_Flags & IOF_QUICK);
                 m->pending = FALSE;
+            }
             else
                 m68k_ioreq_out(ctx, io);
             io_slot_done(ctx, m);
@@ -2634,8 +2667,10 @@ IPTR m68k_CheckIO(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
     if (!m || m->lost_process_port) return 0;
     if (m->audio_owner && (m->waiting || m->draining)) return 0;
+    /* A handler control is not done until it posts its reply. */
+    if (m->waiting && !m->queued && input_handler_command(m)) return 0;
     if (!CheckIO(m->native)) return 0;
-    if (m->kind != DEV_AUDIO || m->pending)
+    if (m->pending || (m->kind != DEV_AUDIO && (m->queued || m->result_pending)))
         m68k_ioreq_out(ctx, m->native);
     return m->m68k;
 }
@@ -2655,9 +2690,27 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
         m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         return (IPTR)(LONG)(BYTE)ctx->mem[m->m68k + IO_ERROR];
     }
+    /* OpenDevice and native collection can both leave an unlinked
+       NT_REPLYMSG. CheckIO alone leaves queued set. A stopped waiter
+       or a task-exit drain can leave just the native result. */
+    if (!m->audio_owner && !m->pending && !m->queued && !m->waiting && !m->draining)
+    {
+        if (m->result_pending)
+        {
+            /* A stopped audio wait clears pending. Preserve the native
+               return code without replaying Paula operations. */
+            if (m->kind != DEV_AUDIO && !m68k_task_removed(ctx))
+                m68k_ioreq_out(ctx, m->native);
+            return (IPTR)(LONG)m->native->io_Error;
+        }
+        return (IPTR)(LONG)(BYTE)ctx->mem[addr + IO_ERROR];
+    }
+
     if (input_handler_command(m))
     {
-        /* Handler controls complete before the submission thunk returns. */
+        /* A handler control can still be waiting to post its reply. */
+        if (!m->queued)
+            return (IPTR)(LONG)IOERR_NOCMD;
         BYTE err = WaitIO(m->native);
         m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         m->queued = FALSE;
@@ -2679,9 +2732,17 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
     BYTE err = (collected) ? io->io_Error : io_wait(ctx, m);
     if (m->native == io && m->m68k == addr)
     {
+        BOOL stopped = m68k_task_removed(ctx);
         m->queued = FALSE;
         m->submitter = NULL;
-        if (!m68k_task_removed(ctx) && (m->kind != DEV_AUDIO || m->pending))
+        if (stopped)
+        {
+            /* Collection has happened, even though the stopped task skips
+               copy-out. Another task's CheckIO can have published already. */
+            m->result_pending = !m->audio_owner && m->pending;
+            m->pending = FALSE;
+        }
+        else if (m->kind != DEV_AUDIO || m->pending)
             m68k_ioreq_out(ctx, io);
         if (m->native == io && m->m68k == addr)
         {

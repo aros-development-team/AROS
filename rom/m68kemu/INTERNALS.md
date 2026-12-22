@@ -2142,14 +2142,19 @@ stay at their original guest addresses. The table is freed at context teardown.
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
-(`struct M68KIoMap { m68k, native, kind, pending, queued, waiting, draining,
-close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
+(`struct M68KIoMap { m68k, native, kind, pending, queued, result_pending,
+waiting, draining, close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
 audio_owner }`).
-Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
-`tr_time`, the `IOAudio` fields, or `io_Actual/io_Length/io_Data/io_Offset`) and out after
-it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
-audio key and length). A runner stopped during native `DoIO()` or `WaitIO()`
+Before each call `io_in()` copies `io_Command`,
+`io_Flags` and, according to the kind, `tr_time`, the `IOAudio` fields or
+`io_Actual/io_Length/io_Data/io_Offset`. After the call `m68k_ioreq_out()`
+copies back `io_Error`, `io_Flags` and the count, time or audio key and
+length. A runner stopped during native `DoIO()` or `WaitIO()`
 skips the result copy on return and clears pending on the matching binding.
+Before releasing the program lock for native `DoIO()`, the bridge sets
+`IOF_QUICK` and clears the node type. A peer closing the device then sees
+no abortable operation left over from an earlier quick completion.
+
 For an `IOStdReq`, a device that rejects a command such as `NSCMD_DEVICEQUERY`
 by setting only `io_Error` leaves the program's count intact. If the device
 sets `io_Actual` even on error, the program receives that value. The device
@@ -2275,6 +2280,30 @@ A request with a NULL guest reply port owns a private native queue. During
 `SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
 For asynchronous replies, `WaitIO` checks completion with the guest lock
 released and calls native `WaitIO` to remove the completed reply.
+
+On an idle open, `WaitIO()` returns the program's signed `io_Error` at
+once. This also applies after collection with `GetMsg()` or `WaitIO()`.
+An idle `CheckIO()` returns the address without overwriting fields prepared
+for the next submission.
+A non-audio task-exit drain or a stopped non-audio waiter can collect the
+reply without copying out the result. The slot then has `result_pending`
+set. A surviving task's `WaitIO()` copies the native result and returns
+its error without another removal, even when a stopped timer `DoIO()`
+left the node typed `NT_REPLYMSG`. Copy-out (including through `CheckIO()`)
+clears the mark, and collecting that reply later does not set it again.
+A new submission discards the previous result.
+If a stopped waiter skips copy-out on an original audio request,
+`result_pending` preserves the native error for later waits until reuse.
+These waits leave the program fields and Paula state alone.
+
+Reopening `input.device` can leave a handler command and an unlinked
+`NT_REPLYMSG` on the native request. The open stays marked `waiting`
+while a handler control releases the program lock. During that interval,
+before the control posts its reply, a peer's `CheckIO()` returns NULL and
+its `WaitIO()` returns `IOERR_NOCMD`. A non-quick handler control sets
+`queued` before posting its reply. `CheckIO()` can clear `pending` while
+`queued` still reserves the reply for collection. A completed handler
+reply alone does not retain the program arena.
 
 `OpenDevice` does not follow a non-zero `mn_ReplyPort` that is not 34 bytes
 inside the program's memory: a program may store the port only after the
@@ -2421,14 +2450,19 @@ m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idl
                                           timer waits: service interrupts while pending
                                           lock released around the native call
                                           io_out unless stopped during the wait
-                                          WaitIO: IOERR_NOCMD on a retained Process binding
-                                          or a timer request with an active waiter
+                                          WaitIO returns IOERR_NOCMD if unmapped, retained on
+                                          a departed Process port or already waiting on a timer
+                                          Idle open returns the program's signed io_Error
+                                          A peer gets the saved non-audio result after a task
+                                          drain or stopped wait, without another removal
+                                          After a stopped wait on an audio original, a peer
+                                          gets the native error without audio copy-out
 m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
                                           call; io_out at once for IOF_QUICK
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
                                           or retained on a departed Process port;
                                           otherwise returns the m68k request (io_out for
-                                          non-audio requests or pending audio results)
+                                          non-idle non-audio requests or pending audio results)
 m68k: AbortIO                             only for a request in flight; Exec skips draining audio
                                           copies and bindings retained on a departed Process port
                                           Returns zero even if native audio refuses the abort.
