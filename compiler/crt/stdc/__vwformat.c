@@ -41,7 +41,7 @@
 #define FMTPRINTF_TOLOWER(c)    towlower(c)
 #define FMTPRINTF_OUT(c,ctx)  do                            \
                 { if((*outwc)((wchar_t)(c),data)==WEOF) \
-                    return outcount;                        \
+                    return -1;                              \
                   outcount++;                               \
                 }while(0)
 
@@ -69,7 +69,7 @@
                  the outwc() callback function.
         outwc  - A callback function invoked for each wide character to output.
                  The callback receives the character and the data pointer.
-                 It should return EOF on error or a positive value on success.
+                 It should return WEOF on error or any other value on success.
         format - A wide-character printf() format string containing
                  formatting directives.
         args   - A va_list containing the arguments for the format string.
