@@ -139,6 +139,8 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     struct IORequest *io = m->native;
     ULONG a = m->m68k;
     io->io_Flags   = ctx->mem[a + IO_FLAGS];
+    /* input.device replies to some commands without setting an error. */
+    io->io_Error   = 0;
     if (m->kind == DEV_TIMER)
     {
         struct timerequest *tr = (struct timerequest *)io;

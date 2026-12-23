@@ -521,7 +521,9 @@ static void BeginIO(struct IORequest *io)
         freed_io_calls++;
     begins++;
     last_begin = io;
-    io->io_Error = 0;
+    /* The input.device commands used here leave the error alone. */
+    if (dev != INPUT)
+        io->io_Error = 0;
     if ((dev == TIMER && io->io_Command == TR_ADDREQUEST) ||
         (dev != TIMER && io->io_Command == read_command(dev) && reads_wait))
     {
@@ -1558,6 +1560,21 @@ static void test_other_kinds(void)
     finish(&ctx, "standard copies leave nothing behind");
 }
 
+static void test_input_error(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, INPUT, REQ, 0, PORT), "open input.device");
+    io_find(&ctx, REQ)->native->io_Error = IOERR_BADADDRESS;
+    command(&ctx, REQ, CMD_START);
+    CHECK(!do_io(&ctx, &cpu, REQ) && !memory[REQ + IO_ERROR],
+          "an earlier error is not returned for a command that succeeds");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "input request released");
+}
+
 static void test_table_pressure(void)
 {
     struct M68KEmuContext ctx;
@@ -1658,6 +1675,7 @@ int main(void)
     test_copy_during_close();
     test_peer_takes_awaited_reply();
     test_other_kinds();
+    test_input_error();
     test_table_pressure();
     printf("io_copied_requests: %u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
