@@ -587,13 +587,12 @@ static int dev_load(menu_t *self, boot_dev_t *dev)
 	char *buffer;
 	int buffer_length;
 	buffer = malloc(16 * 0x1000);
-	/* legacy iso files or other systems may have menu.lst still  */
-	/* at other locations, test AROS' standard location first     */
-	if ((buffer_length = dev->load_file(dev, "boot/sam440/menu.lst", buffer)) > 0 ||
-	    (buffer_length = dev->load_file(dev, "menu.lst", buffer)) > 0 ||
-	    (buffer_length = dev->load_file(dev, "boot/menu.lst", buffer)) > 0)
+	if ((buffer_length = dev->load_file(dev, "menu.lst", buffer)) > 0)
 		n += fsm(buffer, buffer_length, self);
-	else if ((buffer_length = dev->load_file(dev, "Kickstart/Kicklayout", buffer)) > 0)
+	else if ((buffer_length = dev->load_file(dev, "boot/menu.lst", buffer)) > 0)
+		n += fsm(buffer, buffer_length, self);
+	else if ((buffer_length = dev->load_file(dev, "Kickstart/Kicklayout",
+					    buffer)) > 0)
 		n += kick_fsm(buffer, buffer_length, self);
 	free(buffer);
 	return n;
