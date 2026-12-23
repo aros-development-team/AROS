@@ -40,7 +40,7 @@
 #define GICC_CTLR   0x000
 #define GICC_PMR    0x004
 
-#define GIC400_MAXCPUS  4
+#define GIC400_MAXCPUS  8
 
 static uintptr_t gic_dist;
 static uintptr_t gic_cpuif;
