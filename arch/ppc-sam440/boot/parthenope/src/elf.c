@@ -230,8 +230,8 @@ int load_elf_file(const char *name, void *file)
 
 	/* Check the header of ELF file */
 	if (!check_header(eh)) {
-		printf("[BOOT] ELF header invalid in %s\n", name);
-		return NO_ERROR; /* the caller decides if it is an error or not */
+		printf("[BOOT] ELF header invalid\n");
+		return 0;
 	}
 
 	sh = (struct sheader *)((unsigned long)file + eh->shoff);
@@ -267,7 +267,7 @@ int load_elf_file(const char *name, void *file)
 			if (!sh[i].addr
 			    || !relocate(eh, sh, i,
 					 KERNEL_VIRT_BASE - KERNEL_PHYS_BASE)) {
-				return ERROR_LOAD_ERROR;
+				return 0;
 			}
 		}
 	}
