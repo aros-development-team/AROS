@@ -296,7 +296,7 @@ static void testMODLIB_REFUSALS(void)
        (flags & NCMMF_STARTED) && !(flags & NCMMF_LIBRARY)) {
         CU_ASSERT_EQUAL(module_cmd(NCMD_MODULE_UNLOAD, "admin", NULL, &flags, NULL), EPERM);
     } else
-        printf("SKIP a module of the stack program is not unloaded: no such module in this build\n");
+        ST_SKIP_PART("no module is part of the stack program in this build: its refusal is not tested");
 }
 
 /*

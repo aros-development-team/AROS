@@ -66,7 +66,7 @@ static int bound_any(int type, unsigned short *port)
     return s;
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no link-local - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no link-local"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

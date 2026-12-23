@@ -42,7 +42,7 @@ static int ready;
 
 #define LIFETIME    30
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface or server - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface or server"); return; } } while (0)
 
 static int index_of(const char *name, unsigned *index)
 {
@@ -248,7 +248,7 @@ void testRDNSS_DHCP(void)
 {
     NEED_IF();
     if (MiamiBase == NULL) {
-        CU_PASS("miami.library not available - skipping");
+        ST_SKIP("miami.library not available");
         return;
     }
     ra_begin();
@@ -290,7 +290,7 @@ void testRDNSS_LOCK_HELD(void)
 {
     NEED_IF();
     if (MiamiBase == NULL) {
-        CU_PASS("miami.library not available - skipping");
+        ST_SKIP("miami.library not available");
         return;
     }
     ClearDynDomain();                   /* holds it until EndDynDomain() */

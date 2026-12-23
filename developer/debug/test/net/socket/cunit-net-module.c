@@ -386,8 +386,8 @@ static int packet_missing(void)
         err = Errno();
     CloseSocket(s);
     if (r != 0) {
-        printf("\n    the packet services cannot be had here (errno %ld): not tested",
-               (long)err);
+        printf("\n    errno %ld", (long)err);
+        ST_SKIP("the packet services cannot be had here");
         CU_ASSERT_EQUAL(err, ENOENT);
         return 1;
     }
@@ -413,7 +413,7 @@ static int filter_in_use(void)
     struct ipf_state st;
 
     if (packet_started() && filter_state(&st) == 0 && (st.enabled || st.rule_count != 0)) {
-        printf("\n    the filter is in use here: not tested");
+        ST_SKIP("the filter is in use here");
         return 1;
     }
     return 0;

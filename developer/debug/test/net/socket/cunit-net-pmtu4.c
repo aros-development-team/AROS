@@ -176,7 +176,7 @@ static unsigned long now(void)
     return (unsigned long)time(NULL);
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 
@@ -278,7 +278,7 @@ void testPMTU4_TCP_DF(void)
     }
     CloseSocket(s);
     if (!seen) {
-        CU_PASS("no SYN seen (the neighbour did not answer ARP) - skipping");
+        ST_SKIP("no SYN seen (the neighbour did not answer ARP)");
         return;
     }
     CU_ASSERT(df);

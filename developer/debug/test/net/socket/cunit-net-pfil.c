@@ -220,7 +220,7 @@ static void testPFIL_ARP(void)
     char b = 'x';
 
     if (!first_lan(ifname, &addr, &mask)) {
-        printf("\n    no interface but the loopback has an IPv4 address: ARP not tested");
+        ST_SKIP("no interface but the loopback has an IPv4 address");
         return;
     }
     peer = (addr & mask) | htonl(1);

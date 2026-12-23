@@ -255,7 +255,7 @@ static unsigned long now(void)
     return (unsigned long)time(NULL);
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 
@@ -380,7 +380,7 @@ void testPMTU6_TWO_LINKS(void)
 
     NEED_IF();
     if (ifindex2 == 0 || IN6_IS_ADDR_UNSPECIFIED(&linklocal2)) {
-        CU_PASS("no second interface with a link-local address - skipping");
+        ST_SKIP("no second interface with a link-local address");
         return;
     }
     snprintf(ll, sizeof(ll), "fe80::4d54:d:%x", (unsigned)((now() + n++) & 0xffff));
