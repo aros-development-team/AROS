@@ -222,6 +222,11 @@ IPTR gm_input(Class *cl, Object *obj, struct gpInput *msg)
    struct InputEvent *ie = msg->gpi_IEvent;
    IPTR rv;
 
+   /* GM_GOACTIVE may have no triggering event (ActivateGadget()).
+    * This pointer-only navigator cannot activate without one. */
+   if(ie == NULL)
+      return GMR_NOREUSE;
+
    if(ie->ie_Class == IECLASS_RAWMOUSE)
    {
       INSTDATA;
@@ -229,59 +234,81 @@ IPTR gm_input(Class *cl, Object *obj, struct gpInput *msg)
       LONG width  = data->nd_Width + data->nd_XDistance;
       LONG mx     = msg->gpi_Mouse.X;
       LONG my     = msg->gpi_Mouse.Y;
-      LONG bt     = mx / ((width) ? width : 1);
+      LONG bt     = -1;
       LONG btx    = data->nd_Pressed * width;
-
-      struct NavigatorButton *button = &data->nd_Buttons[bt];
+      ULONG command = 0;
       BOOL domethod = FALSE;
+
+      /* Mouse coordinates can lie outside the gadget while it is active.
+       * Never form a button pointer from an unchecked coordinate. */
+      if(width > 0 && mx >= 0)
+      {
+         LONG index = mx / width;
+         if(index < data->nd_NumButtons)
+            bt = index;
+      }
 
       switch(ie->ie_Code)
       {
       case LBUTTON_UP:
-	 if(data->nd_Selected != -1)
-	 {
-	    button->nb_Flags &= ~NBF_SELECTED;
+         if(data->nd_Selected >= 0 && data->nd_Selected < data->nd_NumButtons)
+         {
+            LONG selected = data->nd_Selected;
+            struct NavigatorButton *button = &data->nd_Buttons[selected];
 
-	    gi_draw_button(cl,obj,msg->gpi_GInfo,data->nd_Pressed);
+            button->nb_Flags &= ~NBF_SELECTED;
+            gi_draw_button(cl, obj, msg->gpi_GInfo, selected);
 
-	    domethod = TRUE;
-	    data->nd_Selected = -1;
-#ifndef __AROS__ /* debug output requires sysbase */
-	    DB(("should do action for button : %ld\n",data->nd_Pressed));
-#endif
-	 }
-	 rv = GMR_NOREUSE;
-	 break;
+            /* A release outside the selected button cancels the press.
+             * The command always belongs to the selected button, not to
+             * the pointer's possibly different release coordinate. */
+            if(bt == selected && my > 0 && my < data->nd_Height &&
+               mx > selected * width && mx < selected * width + data->nd_Width &&
+               !(button->nb_Flags & NBF_DISABLED))
+            {
+               command = button->nb_Command;
+               domethod = TRUE;
+            }
+         }
+         data->nd_Selected = -1;
+         data->nd_Pressed = -1;
+         rv = GMR_NOREUSE;
+         break;
       case LBUTTON_DOWN:
-	 data->nd_Pressed = bt;
-	 btx = bt * width;
+         data->nd_Pressed = bt;
+         btx = bt * width;
+         /* fall through: select a valid pressed button */
       default:
-	 if(my > 0   && my < data->nd_Height &&
-	    mx > btx && mx < btx + data->nd_Width &&
-	    bt < data->nd_NumButtons)
-	 {
-	    if(bt != data->nd_Selected && !(data->nd_Buttons[bt].nb_Flags & NBF_DISABLED))
-	    {
-	       button->nb_Flags |= NBF_SELECTED;
-	       gi_draw_button(cl,obj,msg->gpi_GInfo,bt);
-	       data->nd_Selected = bt;
-	    }
-	 } else if(data->nd_Selected != -1)
-	 {
-	    data->nd_Buttons[data->nd_Pressed].nb_Flags &= ~NBF_SELECTED;
-	    gi_draw_button(cl,obj,msg->gpi_GInfo,data->nd_Pressed);
-	    data->nd_Selected = -1;
-	 }
-	 rv = GMR_MEACTIVE;
+         if(bt >= 0 && data->nd_Pressed >= 0 && bt == data->nd_Pressed &&
+            my > 0 && my < data->nd_Height &&
+            mx > btx && mx < btx + data->nd_Width)
+         {
+            struct NavigatorButton *button = &data->nd_Buttons[bt];
+            if(bt != data->nd_Selected && !(button->nb_Flags & NBF_DISABLED))
+            {
+               button->nb_Flags |= NBF_SELECTED;
+               gi_draw_button(cl, obj, msg->gpi_GInfo, bt);
+               data->nd_Selected = bt;
+            }
+         }
+         else if(data->nd_Selected >= 0 && data->nd_Selected < data->nd_NumButtons)
+         {
+            LONG selected = data->nd_Selected;
+            data->nd_Buttons[selected].nb_Flags &= ~NBF_SELECTED;
+            gi_draw_button(cl, obj, msg->gpi_GInfo, selected);
+            data->nd_Selected = -1;
+         }
+         rv = GMR_MEACTIVE;
       }
 
       if(domethod)
       {
-	 NotifyAttrs(obj,msg->gpi_GInfo,0,
-		     NA_Command, button->nb_Command,
-		     TAG_DONE);
+         NotifyAttrs(obj,msg->gpi_GInfo,0,
+                     NA_Command, command,
+                     TAG_DONE);
       }
-   } else
+   }
+   else
       rv = DoSuperMethodA(cl,obj,(Msg) msg);
 
    return rv;
@@ -294,8 +321,11 @@ IPTR gm_layout(Class *cl, Object *obj, struct gpLayout *msg)
    struct GadgetInfo *ginfo = msg->gpl_GInfo;
    struct IBox *domain;
 
-   if(GetAttr(DTA_Domain, data->nd_Target, (IPTR *) &domain))
-      data->nd_DomainWidth = domain->Width - 1;
+   /* Domain dimensions are signed.  Never turn a zero or negative width
+    * into an unsigned near-64K navigator span.  Keep the previous width if
+    * no domain is available, as before. */
+   if(GetAttr(DTA_Domain, data->nd_Target, (IPTR *) &domain) && domain != NULL)
+      data->nd_DomainWidth = (domain->Width > 1) ? domain->Width - 1 : 0;
 
    /* change left edge according to master object */
    CAST_GAD(obj)->TopEdge  = CAST_GAD(data->nd_Target)->TopEdge;
@@ -379,6 +409,8 @@ ULONG nvm_changestatus(Class *cl,Object *obj,struct npChangeStatus *msg)
 
    for(i = 0; i < msg->np_NumCommands ; i++)
    {
+      /* idx is local to each command; it indexes the button array. */
+      idx = 0;
 #ifndef __AROS__ /* debug output requires sysbase */   
       DB(("change status for %ld\n", msg->np_Commands[i].ns_Command));
 #endif
