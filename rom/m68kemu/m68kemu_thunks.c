@@ -4731,6 +4731,13 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
         if (tag == TAG_MORE) { p = v; continue; }
         if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
         if (tag == TAG_IGNORE) { p += 8; continue; }
+        /* The native shell would call this code on exit, possibly
+           after SystemTagList has returned. Keep the rest of the list. */
+        if (tag == NP_ExitCode || tag == NP_ExitData)
+        {
+            tags[items].ti_Tag = TAG_IGNORE;
+            tags[items].ti_Data = 0;
+        }
         if (tag == SYS_CliNumPtr && !cli_seen)
         {
             caller_cli = v;
@@ -5360,7 +5367,16 @@ static IPTR thunk_dos_StrToDate_m(struct M68KEmuContext *ctx, void *cpu)
     return r;
 }
 
+/* No ScanVarsMsg can be delivered. Return the empty scan result. */
+static IPTR thunk_dos_ScanVars_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_dos[] = {
+    { 1014, thunk_dos_ScanVars_m },
     { 534, thunk_dos_GetArgStr_m },
     { 540, thunk_dos_SetArgStr_m },
     { 546, thunk_dos_FindCliProc_m },
@@ -12153,13 +12169,22 @@ static IPTR thunk_locale_GetLocaleStr_m(struct M68KEmuContext *ctx, void *cpu)
     return native_str_out(ctx, GetLocaleStr(THUNK_A(0) ? THUNK_PTR(0) : NULL, THUNK_D(0)));
 }
 
+/* ParseDate needs a character back from the hook on every call. */
+static IPTR thunk_locale_ParseDate_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return FALSE;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_locale_manual[] = {
     { 60, thunk_locale_FormatDate_m },
     { 66, thunk_locale_FormatString_m },
     { 72, thunk_locale_GetCatalogStr_m },
     { 78, thunk_locale_GetLocaleStr_m },
+    { 162, thunk_locale_ParseDate_m },
 };
-const ULONG m68kemu_thunks_locale_manual_count = 4;
+const ULONG m68kemu_thunks_locale_manual_count = 5;
 
 /* Write the AvailFonts() result in the 68k layout: the count word, the
    records of 10 bytes (14 with a tag pointer), the tag lists on word

@@ -3364,3 +3364,22 @@ a hook address in its `BlankHook`. The constructors must find one of the
 two literal values there, and that of a native screen must stay as it is.
 Without the layers overrides the doubles receive program hooks
 and the generated pointer conversion also changes the value one.
+
+## DOS shell exit and scan hooks and locale date input
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-dos-callbacks
+make -C developer/debug/test/m68kemu_host test-dos-callbacks-sanitize
+```
+
+`run_callbacks.py dos` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The shell double records an asynchronous command, a duplicate stream
+and the task number reply across skipped and chained items. Scan and
+date input must return zero without calling the native functions.
+Without these filters the shell receives both exit tags and
+the scan and parser doubles receive the program's hooks.

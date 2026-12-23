@@ -923,7 +923,7 @@ static IPTR thunk_diskfont_DisposeFontContents(struct M68KEmuContext *ctx, void 
     return 0;
 }
 
-/* ── dos.library (110 thunks) ── */
+/* ── dos.library (109 thunks) ── */
 
 /* -96: DupLock(lock=d1) */
 static IPTR thunk_dos_DupLock(struct M68KEmuContext *ctx, void *cpu)
@@ -1804,15 +1804,6 @@ static IPTR thunk_dos_SetOwner(struct M68KEmuContext *ctx, void *cpu)
     CONST_STRPTR arg_name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_D(1));
     ULONG arg_owner_info = THUNK_D(2);
     return (IPTR)SetOwner(arg_name, arg_owner_info);
-}
-
-/* -1014: ScanVars(hook=d1, flags=d2, userdata=d3) */
-static IPTR thunk_dos_ScanVars(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_hook = THUNK_DPTR(1);
-    ULONG arg_flags = THUNK_D(2);
-    APTR arg_userdata = THUNK_DPTR(3);
-    return (IPTR)ScanVars(arg_hook, arg_flags, arg_userdata);
 }
 
 /* -1176: GetSegListInfo(seglist=d0, taglist=a0) */
@@ -6312,7 +6303,7 @@ static IPTR thunk_layers_IsLayerHiddenBySibling(struct M68KEmuContext *ctx, void
     return (IPTR)IsLayerHiddenBySibling(arg_l, arg_check_invisible);
 }
 
-/* ── locale.library (34 thunks) ── */
+/* ── locale.library (33 thunks) ── */
 
 /* -36: CloseCatalog(catalog=a0) */
 static IPTR thunk_locale_CloseCatalog(struct M68KEmuContext *ctx, void *cpu)
@@ -6491,16 +6482,6 @@ static IPTR thunk_locale_OpenLocale(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR arg_name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(0));
     return m68k_native_out(ctx, (APTR)OpenLocale(arg_name));
-}
-
-/* -162: ParseDate(locale=a0, date=a1, fmtTemplate=a2, getCharFunc=a3) */
-static IPTR thunk_locale_ParseDate(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_locale = THUNK_PTR(0);
-    APTR arg_date = THUNK_PTR(1);
-    CONST_STRPTR arg_fmtTemplate = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(2));
-    APTR arg_getCharFunc = THUNK_PTR(3);
-    return (IPTR)ParseDate(arg_locale, arg_date, arg_fmtTemplate, arg_getCharFunc);
 }
 
 /* -168: LocalePrefsUpdate(locale=a0) */
@@ -7142,12 +7123,11 @@ const struct M68KThunkEntry m68kemu_thunks_dos_gen[] = {
     { 978, thunk_dos_DosGetString },
     { 984, thunk_dos_SameDevice },
     { 996, thunk_dos_SetOwner },
-    { 1014, thunk_dos_ScanVars },
     { 1176, thunk_dos_GetSegListInfo },
     { 1356, thunk_dos_AssignAddToList },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_dos_gen_count = 110;
+const ULONG m68kemu_thunks_dos_gen_count = 109;
 
 const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 96, thunk_exec_FindResident },
@@ -7713,13 +7693,12 @@ const struct M68KThunkEntry m68kemu_thunks_locale_gen[] = {
     { 144, thunk_locale_IsXDigit },
     { 150, thunk_locale_OpenCatalogA },
     { 156, thunk_locale_OpenLocale },
-    { 162, thunk_locale_ParseDate },
     { 168, thunk_locale_LocalePrefsUpdate },
     { 174, thunk_locale_StrConvert },
     { 180, thunk_locale_StrnCmp },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_locale_gen_count = 25;
+const ULONG m68kemu_thunks_locale_gen_count = 24;
 
 const struct M68KThunkEntry m68kemu_thunks_utility_gen[] = {
     { 30, thunk_utility_FindTagItem },
@@ -7790,4 +7769,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 771 auto-generated thunks across 17 libraries */
+/* Total: 769 auto-generated thunks across 17 libraries */

@@ -38,6 +38,8 @@ SKIP_FUNCTIONS = {
     "CreateUpfrontHookLayer", "CreateBehindHookLayer",
     "CreateUpfrontLayerTagList", "CreateBehindLayerTagList",
     "ChangeLayerShape", "CollectPixelsLayer",
+    # DOS and locale input hooks
+    "ScanVars", "ParseDate",
     "AddPort", "AllocMem", "AllocPooled", "AllocVec", "AllocVecPooled",
     "AvailMem", "CacheClearU", "Close", "CloseLibrary", "CloseScreen",
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",

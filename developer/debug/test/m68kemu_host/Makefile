@@ -1664,3 +1664,14 @@ test-layers-callbacks-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)" --sanitize
 
 .PHONY: test-layers-callbacks test-layers-callbacks-sanitize
+
+# DOS shell exit and scan hooks and locale date input.
+test: test-dos-callbacks
+
+test-dos-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)"
+
+test-dos-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)" --sanitize
+
+.PHONY: test-dos-callbacks test-dos-callbacks-sanitize

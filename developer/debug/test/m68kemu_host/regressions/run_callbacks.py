@@ -16,6 +16,7 @@ from run_bitmap_result import extract_function
 VECTORS = {
     'intuition': {'intuition': (606, 858, 912, 924)},
     'layers': {'layers': (36, 42, 186, 192, 198, 204, 216, 222, 234, 240, 270)},
+    'dos': {'dos': (606, 1014), 'locale': (162,)},
 }
 
 
@@ -35,6 +36,7 @@ def constants(root, emu):
         (inc / 'graphics/layersext.h', r'LA_(Dummy|ShapeHook|BackfillHook|Hidden)'),
         (inc / 'graphics/modeid.h', r'BIDTAG_(SourceID|MonitorID|DIPFMustHave|DIPFMustNotHave)'),
         (inc / 'libraries/asl.h', r'ASL_TB|ASLSM_(InitialDisplayID|PropertyFlags|PropertyMask)'),
+        (inc / 'dos/dostags.h', r'NP_(Dummy|CurrentDir|ConsoleTask|ExitCode|ExitData)|SYS_\w+'),
     )
     for path, names in headers:
         for line in path.read_text(encoding='latin-1').splitlines():
@@ -49,6 +51,7 @@ def installed(emu, library):
     registrations = dict(re.findall(
         r'strcmp\(name, "(\w+)\.library"\) == 0\) \{\s+manual = (\w+);'
         r'\s+manual_count = \2_count;', extract_function(manual, 'M68KEmu_OpenLibrary')))
+    registrations['dos'] = 'm68kemu_thunks_dos'  # registered at start
     tables = ((manual, registrations[library]),
               (generated, 'm68kemu_thunks_' + library + '_gen'))
     selected = {}
