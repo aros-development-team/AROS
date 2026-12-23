@@ -657,6 +657,10 @@ static void BeginIO(struct IORequest *io)
     /* The input.device commands used here leave the error alone. */
     if (dev != INPUT)
         io->io_Error = 0;
+    /* The type is set before the request is linked. An abort in between
+       would remove a node that is on no list. */
+    if (dev == CONSOLE && io->io_Command == CMD_READ)
+        CHECK(lock_held, "no peer can abort a console read before it is queued");
     if ((dev == TIMER && io->io_Command == TR_ADDREQUEST) ||
         (dev != TIMER && io->io_Command == read_command(dev) && reads_wait))
     {

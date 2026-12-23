@@ -2165,6 +2165,11 @@ no abortable operation left over from an earlier quick completion.
 After an asynchronous submission the bridge copies `io_Flags` back at
 once, so the program sees that a request the device kept was not quick.
 
+`console.device` types a read `NT_MESSAGE` before it links the request
+to its queue, and an abort in between would unlink a node that is on no
+list. For a synchronous console read the bridge calls the device's
+`BeginIO()` before it releases the program lock, then waits.
+
 For an `IOStdReq`, a device that rejects a command such as `NSCMD_DEVICEQUERY`
 by setting only `io_Error` leaves the program's count intact. If the device
 sets `io_Actual` even on error, the program receives that value. The device
@@ -3118,7 +3123,9 @@ Messages the code prints mark the first group.
   `InputEvent`, so a buffer for one event returns `IOERR_BADLENGTH` and a
   larger one receives native events.
 - `AbortIO()` returns zero whatever the native device answers. Collect the
-  request with `WaitIO()`.
+  request with `WaitIO()`. It does not reach a command that another task
+  runs through `DoIO()`, other than on `timer.device` and `audio.device`.
+  A console read there waits for input or for the device to close.
 - When no 68k device base can be allocated, `OpenDevice()` still succeeds
   and `io_Device` is zero. That request works only through the bridge's
   Exec calls, such as `DoIO()` and `SendIO()`: it has no base for calls
@@ -3380,7 +3387,7 @@ Further limitations visible in the code:
 - `WaitIO()` can return early if another task is still inside `DoIO()` for
   the same request on a device other than `timer.device` and `audio.device`.
   Until the device's `BeginIO()` returns, the quick flag that `DoIO()` set
-  makes the request look complete.
+  makes the request look complete. A console read is not affected.
 - A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.

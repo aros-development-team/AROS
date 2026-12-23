@@ -2298,7 +2298,7 @@ and `CBD_POST` leaves the offset and ID alone.
 
 A second task writes through `DoIO()`, `SendIO()` and a quick `BeginIO()`
 while the first holds the unit. The model device checks that it waits
-without the program lock.
+without the program lock, and that a console read is queued under it.
 
 The runner also takes the request creation, deletion and Remove thunks
 and the native port ownership and destruction functions. Cases cover a

@@ -3136,10 +3136,17 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     io->io_Message.mn_Node.ln_Type = 0;
     if (m->kind != DEV_TIMER)
     {
+        /* console.device types a read NT_MESSAGE before it links it, and
+           an abort in between unlinks it. Let the program lock keep a
+           peer's close out until the read is queued. */
+        const BOOL begun = io->io_Device && m->kind == DEV_CONSOLE && io->io_Command == CMD_READ;
+        if (begun)
+            BeginIO(io);
         m68k_gil_release(ctx);
         if (io->io_Device)
         {
-            BeginIO(io);
+            if (!begun)
+                BeginIO(io);
             io_wait_done(io);
         }
         if (m->ownport)
