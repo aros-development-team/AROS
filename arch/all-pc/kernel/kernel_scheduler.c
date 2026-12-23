@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2017-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2017-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <exec/alerts.h>
@@ -532,6 +532,10 @@ struct Task *core_Dispatch(void)
             AROS_ATOMIC_INC(SysBase->DispCount);
 #endif
             DSCHED(bug("[Kernel:%03u]" DEBUGCOLOR_SET " %s: Launching '%s' @ 0x%p (state %08X)" DEBUGCOLOR_RESET "\n", cpuNo, __func__, newtask->tc_Node.ln_Name, newtask, newtask->tc_State);)
+
+            /* The task's own hook, called with no lock held, as in core_Switch() */
+            if (newtask->tc_Flags & TF_LAUNCH)
+                AROS_UFC1NR(void, newtask->tc_Launch, AROS_UFCA(struct ExecBase *, SysBase, A6));
         }
     }
     else
