@@ -55,7 +55,7 @@ struct Window {
     struct Image *CheckMark;
     struct Screen *WScreen;
 };
-struct NotifyMessage { struct Message nm_ExecMessage; ULONG nm_Class; UWORD nm_Code; };
+struct NotifyMessage { struct Message nm_ExecMessage; ULONG nm_Class; UWORD nm_Code; APTR nm_NReq; };
 #define NOTIFY_CLASS 0x40000000
 #define NOTIFY_CODE 0x1234
 #define PA_SIGNAL 0
@@ -102,6 +102,8 @@ struct M68KEmuContext
     char program_name[16];
     struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_gadmap, num_menumap;
+    struct { APTR nr; ULONG m68k; } notify[1];
+    UWORD num_notify;
 };
 
 static ULONG regs_a[2], regs_d[2];
@@ -190,6 +192,8 @@ static ULONG shadow_create(struct M68KEmuContext *ctx, const struct M68KStructLa
         struct IntuiMessage *im = native;
         memset(ctx->mem + m, 0, 20);
         ctx->mem[m + 8] = im->ExecMessage.mn_Node.ln_Type;
+        m68k_write16(ctx, m + 18, im->ExecMessage.mn_Length);
+        if (layout == &L_NMSG) return m;
         m68k_write32(ctx, m + 20, im->Class);
         m68k_write16(ctx, m + 24, im->Code);
         m68k_write32(ctx, m + 44, 0);
@@ -407,7 +411,6 @@ static ULONG m68k_ioreq_of(const struct M68KEmuContext *ctx, APTR native) { retu
 static ULONG m68k_ioreq_getmsg(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
 static ULONG m68k_msg_from_native(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
 static ULONG m68k_wbstartup_in(const struct M68KEmuContext *ctx, const struct Message *msg) { return 0; }
-static ULONG notifymsg_to_m68k(const struct M68KEmuContext *ctx, const struct NotifyMessage *msg) { return 0; }
 static BOOL m68k_devices_detach_port(const struct M68KEmuContext *ctx, const struct MsgPort *port) { detaches++; return !busy; }
 static BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG mp) { return FALSE; }
 static BOOL strip_detach_window(const struct M68KEmuContext *ctx, const struct Window *w) { return TRUE; }
@@ -814,7 +817,8 @@ static void check_poll(enum PortKind kind)
     ULONG mi = head();
     CHECK(mi != mp + 24 && shadow_lookup(&ctx, mi) == &msg_a && ctx.mem[mi + 8] == NT_MESSAGE &&
           m68k_read32(&ctx, mi + 44) == mw[0] && m68k_read32(&ctx, mi) == mp + 24 &&
-          m68k_read32(&ctx, mi + 4) == mp + 20 && m68k_read32(&ctx, mp + 28) == mi,
+          m68k_read32(&ctx, mi + 4) == mp + 20 && m68k_read32(&ctx, mp + 28) == mi &&
+          m68k_read16(&ctx, mi + 18) == L_IMSG.m68k_size,
           "WaitTOF links the arriving mouse message between the two sentinels");
     CHECK(IsListEmpty(&win[0].UserPort->mp_MsgList) && signals == (1UL << 9),
           "the native head moved and its signal remains set");
@@ -1283,6 +1287,21 @@ static void check_guards(void)
           replies_of(&msg_a) == 1 && replies_of(&msg_b) == 1, "deleting via an alias clears the original list");
 }
 
+static void check_notify(void)
+{
+    struct NotifyMessage nm = { .nm_ExecMessage.mn_Length = sizeof nm, .nm_Class = NOTIFY_CLASS,
+                                .nm_Code = NOTIFY_CODE, .nm_NReq = &nm };
+    reset_ports();
+    ctx.notify[0].nr = &nm;
+    ctx.notify[0].m68k = 0x1234;
+    ctx.num_notify = 1;
+    ULONG mi = notifymsg_to_m68k(&ctx, &nm);
+    CHECK(mi && m68k_read16(&ctx, mi + 18) == L_NMSG.m68k_size && m68k_read32(&ctx, mi + 20) == NOTIFY_CLASS &&
+          m68k_read16(&ctx, mi + 24) == NOTIFY_CODE && m68k_read32(&ctx, mi + 26) == 0x1234,
+          "a notification copy gives its own length");
+    reply_msg(mi);
+}
+
 int main(void)
 {
     ULONG ma, mb, mc, md, me, mf, plain, rp;
@@ -1389,6 +1408,7 @@ int main(void)
     check_guards();
     check_gadget_state();
     check_retry();
+    check_notify();
     check_filter();
     CHECK(!bad_frees && !lock_depth, "balanced native locks and valid frees");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);

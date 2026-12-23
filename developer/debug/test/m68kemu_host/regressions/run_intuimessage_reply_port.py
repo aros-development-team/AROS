@@ -31,7 +31,7 @@ BRIDGE = (('m68kemu_intern.h', ('m68k_write_allowed',)),
           ('m68kemu_thunks.c', (
               'ml_addhead', 'ml_addtail', 'ml_remove', 'ml_slot_ok', 'ml_guest_linked', 'thunk_exec_Remove_m',
               'window_userport_in', 'window_userport_sync', 'm68k_window_shadow', 'program_window_shadow',
-              'idcmp_verify', 'idcmp_take', 'idcmp_program_port', 'idcmp_strip',
+              'notifymsg_to_m68k', 'idcmp_verify', 'idcmp_take', 'idcmp_program_port', 'idcmp_strip',
               'idcmp_restore', 'idcmp_linked', 'idcmp_collected', 'idcmp_head', 'idcmp_retire',
               'idcmp_retire_window', 'idcmp_release_window', 'm68k_idcmp_delete', 'idcmp_publish',
               'thunk_exec_GetMsg', 'thunk_exec_WaitPort', 'thunk_exec_Wait_m', 'thunk_exec_SetSignal',

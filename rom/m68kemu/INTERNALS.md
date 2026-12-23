@@ -2749,9 +2749,10 @@ this mechanism.
    Under the same exclusion as Exec `GetMsg`, `idcmp_take()` takes only
    the native head. The reply port identifies Intuition and `IDCMPWindow`
    identifies the window. Conversion and replies run outside the port lock.
-3. `imsg_to_m68k()` maps the reply port, window and gadget, copies mouse
-   coordinates and timestamps and updates menu state. Outside publication
-   it also copies the gadget and string state back.
+3. `imsg_to_m68k()` sets `mn_Length` to the 52 bytes of the copy, maps the
+   reply port, window and gadget, copies mouse coordinates and timestamps
+   and updates menu state. Outside publication it also copies the gadget
+   and string state back.
    A classic requester's gadgets stay alive while a message naming them
    is being converted for publication or is still published. Publication
    leaves requesters and gadgets for the collection of the message.

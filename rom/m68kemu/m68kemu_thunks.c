@@ -2651,6 +2651,7 @@ static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *imsg)
 
     ULONG mi = shadow_create(ctx, shadow_find_layout("IntuiMessage"), imsg);
     if (!mi) return 0;
+    m68k_write16(ctx, mi + 18, 52);     /* mn_Length: the size of this copy, not the native one */
     m68k_write32(ctx, mi + 14, imsg_reply_port(ctx, imsg->ExecMessage.mn_ReplyPort));
 
     /* IDCMPWindow — reverse lookup for the window shadow */
@@ -2779,6 +2780,7 @@ static ULONG notifymsg_to_m68k(struct M68KEmuContext *ctx, struct NotifyMessage 
     for (UWORD i = 0; i < ctx->num_notify; i++)
         if (ctx->notify[i].nr == nm->nm_NReq)
             mnr = ctx->notify[i].m68k;
+    m68k_write16(ctx, mm + 18, 38);     /* mn_Length: the size of this copy */
     m68k_write32(ctx, mm + 20, nm->nm_Class);
     m68k_write16(ctx, mm + 24, nm->nm_Code);
     m68k_write32(ctx, mm + 26, mnr);

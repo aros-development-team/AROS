@@ -1888,6 +1888,7 @@ the program takes or replies it, and `GT_GetIMsg` must filter it before
 its requester ends. A nearly full table publishes nothing and leaves
 `GetMsg` the last entry. A program port survives a window whose
 `UserPort` was overwritten.
+Input and notification copies give their own length.
 The program clears the second window's `UserPort` while its input is
 still on the native queue, then closes it with or without first calling
 `ModifyIDCMP(window, 0)`. Only the first window's input remains on the
