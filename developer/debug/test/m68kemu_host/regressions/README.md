@@ -2268,7 +2268,9 @@ A copy that timed out on the close of its open works again on an equal
 open made later. A reply that moves to an equal open while the first one
 closes stays queued. An open whose unit gets no handle fails. A copy of a
 timer open can also replace an audio copy that has done no I/O at the
-same address. An input command does not return an earlier error.
+same address. An input command does not return an earlier error, and the
+key repeat intervals reach the device as times, also from a copy with
+only the 40 bytes of a `timerequest` left in program memory.
 
 ## audio-write-start-reply
 

@@ -134,6 +134,14 @@ static BOOL input_handler_command(const struct M68KIoMap *m)
            (m->native->io_Command == IND_ADDHANDLER || m->native->io_Command == IND_REMHANDLER);
 }
 
+/* These two input.device commands take a struct timerequest. */
+static BOOL io_takes_time(const struct M68KIoMap *m)
+{
+    return m->kind == DEV_TIMER ||
+           (m->kind == DEV_INPUT &&
+            (m->native->io_Command == IND_SETTHRESH || m->native->io_Command == IND_SETPERIOD));
+}
+
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
@@ -141,7 +149,7 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     io->io_Flags   = ctx->mem[a + IO_FLAGS];
     /* input.device replies to some commands without setting an error. */
     io->io_Error   = 0;
-    if (m->kind == DEV_TIMER)
+    if (io_takes_time(m))
     {
         struct timerequest *tr = (struct timerequest *)io;
         tr->tr_time.tv_secs  = m68k_read32(ctx, a + IO_ACTUAL);
@@ -200,7 +208,7 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     ctx->ioreqs[i].result_pending = FALSE;
     ctx->mem[a + IO_ERROR] = (UBYTE)io->io_Error;
     ctx->mem[a + IO_FLAGS] = io->io_Flags;
-    if (ctx->ioreqs[i].kind == DEV_TIMER)
+    if (io_takes_time(&ctx->ioreqs[i]))
     {
         struct timerequest *tr = (struct timerequest *)io;
         m68k_write32(ctx, a + IO_ACTUAL, tr->tr_time.tv_secs);
@@ -790,15 +798,17 @@ static BOOL io_copies(struct M68KEmuContext *ctx, const struct M68KIoMap *open, 
    An open that is being closed takes no new copy. */
 static struct M68KIoMap *io_copy_owner(struct M68KEmuContext *ctx, ULONG addr)
 {
-    if ((addr & 1) || !m68k_in_mem(ctx, addr, IO_UNIT + 4) || !m68k_read32(ctx, addr + IO_DEVICE))
+    if ((addr & 1) || !m68k_in_mem(ctx, addr, IO_COMMAND + 2) || !m68k_read32(ctx, addr + IO_DEVICE))
         return NULL;
+    const UWORD cmd = m68k_read16(ctx, addr + IO_COMMAND);
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
     {
         struct M68KIoMap *m = &ctx->ioreqs[i];
 
         if (m->native && m->kind != DEV_AUDIO && !m->copy_owner && !m->close_deferred &&
             io_copies(ctx, m, addr) &&
-            m68k_in_mem(ctx, addr, m->kind == DEV_TIMER ? IO_DATA : IO_OFFSET + 4))
+            m68k_in_mem(ctx, addr, m->kind == DEV_TIMER || (m->kind == DEV_INPUT &&
+                (cmd == IND_SETTHRESH || cmd == IND_SETPERIOD)) ? IO_DATA : IO_OFFSET + 4))
             return m;
     }
     return NULL;

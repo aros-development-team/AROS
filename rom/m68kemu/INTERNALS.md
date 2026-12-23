@@ -2148,8 +2148,10 @@ audio_owner, copy_owner, open_device, open_unit }`).
 For a submission, `io_prepare()` reads `io_Command` and checks it against
 the device kind saved at open. For commands that pass, `io_in()` copies
 `io_Flags` and, according to the kind, `tr_time`, the `IOAudio` fields or
-`io_Actual/io_Length/io_Data/io_Offset`. The native `io_Error` starts at
-zero, since `input.device` leaves it alone for several commands. After the
+`io_Actual/io_Length/io_Data/io_Offset`. `IND_SETTHRESH` and
+`IND_SETPERIOD` of `input.device` carry `tr_time` too. The native
+`io_Error` starts at zero, since `input.device` leaves it alone for
+several commands. After the
 call `m68k_ioreq_out()` copies back `io_Error`, `io_Flags` and the count,
 time or audio key and length. A runner stopped during native `DoIO()` or
 `WaitIO()`

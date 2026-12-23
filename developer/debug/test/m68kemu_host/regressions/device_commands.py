@@ -9,7 +9,7 @@ def device_commands(root):
     result = []
     for path, names in (
         ('exec/io.h', ('CMD_NONSTD',)),
-        ('devices/input.h', ('IND_ADDEVENT',)),
+        ('devices/input.h', ('IND_ADDEVENT', 'IND_SETTHRESH', 'IND_SETPERIOD')),
         ('devices/clipboard.h', ('CBD_CHANGEHOOK', 'CBD_POST', 'CBD_CURRENTWRITEID')),
         ('devices/trackdisk.h', ('TD_ADDCHANGEINT', 'TD_REMCHANGEINT', 'TD_REMOVE',
                                  'TD_FORMAT', 'TD_CHANGENUM', 'TD_MOTOR', 'TDF_EXTCOM',

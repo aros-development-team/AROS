@@ -69,6 +69,10 @@ def prepare(root, output):
     exec_errors = root / 'compiler/include/exec/errors.h'
     constants += definitions(exec_errors.read_text(encoding='latin-1'),
                              ('IOERR_ABORTED', 'IOERR_NOCMD'))
+    headers = root / 'compiler/include'
+    constants += definitions((headers / 'exec/io.h').read_text(encoding='latin-1'), ('CMD_NONSTD',))
+    constants += definitions((headers / 'devices/input.h').read_text(encoding='latin-1'),
+                             ('IND_SETTHRESH', 'IND_SETPERIOD'))
     start = devices_text.index('#define IO_MSGTYPE')
     constants += devices_text[start:devices_text.index('static struct M68KIoMap *io_find')]
     (output / 'constants.inc').write_text(constants)

@@ -513,6 +513,8 @@ static UWORD read_command(int dev)
     return dev == KEYBOARD ? KBD_READEVENT : CMD_READ;
 }
 
+static struct timeval key_threshold, key_period;
+
 static void BeginIO(struct IORequest *io)
 {
     int dev = device_of(io);
@@ -544,9 +546,17 @@ static void BeginIO(struct IORequest *io)
     }
     else if (dev == TIMER)
         io->io_Error = IOERR_NOCMD;
+    else if (dev == INPUT)
+    {
+        /* These replies change neither the error nor the count. */
+        if (io->io_Command == IND_SETTHRESH)
+            key_threshold = ((struct timerequest *)io)->tr_time;
+        else if (io->io_Command == IND_SETPERIOD)
+            key_period = ((struct timerequest *)io)->tr_time;
+    }
     else if (dev == KEYBOARD && io->io_Command != KBD_READEVENT)
         io->io_Error = IOERR_NOCMD;
-    else if (dev != INPUT)
+    else
         ((struct IOStdReq *)io)->io_Actual = io->io_Command == read_command(dev) ? device_actual[dev] : 0;
     if (!(io->io_Flags & IOF_QUICK))
         ReplyMsg(&io->io_Message);
@@ -1575,6 +1585,39 @@ static void test_input_error(void)
     finish(&ctx, "input request released");
 }
 
+static void test_input_intervals(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, INPUT, REQ, 0, PORT), "open input.device");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    for (unsigned i = 0; i < 2; i++)
+    {
+        const ULONG addr = i ? COPY : REQ;
+        const struct timeval *set = i ? &key_period : &key_threshold;
+        command(&ctx, addr, i ? IND_SETPERIOD : IND_SETTHRESH);
+        m68k_write32(&ctx, addr + IO_ACTUAL, i);
+        m68k_write32(&ctx, addr + IO_LENGTH, 500000 + i);
+        CHECK(!do_io(&ctx, &cpu, addr) && set->tv_secs == i && set->tv_micro == 500000 + i &&
+              m68k_read32(&ctx, addr + IO_ACTUAL) == i && m68k_read32(&ctx, addr + IO_LENGTH) == 500000 + i,
+              "the device receives the interval and the program keeps it");
+    }
+    /* These commands take a timerequest: a copy can end with its time. */
+    const ULONG end = sizeof(memory) - TR_SIZE;
+    copy_request(&ctx, end, REQ, TR_SIZE);
+    command(&ctx, end, CMD_START);
+    CHECK(do_io(&ctx, &cpu, end) == IOERR_NOCMD, "other commands need a whole standard request");
+    command(&ctx, end, IND_SETPERIOD);
+    m68k_write32(&ctx, end + IO_ACTUAL, 2);
+    m68k_write32(&ctx, end + IO_LENGTH, 300000);
+    CHECK(!do_io(&ctx, &cpu, end) && key_period.tv_secs == 2 && key_period.tv_micro == 300000,
+          "a copy at the end of program memory sets the key repeat period");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "input requests released");
+}
+
 static void test_table_pressure(void)
 {
     struct M68KEmuContext ctx;
@@ -1676,6 +1719,7 @@ int main(void)
     test_peer_takes_awaited_reply();
     test_other_kinds();
     test_input_error();
+    test_input_intervals();
     test_table_pressure();
     printf("io_copied_requests: %u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
