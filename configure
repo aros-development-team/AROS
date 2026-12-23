@@ -577,6 +577,66 @@ as_tr_cpp="eval sed '$as_sed_cpp'" # deprecated
 as_sed_sh="y%*+%pp%;s%[^_$as_cr_alnum]%_%g"
 as_tr_sh="eval sed '$as_sed_sh'" # deprecated
 
+as_awk_strverscmp='
+  # Use only awk features that work with 7th edition Unix awk (1978).
+  # My, what an old awk you have, Mr. Solaris!
+  END {
+    while (length(v1) && length(v2)) {
+      # Set d1 to be the next thing to compare from v1, and likewise for d2.
+      # Normally this is a single character, but if v1 and v2 contain digits,
+      # compare them as integers and fractions as strverscmp does.
+      if (v1 ~ /^[0-9]/ && v2 ~ /^[0-9]/) {
+	# Split v1 and v2 into their leading digit string components d1 and d2,
+	# and advance v1 and v2 past the leading digit strings.
+	for (len1 = 1; substr(v1, len1 + 1) ~ /^[0-9]/; len1++) continue
+	for (len2 = 1; substr(v2, len2 + 1) ~ /^[0-9]/; len2++) continue
+	d1 = substr(v1, 1, len1); v1 = substr(v1, len1 + 1)
+	d2 = substr(v2, 1, len2); v2 = substr(v2, len2 + 1)
+	if (d1 ~ /^0/) {
+	  if (d2 ~ /^0/) {
+	    # Compare two fractions.
+	    while (d1 ~ /^0/ && d2 ~ /^0/) {
+	      d1 = substr(d1, 2); len1--
+	      d2 = substr(d2, 2); len2--
+	    }
+	    if (len1 != len2 && ! (len1 && len2 && substr(d1, 1, 1) == substr(d2, 1, 1))) {
+	      # The two components differ in length, and the common prefix
+	      # contains only leading zeros.  Consider the longer to be less.
+	      d1 = -len1
+	      d2 = -len2
+	    } else {
+	      # Otherwise, compare as strings.
+	      d1 = "x" d1
+	      d2 = "x" d2
+	    }
+	  } else {
+	    # A fraction is less than an integer.
+	    exit 1
+	  }
+	} else {
+	  if (d2 ~ /^0/) {
+	    # An integer is greater than a fraction.
+	    exit 2
+	  } else {
+	    # Compare two integers.
+	    d1 += 0
+	    d2 += 0
+	  }
+	}
+      } else {
+	# The normal case, without worrying about digits.
+	d1 = substr(v1, 1, 1); v1 = substr(v1, 2)
+	d2 = substr(v2, 1, 1); v2 = substr(v2, 2)
+      }
+      if (d1 < d2) exit 1
+      if (d1 > d2) exit 2
+    }
+    # Beware Solaris /usr/xgp4/bin/awk (at least through Solaris 10),
+    # which mishandles some comparisons of empty strings to integers.
+    if (length(v2)) exit 1
+    if (length(v1)) exit 2
+  }
+'
 
 test -n "$DJDIR" || exec 7<&0 </dev/null
 exec 6>&1
@@ -659,6 +719,8 @@ DBUS_LIBFLAGS
 DBUS_CFLAGS
 nouveau_toolchainsupport
 jpegxl_toolchainsupport
+aros_build_glslang
+aros_host_glslang
 target_rust_version
 aros_enable_rust
 java_target
@@ -866,6 +928,7 @@ aros_kernel_ld
 aros_kernel_cxx
 aros_kernel_cc
 aros_kernel_cpp
+GLSLANG
 target_llvm_runtimes_style
 target_llvm_version
 gcc_float_cpu
@@ -1054,6 +1117,7 @@ with_bootloader
 with_iconset
 with_theme
 with_mesagl
+enable_glslang
 enable_includes
 with_resolution
 with_serial_debug
@@ -1756,6 +1820,8 @@ Optional Features:
   --enable-java           Enable Java support (default=no)
   --enable-rust           Build a Rust cross compiler (rustc, a std for the
                           target, cargo) into the crosstools (default=no)
+  --enable-glslang        Provide glslang, the Vulkan shader compiler, to the
+                          target's build (default=auto)
   --enable-includes=dir   Alternative system include directory
   --enable-palm-debug-hack
                           Enable palm debug output hack in palm native
@@ -13228,6 +13294,140 @@ fi
 printf "%s\n" "$aros_mesagl" >&6; }
 aros_target_options+="$export_newline""# Enable MesaGL$export_newline""OPT_MESAGL                    := $aros_mesagl$export_newline"
 
+# glslang compiles the Vulkan shaders that some target components embed while
+# they build. Only targets that build Vulkan drivers have a use for it; for
+# those the host's copy is used if it is recent enough, and one is built into
+# the crosstools otherwise.
+glslang_min_version="12.2"
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether the target uses glslang" >&5
+printf %s "checking whether the target uses glslang... " >&6; }
+# Check whether --enable-glslang was given.
+if test ${enable_glslang+y}
+then :
+  enableval=$enable_glslang; aros_target_glslang="$enableval"
+else case e in #(
+  e) aros_target_glslang="auto" ;;
+esac
+fi
+
+if test "x$aros_target_glslang" = "xauto"; then
+    aros_target_glslang="no"
+    case "$aros_target_cpu" in
+        i386|x86_64|aarch64|riscv64)
+            if test "x$aros_mesagl" != "x20.0.8"; then
+                aros_target_glslang="yes"
+            fi
+            ;;
+    esac
+elif test "x$aros_target_glslang" != "xno"; then
+    aros_target_glslang="yes"
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_target_glslang" >&5
+printf "%s\n" "$aros_target_glslang" >&6; }
+
+aros_host_glslang=""
+aros_build_glslang="no"
+if test "x$aros_target_glslang" = "xyes"; then
+    for ac_prog in glslangValidator glslang
+do
+  # Extract the first word of "$ac_prog", so it can be a program name with args.
+set dummy $ac_prog; ac_word=$2
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_GLSLANG+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) case $GLSLANG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_GLSLANG="$GLSLANG" # Let the user override the test with a path.
+  ;;
+  *)
+  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    for ac_exec_ext in '' $ac_executable_extensions; do
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_GLSLANG="$as_dir$ac_word$ac_exec_ext"
+    printf "%s\n" "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
+  done
+IFS=$as_save_IFS
+
+  ;;
+esac ;;
+esac
+fi
+GLSLANG=$ac_cv_path_GLSLANG
+if test -n "$GLSLANG"; then
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $GLSLANG" >&5
+printf "%s\n" "$GLSLANG" >&6; }
+else
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+fi
+
+
+  test -n "$GLSLANG" && break
+done
+
+    if test "x$GLSLANG" != "x"; then
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether $GLSLANG is version $glslang_min_version or later" >&5
+printf %s "checking whether $GLSLANG is version $glslang_min_version or later... " >&6; }
+        glslang_version=`$GLSLANG --version 2>/dev/null | sed -n '1s/^.*://p'`
+        as_arg_v1=$glslang_version
+as_arg_v2=$glslang_min_version
+awk "$as_awk_strverscmp" v1="$as_arg_v1" v2="$as_arg_v2" /dev/null
+case $? in #(
+  1) :
+    glslang_usable="no" ;; #(
+  0) :
+    glslang_usable="yes" ;; #(
+  2) :
+    glslang_usable="yes" ;; #(
+  *) :
+     ;;
+esac
+        if test "x$glslang_version" = "x"; then
+            glslang_usable="no"
+        fi
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $glslang_usable ($glslang_version)" >&5
+printf "%s\n" "$glslang_usable ($glslang_version)" >&6; }
+        if test "x$glslang_usable" = "xyes"; then
+            aros_host_glslang="$GLSLANG"
+        fi
+    fi
+    if test "x$aros_host_glslang" = "x"; then
+        if test "x$CMAKE" = "x"; then
+            CONFIG_WARNINGS="${CONFIG_WARNINGS}  * neither glslang $glslang_min_version or later nor cmake to build it found - components that compile Vulkan shaders while building will not be built
+"
+        else
+            aros_build_glslang="yes"
+            aros_host_glslang='$(CROSSTOOLSDIR)/bin/glslang'
+        fi
+    fi
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking which glslang to use" >&5
+printf %s "checking which glslang to use... " >&6; }
+if test "x$aros_build_glslang" = "xyes"; then
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: built for the host" >&5
+printf "%s\n" "built for the host" >&6; }
+elif test "x$aros_host_glslang" != "x"; then
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_host_glslang" >&5
+printf "%s\n" "$aros_host_glslang" >&6; }
+else
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: none" >&5
+printf "%s\n" "none" >&6; }
+fi
+
 # Find out if we are cross-compiling (i.e. if we can't use the host compiler
 # for target code)
 cross_compiling=no
@@ -20467,6 +20667,10 @@ host_has_libelf=$have_libelf
 
 
 #Rust related
+
+
+
+# glslang
 
 
 
