@@ -27,7 +27,8 @@
     INPUTS
 
     RESULT
-        The number of wide characters written.
+        The number of wide characters written, or a negative value on
+        error.
 
     NOTES
         Wide character I/O on posixc streams. The first wide operation makes
