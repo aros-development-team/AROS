@@ -182,8 +182,9 @@ static void JPEG_Exit(JpegHandleType *jpeghandle, LONG errorcode)
 
 /* Load file-backed JPEG data into the picture superclass using the
  * caller's decompressor storage, which must outlive the setjmp frame.
- * Accept three-component output with width and height in 1 through 32767;
- * reject out-of-range dimensions with ERROR_OBJECT_TOO_LARGE. Destroy the
+ * Accept three-component output with width and height in 1 through 65535;
+ * limit the signed page dimensions to 32767. Reject out-of-range image
+ * dimensions with ERROR_OBJECT_TOO_LARGE. Destroy the
  * decompressor on a libjpeg error jump, invalid dimensions, unsupported
  * component count, or failed pixel-array write. Leave the borrowed input
  * stream open. Return FALSE on reported failure, TRUE on success.
@@ -263,17 +264,20 @@ static BOOL LoadJPEG(struct IClass *cl, Object *o,
     (void) jpeg_read_header(cinfo, TRUE);
     D(bug("jpeg.datatype/LoadJPEG(): Starting decompression\n"));
     (void) jpeg_start_decompress(cinfo);
-    /* The page dimensions in BitMapHeader are signed WORDs. */
+    /* The image dimensions in BitMapHeader are unsigned UWORDs. */
     if (!cinfo->output_width || !cinfo->output_height ||
-        cinfo->output_width > 0x7fff || cinfo->output_height > 0x7fff)
+        cinfo->output_width > 0xffff || cinfo->output_height > 0xffff)
     {
         jpeg_destroy_decompress(cinfo);
         JPEG_Exit(jpeghandle, ERROR_OBJECT_TOO_LARGE);
         return FALSE;
     }
     /* set BitMapHeader with image size */
-    bmhd->bmh_Width  = bmhd->bmh_PageWidth  = width = cinfo->output_width;
-    bmhd->bmh_Height = bmhd->bmh_PageHeight = height = cinfo->output_height;
+    bmhd->bmh_Width  = width = cinfo->output_width;
+    bmhd->bmh_Height = height = cinfo->output_height;
+    /* Page dimensions are signed WORDs; preserve the full image size. */
+    bmhd->bmh_PageWidth  = width > 0x7fff ? 0x7fff : width;
+    bmhd->bmh_PageHeight = height > 0x7fff ? 0x7fff : height;
     bmhd->bmh_Depth  = 24;
     D(bug("jpeg.datatype/LoadJPEG(): Size %ld x %ld x %d bit\n", width, height, (int)(cinfo->output_components*8)));
     if (cinfo->output_components != 3)
