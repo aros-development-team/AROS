@@ -85,6 +85,8 @@ static inline int GetCPUNumber() {
     return (int)__tls->CPUNumber;
 }
 
+#define AARCH64_MAXCPUS     8   /* a GICv2 targets at most 8 */
+
 static inline void SendIPISelf(uint32_t ipi, uint32_t ipi_param)
 {
     int cpu = GetCPUNumber();
@@ -94,21 +96,19 @@ static inline void SendIPISelf(uint32_t ipi, uint32_t ipi_param)
 static inline void SendIPIOthers(uint32_t ipi, uint32_t ipi_param)
 {
     int cpu = GetCPUNumber();
-    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, 0xf & ~(1 << cpu));
+    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, ((1U << AARCH64_MAXCPUS) - 1) & ~(1U << cpu));
 }
 
 static inline void SendIPIAll(uint32_t ipi, uint32_t ipi_param)
 {
     int cpu = GetCPUNumber();
-    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, 0xf);
+    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, (1U << AARCH64_MAXCPUS) - 1);
 }
 
 /* Refreshes iet_CpuUsage for TaskTag_CPUUsage, from the timer IRQ. */
 #define TASKUSAGE_WINDOW        1000000 /* microseconds */
 
 void core_TaskCPUUsage(void);
-
-#define AARCH64_MAXCPUS     4
 
 /* Each core's MPIDR_EL1 affinity fields, recorded by cpu_Init() on that
    core (KATTR_CPUHardwareID) */
