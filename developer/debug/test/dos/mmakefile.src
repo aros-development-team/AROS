@@ -30,6 +30,7 @@ FILES := \
     hunkalignment \
     inhibit \
     isinteractive \
+    lockrecords \
     lockrelative \
     match \
     matchtest \
