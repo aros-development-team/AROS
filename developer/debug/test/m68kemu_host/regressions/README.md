@@ -2332,6 +2332,11 @@ key repeat intervals reach the device as times, also from a copy with
 only the 40 bytes of a `timerequest` left in program memory. The program
 sees the quick flag cleared as soon as the device keeps a request.
 
+The key map query and installation cases exercise local
+`IOERR_BADLENGTH` on unit -1 and its copy
+through `DoIO`, `SendIO` and quick and non-quick `BeginIO`. They check
+the reply, the untouched buffer and count, and absence of native dispatch.
+
 ## audio-write-start-reply
 
 Run `make test-audio-write-start-reply` or `make test-audio-write-start-reply-sanitize` from

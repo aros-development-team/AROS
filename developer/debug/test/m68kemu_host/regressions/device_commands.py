@@ -15,6 +15,8 @@ def device_commands(root):
     for path, names in (
         ('exec/io.h', ('CMD_NONSTD',)),
         ('devices/input.h', ('IND_ADDEVENT', 'IND_SETTHRESH', 'IND_SETPERIOD')),
+        ('../../rom/devs/console/include/console.h',
+         ('CD_ASKKEYMAP', 'CD_ASKDEFAULTKEYMAP', 'CD_SETKEYMAP', 'CD_SETDEFAULTKEYMAP')),
         ('devices/clipboard.h', ('CBD_CHANGEHOOK', 'CBD_POST', 'CBD_CURRENTREADID',
                                  'CBD_CURRENTWRITEID')),
         ('devices/trackdisk.h', ('TD_ADDCHANGEINT', 'TD_REMCHANGEINT', 'TD_REMOVE',

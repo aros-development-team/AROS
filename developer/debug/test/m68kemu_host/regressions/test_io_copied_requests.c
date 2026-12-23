@@ -466,12 +466,14 @@ static LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
 {
     int i = device_named(name);
 
-    if (i < 0 || (i != TIMER && unit) ||
+    if (i < 0 || (i != TIMER && unit && !(i == CONSOLE && unit == (ULONG)-1)) ||
         (i == CLIPBOARD && io->io_Message.mn_Length < sizeof(struct IOClipReq)))
         return IOERR_OPENFAIL;
     io->io_Device = &devices[i];
     /* timer.device keeps the unit number; UNIT_MICROHZ is NULL. */
     io->io_Unit = i == TIMER || i == AUDIO ? (struct Unit *)(IPTR)unit : &units[i];
+    if (i == CONSOLE && unit == (ULONG)-1)
+        io->io_Unit = (struct Unit *)(intptr_t)-1;
     opens[i]++;
     return 0;
 }
@@ -751,6 +753,7 @@ static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
 #define REQ3 0x5c0
 #define COPY 0x620
 #define COPY2 0x680
+#define BUFFER 0xc00
 #define POOL 0x1000
 #define TR_SIZE 40
 #define STD_SIZE 48
@@ -2328,6 +2331,49 @@ static void test_peer_takes_awaited_reply(void)
     finish(&ctx, "shared replies leave nothing behind");
 }
 
+static void test_console_keymaps(ULONG unit)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    const UWORD commands[] = { CD_ASKKEYMAP, CD_ASKDEFAULTKEYMAP, CD_SETKEYMAP, CD_SETDEFAULTKEYMAP };
+    UBYTE pattern[64];
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, unit, PORT), "open for keymap commands");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    memset(pattern, 0x5a, sizeof(pattern));
+    memcpy(memory + BUFFER, pattern, sizeof(pattern));
+    for (unsigned i = 0; i < sizeof(commands) / sizeof(*commands); i++)
+        for (ULONG len = 32; len <= 64; len += 32)
+        {
+            const ULONG addr = len == 32 ? REQ : COPY;
+            command(&ctx, addr, commands[i]);
+            m68k_write32(&ctx, addr + IO_LENGTH, len);
+            m68k_write32(&ctx, addr + IO_ACTUAL, 123);
+            m68k_write32(&ctx, addr + IO_DATA, BUFFER);
+            CHECK(do_io(&ctx, &cpu, addr) == IOERR_BADLENGTH &&
+                  (BYTE)memory[addr + IO_ERROR] == IOERR_BADLENGTH, "DoIO rejects the map");
+            send_io(&ctx, &cpu, addr);
+            CHECK(check_io(&ctx, &cpu, addr) == addr &&
+                  wait_io(&ctx, &cpu, addr) == IOERR_BADLENGTH, "SendIO posts a local error");
+            struct MsgPort *port = shadow_lookup(&ctx, PORT);
+            memory[addr + IO_FLAGS] = IOF_QUICK;
+            dev_BeginIO(&ctx, &cpu);
+            CHECK(IsListEmpty(&port->mp_MsgList) &&
+                  (BYTE)memory[addr + IO_ERROR] == IOERR_BADLENGTH, "quick refusal has no reply");
+            memory[addr + IO_FLAGS] = 0;
+            dev_BeginIO(&ctx, &cpu);
+            struct Message *reply = GetMsg(port);
+            CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == addr &&
+                  (BYTE)memory[addr + IO_ERROR] == IOERR_BADLENGTH, "collect local BeginIO reply");
+            CHECK(!begins && !aborts && m68k_read32(&ctx, addr + IO_ACTUAL) == 123 &&
+                  m68k_read32(&ctx, addr + IO_DATA) == BUFFER &&
+                  !memcmp(pattern, memory + BUFFER, sizeof(pattern)),
+                  "no native command or change to the map or count");
+        }
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "keymap refusal leaves no reply behind");
+}
+
 static void test_other_kinds(void)
 {
     struct M68KEmuContext ctx;
@@ -2563,6 +2609,7 @@ int main(void)
     test_copy_during_close();
     test_peer_takes_awaited_reply();
     test_other_kinds();
+    test_console_keymaps((ULONG)-1);
     test_input_error();
     test_input_intervals();
     test_quick_flag();

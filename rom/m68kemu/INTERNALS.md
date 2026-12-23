@@ -2217,9 +2217,10 @@ On a local refusal the bridge leaves the program's hook, interrupt or
 clipboard post port alone. The `refused` flag keeps completion from
 copying an old count, clipboard offset or clip ID out of the twin.
 Only `io_Error`, `io_Flags` and the message type are updated. The error is
-`IOERR_NOCMD` for unsupported commands and `IOERR_BADLENGTH` for clipboard
-ID queries without a result field. `DoIO()` returns the error immediately.
-`SendIO()` posts a reply.
+`IOERR_NOCMD` for unsupported commands and `IOERR_BADLENGTH` for the
+console key map commands and for clipboard ID queries without a result
+field.
+`DoIO()` returns the error immediately. `SendIO()` posts a reply.
 `BeginIO()` preserves the supplied flags and replies unless `IOF_QUICK`
 is set. `CheckIO()` reports completion without consuming the reply.
 `WaitIO()`, `GetMsg()` or the normal close or exit drain can collect it.
@@ -3098,6 +3099,12 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
+- On a console open or a copy, including unit -1, the bridge refuses
+  `CD_ASKKEYMAP`, `CD_ASKDEFAULTKEYMAP`, `CD_SETKEYMAP` and
+  `CD_SETDEFAULTKEYMAP` locally with `IOERR_BADLENGTH` for any size. The
+  native pointer tables have no 68k conversion, and the native device
+  would keep a default map in program memory after the program exits.
+  A program cannot install a key map. `RawKeyConvert` uses the default map.
 - `trackdisk.device` refuses the extended commands (`ETD_READ` and the
   others with `TDF_EXTCOM`) with `IOERR_NOCMD`. The native request has no
   `iotd_Count` or `iotd_SecLabel` for the driver to read. Use the plain

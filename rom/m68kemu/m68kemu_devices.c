@@ -19,6 +19,7 @@
 #include <devices/timer.h>
 #include <devices/audio.h>
 #include <devices/clipboard.h>
+#include <devices/console.h>
 #include <devices/input.h>
 #include <devices/inputevent.h>
 #include <devices/keyboard.h>
@@ -1237,12 +1238,17 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
 {
     struct IORequest *io = m->native;
     UWORD cmd = m68k_read16(ctx, m->m68k + IO_COMMAND);
-    BYTE error = IOERR_NOCMD;
+    BYTE error = m->kind == DEV_CONSOLE ? IOERR_BADLENGTH : IOERR_NOCMD;
 
     /* Port refresh used the old pending mark. Only dispatch can set it again. */
     m->pending = FALSE;
     io->io_Command = cmd;
-    m->refused = (m->kind == DEV_CLIPBOARD &&
+    /* A native KeyMap holds native pointers. Queries would hand them to
+       the program, and a default set from program memory outlives it. */
+    m->refused = (m->kind == DEV_CONSOLE &&
+                  (cmd == CD_ASKKEYMAP || cmd == CD_ASKDEFAULTKEYMAP ||
+                   cmd == CD_SETKEYMAP || cmd == CD_SETDEFAULTKEYMAP)) ||
+                 (m->kind == DEV_CLIPBOARD &&
                   (cmd == CBD_CHANGEHOOK || cmd == CBD_POST)) ||
                  (m->kind == DEV_TRACKDISK &&
                   (cmd == TD_ADDCHANGEINT || cmd == TD_REMCHANGEINT ||
