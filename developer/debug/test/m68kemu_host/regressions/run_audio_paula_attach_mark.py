@@ -75,7 +75,7 @@ def prepare(root, output):
         'clip_id_fits', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'io_port_task', 'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release', 'io_unlink_reply',
-        'io_copy_idle', 'io_has_copy', 'io_free_slot',
+        'io_copy_idle', 'io_has_copy', 'io_holds_clip', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
         'io_new_copy', 'io_submit_map',

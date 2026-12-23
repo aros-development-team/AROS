@@ -2143,7 +2143,7 @@ Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
 (`struct M68KIoMap { m68k, native, kind, refused, pending, queued, result_pending,
-waiting, draining, close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
+waiting, draining, close_deferred, lost_process_port, retry_reply_port, private_clip, submitter, departed, ownport,
 audio_owner, copy_owner, open_device, open_unit }`).
 For a submission, `io_prepare()` reads `io_Command` and checks it against
 the device kind saved at open. For commands that pass, `io_in()` copies
@@ -2175,6 +2175,15 @@ signed `io_ClipID` at byte 48, it checks each request's own `mn_Length`
 52 bytes fit in program memory, `io_prepare()` reads the ID and
 `m68k_ioreq_out()` writes it back.
 
+For a shorter or unset (zero) length or when the first 52 bytes do not
+fit, the bridge never accesses the ID in program memory. The native twin
+starts with ID zero and keeps the device's ID across commands
+(`private_clip`). An ID left by a full request at the same address does
+not count. Before the next command, the bridge changes a private ID of -1
+to zero. Use the same request for the whole transaction and reset the
+offset before starting another one. A separate copy has its own twin.
+A copy that holds a live private ID is never evicted.
+
 On an accepted clipboard command, the first copy-out returns the fields
 with `io_Actual`, including on error, quick completion or collection after
 `AbortIO()`. It clears `pending` and `result_pending`. After `CheckIO()`
@@ -2197,8 +2206,10 @@ message carries the reply to the port selected for the copy.
 On a local refusal the bridge leaves the program's hook, interrupt or
 clipboard post port alone. The `refused` flag keeps completion from
 copying an old count, clipboard offset or clip ID out of the twin.
-Only `io_Error` (`IOERR_NOCMD`), `io_Flags` and the message type are
-updated. `DoIO()` returns the error immediately. `SendIO()` posts a reply.
+Only `io_Error`, `io_Flags` and the message type are updated. The error is
+`IOERR_NOCMD` for unsupported commands and `IOERR_BADLENGTH` for clipboard
+ID queries without a result field. `DoIO()` returns the error immediately.
+`SendIO()` posts a reply.
 `BeginIO()` preserves the supplied flags and replies unless `IOF_QUICK`
 is set. `CheckIO()` reports completion without consuming the reply.
 `WaitIO()`, `GetMsg()` or the normal close or exit drain can collect it.
@@ -2307,7 +2318,8 @@ the old reply or saved result. No match or allocation failure returns
 `IOERR_NOCMD` from `DoIO()`. Asynchronous submission then posts nothing.
 Teardown frees copies before opens.
 
-A full table can evict an idle copy. It answers `CheckIO()` with NULL until
+A full table can evict an idle copy, except a clipboard copy with a live
+private ID. An evicted copy answers `CheckIO()` with NULL until
 resubmission. Unread replies and results owed to peers (`result_pending`)
 are protected. Enough unclaimed results at different addresses can exhaust
 the table and prevent new opens and copies until collection, release or
@@ -2602,7 +2614,8 @@ m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or 
                                           RawKeyConvert) are thunks; io_Unit as a handle
 m68k: DoIO / WaitIO                       DoIO retires a completed main reply and refreshes the
                                           reply port if idle. If io_prepare refuses the command,
-                                          DoIO returns IOERR_NOCMD. Otherwise io_prepare calls io_in
+                                          DoIO returns the refusal's error. Otherwise io_prepare
+                                          calls io_in
                                           timer DoIO: BeginIO once, quick returns directly
                                           timer waits: service interrupts while pending
                                           lock released around the native wait,
@@ -2616,7 +2629,7 @@ m68k: DoIO / WaitIO                       DoIO retires a completed main reply an
                                           After a stopped wait on an audio original, a peer
                                           gets the native error without audio copy-out
 m68k: SendIO / BeginIO                    retire a completed main reply and refresh the port if idle
-                                          io_prepare completes refusals with IOERR_NOCMD
+                                          io_prepare completes refusals with their error
                                           and replies unless quick. Accepted commands go
                                           through io_in and dispatch, io_out at once if quick
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
@@ -3064,6 +3077,9 @@ Messages the code prints mark the first group.
   would let a later reader send a native message to a program port that
   may no longer exist. Programs can write directly with one or more
   `CMD_WRITE` calls followed by `CMD_UPDATE`.
+- `clipboard.device` refuses `CBD_CURRENTREADID` and `CBD_CURRENTWRITEID`
+  locally with `IOERR_BADLENGTH` when the request lacks a usable ID field.
+  The only result would replace the private transaction ID.
 - `trackdisk.device` refuses `TD_ADDCHANGEINT` and `TD_REMCHANGEINT` with
   `IOERR_NOCMD`. No disk change interrupt is installed.
 - `trackdisk.device` refuses `TD_REMOVE` with `IOERR_NOCMD` when `io_Data`
@@ -3158,12 +3174,27 @@ Further limitations visible in the code:
   allocation is smaller, the bridge reads the next four bytes as an ID
   and overwrites them on completion.
 - A full `IOClipReq` with `mn_Length` unset is served as a short one: its
-  `io_ClipID` is neither read nor written.
+  `io_ClipID` is neither read nor written, the two current-ID queries
+  return `IOERR_BADLENGTH` and a copy cannot continue its transaction.
+  Nothing tells such a request from a 48-byte one that ends there.
+- A private ID belongs to one native twin. Resetting the offset cannot
+  cancel an unfinished transaction. If a program abandons a short read,
+  writes with a stale read ID fail, unless the device's current write ID
+  has the same number. `CMD_UPDATE` clears that private ID. It fails and
+  leaves the read lock held, or ends the read when the numbers match. A
+  copy with a live private ID keeps its slot until the transaction or
+  the open ends, so enough abandoned ones can fill the table.
+- `CloseDevice()` or program exit during a read or write transaction
+  leaves the native unit locked while another open keeps the unit. The
+  last close frees it. This applies to full requests too.
+  This behavior predates the clipboard changes.
 - `SendIO()` and `BeginIO()` enter the native clipboard device with the
   program lock held. If another program owns the unit lock, all tasks
   of the calling 68k program can stall until the owner releases the unit.
   If a task of the same program holds the unit between transfers or in
   a native call, it may need the program lock to finish, causing deadlock.
+  A read through `SendIO()` or `BeginIO()` also waits with the program
+  lock held if a native program has posted a clip but has yet to write it.
 - The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
   `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
   `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially

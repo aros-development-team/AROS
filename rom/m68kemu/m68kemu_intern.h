@@ -332,6 +332,7 @@ struct M68KEmuContext
         BOOL close_deferred;
         BOOL lost_process_port; /* DOS can reclaim the reply destination */
         BOOL retry_reply_port;  /* Retry the program port after detach or private queue fallback. */
+        BOOL private_clip;      /* the clip ID is only in the native request */
         struct Task *submitter;
         struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;

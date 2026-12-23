@@ -253,6 +253,12 @@ offset between `CMD_WRITE` calls and finish with `CMD_UPDATE`. Reset both
 fields to zero before a new transaction. Repeat `CMD_READ` until
 `io_Actual` is zero.
 
+For a shorter or unset length or when 52 bytes do not fit, the ID stays in
+the native request. Use the same request through update or the final
+read and reset the offset for the next transaction. Both current-ID
+queries return `IOERR_BADLENGTH` locally. Never declare more bytes than
+the request has: the bridge writes the ID into them.
+
 The bridge sets `io_Error` to `IOERR_NOCMD` for
 [unsupported commands](INTERNALS.md#known-bugs-and-limitations)
 that use clipboard hooks (`CBD_CHANGEHOOK`) or deferred posting (`CBD_POST`),

@@ -2255,9 +2255,24 @@ write, a read that skips bytes with null data, a result saved at task
 exit and an unread reply collected on close.
 
 The full conversation uses a 52-byte request with the length set to 52.
-After the current-ID queries the program resets the ID and writes again.
-The model tracks unit lock nesting across commands and
-requires the unit to be free at the end of each case.
+Both current-ID queries overwrite `io_ClipID` with the
+unit's write ID. The program resets it to zero before starting a write.
+With no transaction open, reusing the current nonzero ID for `CMD_WRITE`
+or `CMD_UPDATE` makes the native device release a lock it does not hold.
+The model tracks the task that owns the unit lock and its nesting depth.
+Closing the device during a write leaves the lock held.
+
+A 48-byte request, with its length declared or left unset, precedes a
+live heap block. The fixture checks
+the private ID across writes, updates and reads through the zero-byte
+read, including a new write after both current-ID queries were refused
+with `IOERR_BADLENGTH`. It compares the next block's header and contents,
+checks partial declarations and the end of program memory, and verifies
+that refused queries never reach the device. A full request without a
+length gets the same treatment until it declares one. A copy with an open write
+survives slot pressure and commits. A short request built where a full
+one was starts with ID zero. Refusing `CBD_CHANGEHOOK`
+and `CBD_POST` leaves the offset and ID alone.
 
 The runner also takes the request creation, deletion and Remove thunks
 and the native port ownership and destruction functions. Cases cover a

@@ -49,7 +49,7 @@ def device_functions():
         'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
         'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release',
         'io_unlink_reply', 'm68k_devices_detach_port', 'io_copy_idle',
-        'io_has_copy', 'io_free_slot', 'io_open_slot',
+        'io_has_copy', 'io_holds_clip', 'io_free_slot', 'io_open_slot',
         'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
         'io_new_copy', 'io_submit_map',

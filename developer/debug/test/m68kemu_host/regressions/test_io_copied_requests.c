@@ -206,6 +206,7 @@ static BOOL is_live(const void *p)
 /* ---- Exec lists, messages and the program's memory ---- */
 
 static struct Task task;
+static struct Task *current_task = &task;
 static unsigned bad_unlinks, delays;
 
 static void NEWLIST(struct List *list)
@@ -261,7 +262,7 @@ static void ReplyMsg(struct Message *msg)
     else
         msg->mn_Node.ln_Type = NT_FREEMSG;
 }
-static struct Task *FindTask(CONST_STRPTR name) { return &task; }
+static struct Task *FindTask(CONST_STRPTR name) { return current_task; }
 static struct MsgPort *CreateMsgPort(void)
 {
     struct MsgPort *port = AllocVec(sizeof(*port), MEMF_CLEAR);
@@ -365,8 +366,12 @@ static ULONG Wait(ULONG mask)
     hook();
     return mask;
 }
-static BOOL m68k_task_removed(const struct M68KEmuContext *ctx) { return FALSE; }
-static const BOOL *m68k_task_stop_flag(const struct M68KEmuContext *ctx) { return NULL; }
+static BOOL task_stopped;
+static BOOL m68k_task_removed(const struct M68KEmuContext *ctx) { return task_stopped; }
+static const BOOL *m68k_task_stop_flag(const struct M68KEmuContext *ctx)
+{
+    return task_stopped ? &task_stopped : NULL;
+}
 static void m68k_exec_detach(const struct M68KEmuContext *ctx, const struct Task *t) { abort(); }
 /* No running CPU: a timer wait takes the native path. */
 static BOOL m68k_wait_timer(const struct M68KEmuContext *ctx, const struct M68KIoMap *m) { return FALSE; }
@@ -508,35 +513,71 @@ static struct {
     char bytes[32];
     ULONG size;
     LONG write_id, read_id, input_id;
+    struct Task *owner;
     int unit_locks;
-    BOOL updated;
+    BOOL writing, updated;
 } clipboard;
+
+static BOOL clipboard_obtain(void)
+{
+    struct Task *caller = FindTask(NULL);
+
+    /* Give the owner a turn to finish while another task waits. */
+    if (clipboard.owner && clipboard.owner != caller)
+    {
+        Delay(1);
+        CHECK(!clipboard.owner, "the owner released the unit before the waiter ran");
+        if (clipboard.owner)
+            return FALSE;
+    }
+    clipboard.owner = caller;
+    clipboard.unit_locks++;
+    return TRUE;
+}
+
+static void clipboard_release(void)
+{
+    CHECK(clipboard.owner == FindTask(NULL), "only the owning task releases the unit");
+    clipboard.unit_locks--;
+    CHECK(clipboard.unit_locks >= 0, "clipboard release without an obtain");
+    if (!clipboard.unit_locks)
+        clipboard.owner = NULL;
+}
 
 static void clipboard_command(struct IOClipReq *clip)
 {
     ULONG offset = clip->io_Offset;
 
+    if (clip->io_Command == CMD_WRITE || (clip->io_Command == CMD_READ && !clip->io_ClipID))
+        if (!clipboard_obtain())
+            return;
     clipboard.input_id = clip->io_ClipID;
     switch (clip->io_Command)
     {
     case CMD_WRITE:
         if (!clip->io_ClipID)
         {
-            clipboard.unit_locks++;
             clip->io_ClipID = ++clipboard.write_id;
             clipboard.size = 0;
             clipboard.updated = FALSE;
+            /* RAM: refuses MODE_NEWFILE while the file is still open. */
+            clipboard.writing = clipboard.unit_locks == 1;
         }
-        if (clip->io_ClipID != clipboard.write_id)
+        else
         {
-            clip->io_Error = IOERR_ABORTED;
-            clip->io_Actual = 0;
-            break;
+            clipboard_release();
+            if (clip->io_ClipID != clipboard.write_id)
+            {
+                clip->io_Error = IOERR_ABORTED;
+                clip->io_Actual = 0;
+                break;
+            }
         }
-        if (!clip->io_Data || offset > sizeof(clipboard.bytes) ||
+        if (!clipboard.writing || !clip->io_Data || offset > sizeof(clipboard.bytes) ||
             clip->io_Length > sizeof(clipboard.bytes) - offset)
         {
-            clipboard.unit_locks--;
+            clipboard.writing = FALSE;
+            clipboard_release();
             clip->io_ClipID = -1;
             clip->io_Error = IOERR_ABORTED;
             clip->io_Actual = 0;
@@ -551,7 +592,8 @@ static void clipboard_command(struct IOClipReq *clip)
     case CMD_UPDATE:
         if (clipboard.write_id && clip->io_ClipID == clipboard.write_id)
         {
-            clipboard.unit_locks--;
+            clipboard.writing = FALSE;
+            clipboard_release();
             clipboard.updated = TRUE;
         }
         else
@@ -564,10 +606,7 @@ static void clipboard_command(struct IOClipReq *clip)
     case CMD_READ:
         clip->io_Actual = 0;
         if (!clip->io_ClipID)
-        {
-            clipboard.unit_locks++;
             clip->io_ClipID = ++clipboard.read_id;
-        }
         else if (clip->io_ClipID != clipboard.read_id)
             break;
         if (clipboard.updated && offset < clipboard.size)
@@ -581,7 +620,7 @@ static void clipboard_command(struct IOClipReq *clip)
         }
         if (!clip->io_Actual)
         {
-            clipboard.unit_locks--;
+            clipboard_release();
             clip->io_ClipID = -1;
         }
         break;
@@ -796,6 +835,8 @@ static void reset(struct M68KEmuContext *ctx, struct Cpu *cpu)
     memset(in_flight, 0, sizeof(in_flight));
     memset(&clipboard, 0, sizeof(clipboard));
     clipboard.read_id = 0x12340000;
+    current_task = &task;
+    task_stopped = FALSE;
     begins = aborts = delays = handler_removals = 0;
     delay_hook = NULL;
     fail_allocation = request_frees = 0;
@@ -809,7 +850,7 @@ static void reset(struct M68KEmuContext *ctx, struct Cpu *cpu)
 }
 
 /* Everything native is freed except the twins of the program's ports. */
-static void finish(struct M68KEmuContext *ctx, const char *what)
+static void finish_with_owner(struct M68KEmuContext *ctx, const char *what, const struct Task *owner)
 {
     unsigned twins = 0;
 
@@ -817,12 +858,18 @@ static void finish(struct M68KEmuContext *ctx, const char *what)
         if (is_live(ctx->shadow_map[i].native_ptr))
             twins++;
     CHECK(live_count == twins, what);
-    CHECK(clipboard.unit_locks == 0, "no clipboard unit lock left at close");
+    CHECK(clipboard.owner == owner && clipboard.unit_locks == (owner ? 1 : 0),
+          "clipboard lock owner and depth at close");
     CHECK(bad_frees == 0 && freed_io_calls == 0 && closed_in_flight == 0 &&
           bad_waits == 0 && bad_unlinks == 0, "nothing is freed twice or used after free");
     for (ULONG i = 0; i < ctx->num_shadows; i++)
         FreeVec(ctx->shadow_map[i].native_ptr);
     ctx->num_shadows = 0;
+}
+
+static void finish(struct M68KEmuContext *ctx, const char *what)
+{
+    finish_with_owner(ctx, what, NULL);
 }
 
 static LONG open_device(struct M68KEmuContext *ctx, struct Cpu *cpu, int dev, ULONG addr,
@@ -1354,6 +1401,320 @@ static void test_clipboard_errors(void)
     finish(&ctx, "clipboard errors leave no pending reply");
 }
 
+static void test_clipboard_stopped(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open for stopped clipboard calls");
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    clipboard.write_id = 7;
+    command(&ctx, REQ, CBD_CURRENTWRITEID);
+    task_stopped = TRUE;
+    CHECK(!do_io(&ctx, &cpu, REQ) && m && m->result_pending && !m->pending &&
+          clip_result(&ctx, REQ, 0, 0, 0), "stopped DoIO saves the unpublished ID");
+    task_stopped = FALSE;
+    CHECK(!wait_io(&ctx, &cpu, REQ) && m && !m->result_pending && clip_result(&ctx, REQ, 0, 0, 7),
+          "a surviving waiter collects the DoIO result");
+
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    send_io(&ctx, &cpu, REQ);
+    task_stopped = TRUE;
+    CHECK(!wait_io(&ctx, &cpu, REQ) && m && m->result_pending && !m->pending && !m->queued &&
+          clip_result(&ctx, REQ, 0, 0, 0), "stopped WaitIO collects the reply and saves the ID");
+    task_stopped = FALSE;
+    CHECK(!wait_io(&ctx, &cpu, REQ) && m && !m->result_pending && clip_result(&ctx, REQ, 0, 0, 7),
+          "a surviving waiter collects the WaitIO result");
+
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    send_io(&ctx, &cpu, REQ);
+    CHECK(check_io(&ctx, &cpu, REQ) == REQ && clip_result(&ctx, REQ, 0, 0, 7),
+          "CheckIO publishes the ID before the stop");
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    task_stopped = TRUE;
+    CHECK(!wait_io(&ctx, &cpu, REQ) && m && !m->result_pending && !m->queued,
+          "stopped WaitIO cannot save an already published result");
+    task_stopped = FALSE;
+    CHECK(!wait_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 0, 0, 0),
+          "the program's reset survives collection");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "stopped clipboard calls leave no reply");
+}
+
+static void test_short_clipboard(UWORD length)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    UBYTE saved[HEAP_HEADER + 16];
+    reset(&ctx, &cpu);
+    cpu.a[0] = PORT;
+    cpu.d[0] = STD_SIZE;
+    ULONG req = thunk_exec_CreateIORequest_m(&ctx, &cpu);
+    ULONG next = M68KEmu_HeapAlloc(&ctx, 16, MEMF_PUBLIC);
+    CHECK(req == COPY && next == req + STD_SIZE + HEAP_HEADER &&
+          m68k_read16(&ctx, req + MSG_LENGTH) == STD_SIZE, "adjacent program heap blocks");
+    m68k_write16(&ctx, req + MSG_LENGTH, length);
+    memset(memory + next, 0xa5, 16);
+    memcpy(saved, memory + req + STD_SIZE, sizeof(saved));
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, req, 0, PORT), "open with a plain IOStdReq");
+    command(&ctx, req, CMD_WRITE);
+    memcpy(memory + POOL, "abcdef", 6);
+    m68k_write32(&ctx, req + IO_DATA, POOL);
+    m68k_write32(&ctx, req + IO_LENGTH, 3);
+    CHECK(!do_io(&ctx, &cpu, req) && !clipboard.input_id && clipboard.write_id == 1 &&
+          m68k_read32(&ctx, req + IO_OFFSET) == 3 && m68k_read32(&ctx, req + IO_ACTUAL) == 3 &&
+          !memcmp(saved, memory + req + STD_SIZE, sizeof(saved)),
+          "short write starts with ID zero and leaves the next block intact");
+    command(&ctx, req, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, req) && clipboard.input_id == 1 && clipboard.updated &&
+          !clipboard.unit_locks && clipboard.size == 3 && !memcmp(clipboard.bytes, "abc", 3) &&
+          !memcmp(saved, memory + req + STD_SIZE, sizeof(saved)),
+          "short update uses the private ID and releases the unit");
+
+    unsigned before = begins;
+    command(&ctx, req, CBD_CURRENTREADID);
+    CHECK(do_io(&ctx, &cpu, req) == IOERR_BADLENGTH &&
+          (BYTE)memory[req + IO_ERROR] == IOERR_BADLENGTH && begins == before,
+          "DoIO refuses a read ID query without a result field");
+    command(&ctx, req, CBD_CURRENTWRITEID);
+    send_io(&ctx, &cpu, req);
+    CHECK((BYTE)memory[req + IO_ERROR] == IOERR_BADLENGTH && memory[req + MSG_TYPE] == NT_REPLYMSG &&
+          wait_io(&ctx, &cpu, req) == IOERR_BADLENGTH && begins == before &&
+          m68k_read32(&ctx, req + IO_ACTUAL) == 3 && m68k_read32(&ctx, req + IO_OFFSET) == 3 &&
+          !memcmp(saved, memory + req + STD_SIZE, sizeof(saved)),
+          "SendIO replies locally without changing count, offset or neighbour");
+
+    command(&ctx, req, CMD_WRITE);
+    m68k_write32(&ctx, req + IO_OFFSET, 0);
+    CHECK(!do_io(&ctx, &cpu, req) && !clipboard.input_id && clipboard.write_id == 2 &&
+          clipboard.unit_locks == 1, "the next write starts afresh after the refused queries");
+    m68k_write32(&ctx, req + IO_DATA, POOL + 3);
+    CHECK(!do_io(&ctx, &cpu, req) && clipboard.input_id == 2 && clipboard.unit_locks == 1 &&
+          m68k_read32(&ctx, req + IO_OFFSET) == 6, "a second chunk keeps the private ID");
+    command(&ctx, req, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, req) && clipboard.updated && !clipboard.unit_locks &&
+          clipboard.size == 6 && !memcmp(clipboard.bytes, "abcdef", 6),
+          "the second update commits both chunks and releases the unit");
+
+    command(&ctx, req, CMD_READ);
+    m68k_write32(&ctx, req + IO_OFFSET, 0);
+    m68k_write32(&ctx, req + IO_DATA, POOL);
+    memset(memory + POOL, 0, 6);
+    send_io(&ctx, &cpu, req);
+    CHECK(!wait_io(&ctx, &cpu, req) && !clipboard.input_id && clipboard.unit_locks == 1 &&
+          m68k_read32(&ctx, req + IO_ACTUAL) == 3 && m68k_read32(&ctx, req + IO_OFFSET) == 3,
+          "a short read starts afresh after update");
+    LONG id = clipboard.read_id;
+    before = begins;
+    command(&ctx, req, CBD_CURRENTREADID);
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(wait_io(&ctx, &cpu, req) == IOERR_BADLENGTH && begins == before,
+          "a refused query during a read leaves the private read ID in place");
+    command(&ctx, req, CMD_READ);
+    m68k_write32(&ctx, req + IO_DATA, POOL + 3);
+    CHECK(!do_io(&ctx, &cpu, req) && clipboard.input_id == id && clipboard.unit_locks == 1 &&
+          m68k_read32(&ctx, req + IO_OFFSET) == 6 && !memcmp(memory + POOL, "abcdef", 6),
+          "the next read continues without taking another lock");
+    CHECK(!do_io(&ctx, &cpu, req) && clipboard.input_id == id && !clipboard.unit_locks &&
+          !m68k_read32(&ctx, req + IO_ACTUAL) && m68k_read32(&ctx, req + IO_OFFSET) == 6 &&
+          !memcmp(saved, memory + req + STD_SIZE, sizeof(saved)),
+          "the zero-byte read releases the unit and preserves the neighbour");
+    close_device(&ctx, &cpu, req);
+    M68KEmu_HeapFree(&ctx, next, 16);
+    M68KEmu_HeapFree(&ctx, req, STD_SIZE);
+    finish(&ctx, "short request released");
+}
+
+/* Without a length nothing tells a full request from a short one that
+   ends where the next allocation starts. */
+static void test_unset_clipboard(BOOL full)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    const ULONG req = M68KEmu_HeapAlloc(&ctx, full ? CLIP_SIZE : STD_SIZE, MEMF_PUBLIC);
+    M68KEmu_HeapAlloc(&ctx, 16, MEMF_PUBLIC);
+    m68k_write32(&ctx, req + CLIP_ID, 0xa5a5a5a5);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, req, 0, PORT), "open without a declared length");
+    command(&ctx, req, CMD_WRITE);
+    m68k_write32(&ctx, req + IO_DATA, POOL);
+    m68k_write32(&ctx, req + IO_LENGTH, 1);
+    CHECK(!do_io(&ctx, &cpu, req) && !clipboard.input_id && m68k_read32(&ctx, req + CLIP_ID) == 0xa5a5a5a5,
+          "the bytes after the standard fields are neither read nor written");
+    command(&ctx, req, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, req) && clipboard.input_id == 1 && !clipboard.unit_locks &&
+          m68k_read32(&ctx, req + CLIP_ID) == 0xa5a5a5a5, "the write still ends");
+    const unsigned before = begins;
+    command(&ctx, req, CBD_CURRENTREADID);
+    CHECK(do_io(&ctx, &cpu, req) == IOERR_BADLENGTH && begins == before &&
+          m68k_read32(&ctx, req + CLIP_ID) == 0xa5a5a5a5, "a query has no declared place for its result");
+    if (full)
+    {
+        m68k_write16(&ctx, req + MSG_LENGTH, CLIP_SIZE);
+        CHECK(!do_io(&ctx, &cpu, req) && m68k_read32(&ctx, req + CLIP_ID) == 1,
+              "the same request gets the ID once it declares its length");
+    }
+    close_device(&ctx, &cpu, req);
+    finish(&ctx, "request without a length released");
+}
+
+static void test_short_abandoned_read(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, STD_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open for a partial read");
+    memcpy(clipboard.bytes, "ab", 2);
+    clipboard.size = 2;
+    clipboard.write_id = 1;
+    clipboard.updated = TRUE;
+    command(&ctx, REQ, CMD_READ);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 1);
+    CHECK(!do_io(&ctx, &cpu, REQ) && memory[POOL] == 'a' && m68k_read32(&ctx, REQ + IO_OFFSET) == 1 &&
+          clipboard.owner == &task && clipboard.unit_locks == 1, "the short read holds the unit");
+    LONG id = clipboard.read_id;
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 0);
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && clipboard.input_id == id &&
+          !m68k_read32(&ctx, REQ + IO_ACTUAL) && clipboard.unit_locks == 1,
+          "resetting the offset sends the private read ID to the write");
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && clipboard.input_id == id &&
+          clipboard.write_id == 1 && clipboard.unit_locks == 1, "a failed write keeps the read ID");
+    command(&ctx, REQ, CMD_UPDATE);
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && clipboard.input_id == id &&
+          clipboard.owner == &task && clipboard.unit_locks == 1, "a failed update leaves the read lock");
+    command(&ctx, REQ, CMD_WRITE);
+    CHECK(do_io(&ctx, &cpu, REQ) == IOERR_ABORTED && !clipboard.input_id &&
+          clipboard.write_id == 2 && clipboard.unit_locks == 1,
+          "the next write starts at zero but cannot replace the open file");
+    close_device(&ctx, &cpu, REQ);
+    finish_with_owner(&ctx, "abandoned read releases the request", &task);
+}
+
+static void test_short_copy_eviction(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open for short copy eviction");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    m68k_write16(&ctx, COPY + MSG_LENGTH, STD_SIZE);
+    command(&ctx, COPY, CMD_WRITE);
+    m68k_write32(&ctx, COPY + IO_DATA, POOL);
+    m68k_write32(&ctx, COPY + IO_LENGTH, 1);
+    CHECK(!do_io(&ctx, &cpu, COPY) && clipboard.write_id == 1 && clipboard.unit_locks == 1 &&
+          io_find(&ctx, COPY), "the idle short copy holds a private write ID");
+    for (ULONG i = 1; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        ULONG addr = POOL + 0x40 * i;
+        copy_request(&ctx, addr, REQ, CLIP_SIZE);
+        command(&ctx, addr, CBD_CURRENTWRITEID);
+        CHECK(!do_io(&ctx, &cpu, addr) && clip_result(&ctx, addr, 0, 0, 1),
+              "a full copy queries the ID under slot pressure");
+    }
+    CHECK(io_find(&ctx, COPY) && clipboard.unit_locks == 1, "the open write keeps its request");
+    command(&ctx, COPY, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, COPY) && clipboard.input_id == 1 && clipboard.updated &&
+          !clipboard.unit_locks, "the update after slot pressure commits and releases the unit");
+    for (ULONG i = 1; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        ULONG addr = POOL + 0x40 * i;
+        copy_request(&ctx, addr, REQ, CLIP_SIZE);
+        command(&ctx, addr, CBD_CURRENTWRITEID);
+        CHECK(!do_io(&ctx, &cpu, addr), "full copies still find a slot");
+    }
+    CHECK(!io_find(&ctx, COPY), "a finished short copy can be evicted");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "close releases the copies");
+}
+
+/* A program can build a short request where it kept a full one. */
+static void test_short_address_reuse(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    reset(&ctx, &cpu);
+    clipboard.write_id = 1;
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open for address reuse");
+    copy_request(&ctx, COPY, REQ, CLIP_SIZE);
+    command(&ctx, COPY, CBD_CURRENTWRITEID);
+    CHECK(!do_io(&ctx, &cpu, COPY) && clip_result(&ctx, COPY, 0, 0, 1), "the full copy gets an ID");
+    clipboard.write_id = 2;
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    m68k_write16(&ctx, COPY + MSG_LENGTH, STD_SIZE);
+    command(&ctx, COPY, CMD_WRITE);
+    m68k_write32(&ctx, COPY + IO_DATA, POOL);
+    m68k_write32(&ctx, COPY + IO_LENGTH, 1);
+    CHECK(!do_io(&ctx, &cpu, COPY) && !clipboard.input_id && clipboard.write_id == 3,
+          "a short request does not inherit the ID of the full one before it");
+    command(&ctx, COPY, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, COPY) && clipboard.input_id == 3 && clipboard.updated &&
+          !clipboard.unit_locks, "its own ID completes the write");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "reused address released");
+}
+
+static void test_clipboard_bounds(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    const ULONG end = sizeof(memory) - CLIP_SIZE;
+    reset(&ctx, &cpu);
+    ctx.mem_size = end + STD_SIZE;
+    clipboard.write_id = 7;
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open for boundary copies");
+    command(&ctx, REQ, CBD_CURRENTWRITEID);
+    copy_request(&ctx, COPY, REQ, CLIP_SIZE);
+    m68k_write16(&ctx, COPY + MSG_LENGTH, CLIP_SIZE - 1);
+    m68k_write32(&ctx, COPY + CLIP_ID, 99);
+    CHECK(do_io(&ctx, &cpu, COPY) == IOERR_BADLENGTH && !begins &&
+          m68k_read32(&ctx, COPY + CLIP_ID) == 99,
+          "a partial ID is absent even when the arena has room");
+    m68k_write16(&ctx, COPY + MSG_LENGTH, 1);
+    memory[COPY + IO_FLAGS] = IOF_QUICK;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK((BYTE)memory[COPY + IO_ERROR] == IOERR_BADLENGTH && !begins &&
+          memory[COPY + MSG_TYPE] == NT_FREEMSG && m68k_read32(&ctx, COPY + CLIP_ID) == 99,
+          "quick BeginIO refuses the shortest declaration without a reply");
+    m68k_write16(&ctx, COPY + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!do_io(&ctx, &cpu, COPY) && clipboard.input_id == 99 && clip_result(&ctx, COPY, 0, 0, 7),
+          "the same binding accepts a full ID on resubmission");
+    m68k_write32(&ctx, COPY + CLIP_ID, 0);
+    send_io(&ctx, &cpu, COPY);
+    CHECK(check_io(&ctx, &cpu, COPY) == COPY && clip_result(&ctx, COPY, 0, 0, 7),
+          "poll the copy before its submitter exits");
+    m68k_write32(&ctx, COPY + CLIP_ID, 0);
+    m68k_devices_task_end(&ctx, &task, NULL);
+    CHECK(!wait_io(&ctx, &cpu, COPY) && clip_result(&ctx, COPY, 0, 0, 0),
+          "task exit cannot revive a result already published by CheckIO");
+    copy_request(&ctx, end, REQ, STD_SIZE);
+    memset(memory + ctx.mem_size, 0xa5, 4);
+    unsigned before = begins;
+    CHECK(do_io(&ctx, &cpu, end) == IOERR_BADLENGTH && begins == before,
+          "a full declaration cannot extend a copy beyond program memory");
+    close_device(&ctx, &cpu, REQ);
+    m68k_write16(&ctx, end + MSG_LENGTH, 0);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, end, 0, PORT) &&
+          do_io(&ctx, &cpu, end) == IOERR_BADLENGTH && begins == before,
+          "an unset length cannot extend an open beyond program memory");
+    command(&ctx, end, CMD_WRITE);
+    m68k_write32(&ctx, end + IO_DATA, POOL);
+    m68k_write32(&ctx, end + IO_LENGTH, 1);
+    CHECK(!do_io(&ctx, &cpu, end) && !clipboard.input_id, "a boundary request starts a write");
+    command(&ctx, end, CMD_UPDATE);
+    CHECK(!do_io(&ctx, &cpu, end) && clipboard.input_id == 8 && !clipboard.unit_locks &&
+          !memcmp(memory + ctx.mem_size, "\xa5\xa5\xa5\xa5", 4),
+          "the boundary request keeps its ID in the twin through update");
+    close_device(&ctx, &cpu, end);
+    finish(&ctx, "boundary requests released");
+}
+
 static void test_clipboard_close_pending(void)
 {
     struct M68KEmuContext ctx;
@@ -1688,6 +2049,68 @@ static void test_open_without_handle(void)
 static struct M68KEmuContext *peer_ctx;
 static struct Cpu *peer_cpu;
 static LONG peer_result;
+
+static void update_first_clip(void)
+{
+    struct Task *waiter = current_task;
+
+    delay_hook = NULL;
+    CHECK(clipboard.owner == &task && waiter != &task && clipboard.unit_locks == 1 &&
+          clipboard.write_id == 1 && !clipboard.updated, "the second writer waits for the first");
+    current_task = &task;
+    command(peer_ctx, REQ, CMD_UPDATE);
+    CHECK(!do_io(peer_ctx, peer_cpu, REQ) && clipboard.updated && !clipboard.unit_locks &&
+          !clipboard.owner && clip_result(peer_ctx, REQ, 1, 1, -1), "update releases the first write");
+    current_task = waiter;
+}
+
+static void test_clipboard_openers(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    struct Task second = { 0 };
+
+    reset(&ctx, &cpu);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "first clipboard open");
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + IO_DATA, POOL);
+    m68k_write32(&ctx, REQ + IO_LENGTH, 1);
+    CHECK(!do_io(&ctx, &cpu, REQ) && clip_result(&ctx, REQ, 1, 1, 1) &&
+          clipboard.owner == &task && clipboard.unit_locks == 1, "the first writer owns the unit");
+
+    current_task = &second;
+    m68k_write16(&ctx, REQ2 + MSG_LENGTH, CLIP_SIZE);
+    CHECK(!open_device(&ctx, &peer, CLIPBOARD, REQ2, 0, PORT2) && opens[CLIPBOARD] == 2,
+          "another task opens the same unit while the write is in progress");
+    command(&ctx, REQ2, CMD_WRITE);
+    m68k_write32(&ctx, REQ2 + IO_DATA, POOL);
+    m68k_write32(&ctx, REQ2 + IO_LENGTH, 1);
+    peer_ctx = &ctx;
+    peer_cpu = &cpu;
+    delay_hook = update_first_clip;
+    CHECK(!do_io(&ctx, &peer, REQ2) && !delay_hook && !clipboard.input_id &&
+          clip_result(&ctx, REQ2, 1, 1, 2) &&
+          clipboard.owner == &second && clipboard.unit_locks == 1 && !clipboard.updated,
+          "the waiting opener starts its own write after update");
+    close_device(&ctx, &peer, REQ2);
+    CHECK(closes[CLIPBOARD] == 1 && !io_find(&ctx, REQ2) && io_find(&ctx, REQ) &&
+          clipboard.owner == &second && clipboard.unit_locks == 1 && clipboard.writing &&
+          !clipboard.updated, "CloseDevice during a write leaves the shared unit locked");
+
+    /* The same task can nest the semaphore through the surviving open. */
+    command(&ctx, REQ, CMD_WRITE);
+    m68k_write32(&ctx, REQ + CLIP_ID, 0);
+    m68k_write32(&ctx, REQ + IO_OFFSET, 0);
+    CHECK(do_io(&ctx, &peer, REQ) == IOERR_ABORTED && !clipboard.input_id &&
+          !m68k_read32(&ctx, REQ + IO_ACTUAL) && m68k_read32(&ctx, REQ + CLIP_ID) == (ULONG)-1 &&
+          clipboard.write_id == 3 && clipboard.owner == &second && clipboard.unit_locks == 1,
+          "a second new write fails and releases only the nested obtain");
+    current_task = &task;
+    close_device(&ctx, &cpu, REQ);
+    CHECK(closes[CLIPBOARD] == 2, "both opens reached the device");
+    finish_with_owner(&ctx, "both clipboard requests released", &second);
+}
 
 static void close_first_open(void)
 {
@@ -2085,6 +2508,16 @@ int main(void)
     test_refused_copies();
     test_clipboard();
     test_clipboard_errors();
+    test_clipboard_openers();
+    test_clipboard_stopped();
+    test_short_clipboard(STD_SIZE);
+    test_short_clipboard(0);
+    test_unset_clipboard(FALSE);
+    test_unset_clipboard(TRUE);
+    test_short_abandoned_read();
+    test_short_copy_eviction();
+    test_short_address_reuse();
+    test_clipboard_bounds();
     test_clipboard_close_pending();
     test_copy_refusals();
     test_copy_refusal_reuse();

@@ -673,6 +673,14 @@ static BOOL io_has_copy(const struct M68KEmuContext *ctx, const struct M68KIoMap
     return FALSE;
 }
 
+/* Between transfers the native request can hold the only copy of an ID
+   that CMD_UPDATE or the final read needs to release the unit. */
+static BOOL io_holds_clip(const struct M68KIoMap *m)
+{
+    const struct IOClipReq *clip = (const struct IOClipReq *)m->native;
+    return m->kind == DEV_CLIPBOARD && m->private_clip && clip->io_ClipID && clip->io_ClipID != -1;
+}
+
 static struct M68KIoMap *io_free_slot(struct M68KEmuContext *ctx)
 {
     struct M68KIoMap *idle = NULL;
@@ -685,7 +693,8 @@ static struct M68KIoMap *io_free_slot(struct M68KEmuContext *ctx)
             return m;
         /* Unrelated allocations must not evict a result still owed to a peer.
            Explicit reuse of the address can replace it. */
-        if (!idle && !m->result_pending && (io_copy_idle(m) || audio_copy_idle(ctx, m)))
+        if (!idle && !m->result_pending && !io_holds_clip(m) &&
+            (io_copy_idle(m) || audio_copy_idle(ctx, m)))
             idle = m;
     }
     /* Nothing after the choice of an idle non-audio copy releases the lock. */
@@ -1212,6 +1221,7 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
 {
     struct IORequest *io = m->native;
     UWORD cmd = m68k_read16(ctx, m->m68k + IO_COMMAND);
+    BYTE error = IOERR_NOCMD;
 
     /* Port refresh used the old pending mark. Only dispatch can set it again. */
     m->pending = FALSE;
@@ -1228,8 +1238,32 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
                  (m->kind == DEV_KEYBOARD &&
                   (cmd == KBD_ADDRESETHANDLER || cmd == KBD_REMRESETHANDLER ||
                    cmd == KBD_RESETHANDLERDONE));
-    if (m->kind == DEV_CLIPBOARD && !m->refused && clip_id_fits(ctx, m->m68k))
-        ((struct IOClipReq *)io)->io_ClipID = (LONG)m68k_read32(ctx, m->m68k + IO_CLIPID);
+    if (m->kind == DEV_CLIPBOARD)
+    {
+        struct IOClipReq *clip = (struct IOClipReq *)io;
+        if (clip_id_fits(ctx, m->m68k))
+        {
+            if (!m->refused)
+            {
+                clip->io_ClipID = (LONG)m68k_read32(ctx, m->m68k + IO_CLIPID);
+                m->private_clip = FALSE;
+            }
+        }
+        else
+        {
+            /* Keep a live ID across chunks and CMD_UPDATE. A query would
+               replace it with an ID the program cannot see or reset. An
+               ID left by a full request at this address is not its own. */
+            if (!m->private_clip || clip->io_ClipID == -1)
+                clip->io_ClipID = 0;
+            m->private_clip = TRUE;
+            if (cmd == CBD_CURRENTREADID || cmd == CBD_CURRENTWRITEID)
+            {
+                m->refused = TRUE;
+                error = IOERR_BADLENGTH;
+            }
+        }
+    }
     if (!m->refused)
     {
         io_in(ctx, m);
@@ -1237,7 +1271,7 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
     }
 
     ((struct IOStdReq *)io)->io_Data = NULL;
-    io->io_Error = IOERR_NOCMD;
+    io->io_Error = error;
     io->io_Flags = flags;
     io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
     if (!(flags & IOF_QUICK))
@@ -3090,7 +3124,7 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
     struct M68KIoMap *m = io_submit_map(ctx, M68KEmu_GetA(cpu, 1));
     if (!m) return (IPTR)(LONG)IOERR_NOCMD;
     if (!io_prepare(ctx, m, IOF_QUICK))
-        return (IPTR)(LONG)IOERR_NOCMD;
+        return (IPTR)(LONG)m->native->io_Error;
     if (m->kind == DEV_AUDIO)
     {
         struct IORequest *io = m->native;
