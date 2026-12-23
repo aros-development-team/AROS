@@ -3,45 +3,44 @@
 
 /* Synchronously finish the residual write buffer, including short writes.
  * An unsuccessful or zero-progress call fails without silently dropping data.
- * No public library vector or AsyncFile layout is added.
  */
 LONG
 AS_WriteAll( AsyncFile *file, APTR buffer, LONG size )
 {
 #ifdef ASIO_NOEXTERNALS
-    struct DosLibrary *DOSBase = file->af_DOSBase;
+	struct DosLibrary *DOSBase = file->af_DOSBase;
 #endif
-    LONG done = 0;
+	LONG done = 0;
 
-    while( done < size )
-    {
-        LONG count;
+	while( done < size )
+	{
+		LONG count;
 
-        SetIoErr( 0 );
-        count = Write( file->af_File,
-            (APTR)( (IPTR)buffer + (ULONG)done ), size - done );
+		SetIoErr( 0 );
+		count = Write( file->af_File,
+			(APTR)( (IPTR)buffer + (ULONG)done ), size - done );
 
-        if( count < 0 )
-        {
-            return( -1 );
-        }
-        if( count == 0 )
-        {
-            if( IoErr() == 0 )
-            {
-                SetIoErr( ERROR_DISK_FULL );
-            }
-            return( -1 );
-        }
-        if( count > size - done )
-        {
-            SetIoErr( ERROR_BAD_NUMBER );
-            return( -1 );
-        }
-        done += count;
-    }
+		if( count < 0 )
+		{
+			return( -1 );
+		}
+		if( count == 0 )
+		{
+			if( IoErr() == 0 )
+			{
+				SetIoErr( ERROR_DISK_FULL );
+			}
+			return( -1 );
+		}
+		if( count > size - done )
+		{
+			SetIoErr( ERROR_BAD_NUMBER );
+			return( -1 );
+		}
+		done += count;
+	}
 
-    return( done );
+	return( done );
 }
 
 

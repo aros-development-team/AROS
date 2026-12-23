@@ -13,26 +13,22 @@
         struct Library *, AsyncIOBase, 14, Asyncio)
 
 /*  FUNCTION
-        Queues the bytes of a null-terminated string for asynchronous
-        output, without writing the terminating null byte or adding a
-        newline. Delegates to WriteAsync().
 
     INPUTS
-        file - Valid AsyncFile opened with MODE_WRITE or MODE_APPEND.
-        line - Non-NULL, null-terminated source string.
 
     RESULT
-        Number of string bytes accepted into the write buffers, or -1
-        when a detected write error prevents acceptance.
 
     NOTES
-        A successful return does not guarantee durable output. A pending
-        file-handler failure may be reported by a later write, SeekAsync(),
-        or CloseAsync(). Supply a newline character explicitly when needed.
-        Embedded null bytes terminate the string and are not written.
+
+    EXAMPLE
+
+    BUGS
 
     SEE ALSO
-        WriteAsync(), WriteCharAsync(), CloseAsync(), SeekAsync()
+
+    INTERNALS
+
+    HISTORY
 
 *****************************************************************************/
 {

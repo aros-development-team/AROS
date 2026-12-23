@@ -162,24 +162,22 @@
         struct Library *, AsyncIOBase, 15, Asyncio)
 
 /*  FUNCTION
-        Reads at most one newline-delimited line into a null-terminated
-        buffer without discarding input beyond the buffer capacity.
 
     INPUTS
-        file - Valid AsyncFile opened with MODE_READ.
-        buf - Destination for a null-terminated string.
-        numBytes - Destination capacity; must be greater than one.
 
     RESULT
-        buf when one or more characters are copied, or NULL at immediate
-        EOF, on a read error, or when arguments are rejected.
 
     NOTES
-        A newline read from the file is retained in the buffer. This
-        function delegates the operation to FGetsLenAsync().
+
+    EXAMPLE
+
+    BUGS
 
     SEE ALSO
-        FGetsLenAsync(), ReadLineAsync(), ReadAsync()
+
+    INTERNALS
+
+    HISTORY
 
 *****************************************************************************/
 {

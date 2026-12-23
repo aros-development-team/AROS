@@ -8,12 +8,12 @@ VOID
 AS_ResendPacket( struct AsyncFile *file )
 {
 #ifdef ASIO_NOEXTERNALS
-    struct ExecBase *SysBase = file->af_SysBase;
+	struct ExecBase *SysBase = file->af_SysBase;
 #endif
 
-    file->af_Packet.sp_Pkt.dp_Port = &file->af_PacketPort;
-    PutMsg( file->af_Handler, &file->af_Packet.sp_Msg );
-    file->af_PacketPending = TRUE;
+	file->af_Packet.sp_Pkt.dp_Port = &file->af_PacketPort;
+	PutMsg( file->af_Handler, &file->af_Packet.sp_Msg );
+	file->af_PacketPending = TRUE;
 }
 
 /* Start a new full-buffer packet. The length is restored because a
