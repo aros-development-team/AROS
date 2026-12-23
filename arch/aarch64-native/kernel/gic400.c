@@ -30,8 +30,10 @@
 #define GICC(o)     (*(volatile uint32_t *)(gic_cpuif + (o)))
 
 #define GICD_ISENABLER  0x100
+#define GICD_ISPENDR    0x200
 #define GICD_IPRIORITYR 0x400
 #define GICD_ITARGETSR  0x800
+#define GICD_ICFGR      0xC00
 #define GICD_SGIR       0xF00
 
 /* INTIDs below this are private to a core (SGIs and PPIs) */
@@ -165,9 +167,9 @@ int gic400_irq_gettarget(int irq)
  * takes the lock in read mode again, which a reader may do: a writer that
  * waits does not hold readers off.
  *
- * The core that finds the interrupt gone does nothing but end it. Nothing
- * is lost by that: every shared interrupt is level triggered here (see the
- * enable), so its line stays up and the core it was given to takes it.
+ * The core that finds the interrupt gone ends it. A level triggered line
+ * stays up, so the core it was given to takes it. An edge (an MSI) would
+ * be lost, so it is set pending again, for the new target.
  */
 void gic400_run_irq(struct KernelBase *KernelBase, int irq)
 {
@@ -177,6 +179,10 @@ void gic400_run_irq(struct KernelBase *KernelBase, int irq)
         (gic_irq_cpu[irq] == GetCPUNumber()))
     {
         krnRunIRQHandlers(KernelBase, irq);
+    }
+    else if (GICD(GICD_ICFGR + 4 * (irq / 16)) & (2u << ((irq % 16) * 2)))
+    {
+        GICD(GICD_ISPENDR + 4 * (irq / 32)) = 1u << (irq % 32);
     }
     KrnSpinUnLock(&KernelBase->kb_IntrSpinLock);
 #else
