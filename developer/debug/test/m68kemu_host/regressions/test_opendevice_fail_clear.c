@@ -77,6 +77,8 @@ struct M68KIoMap {
     struct Task *submitter;
     struct Task *departed;
     struct M68KIoMap *audio_owner;
+    struct M68KIoMap *copy_owner;
+    ULONG open_device, open_unit;
 };
 
 struct M68KEmuContext {
@@ -115,6 +117,7 @@ static APTR AllocVec(ULONG s, ULONG f)
 }
 static void FreeVec(APTR p) { free(p); }
 static struct Task *FindTask(CONST_STRPTR n) { (void)n; return &g_task; }
+static void CloseDevice(const struct IORequest *io) { (void)io; abort(); }
 static void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...) { (void)ctx; (void)fmt; }
 static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b) { (void)ctx; return b ? 0x10000004u : 0; }
 static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io) { (void)ctx; (void)io; }
@@ -304,6 +307,7 @@ int main(void)
     reset_env(&ctx);
     struct M68KIoMap *slot = &ctx.ioreqs[0];
     slot->refused = slot->pending = slot->queued = slot->result_pending = TRUE;
+    slot->copy_owner = &ctx.ioreqs[1];
     snprintf((char *)(ctx.mem + name_addr), 32, "%s", "console.device");
     seed_io(&ctx, mio);
     cpu.a[0] = name_addr; cpu.a[1] = mio;
@@ -312,8 +316,10 @@ int main(void)
           m68k_read32(&ctx, mio + IO_UNIT) != 0 &&
           ctx.mem[mio + IO_ERROR] == 0,
           "successful OpenDevice populates io_Device, io_Unit, and io_Error=0");
-    CHECK(!slot->refused && !slot->pending && !slot->queued && !slot->result_pending,
-          "open clears old work and results");
+    CHECK(!slot->refused && !slot->pending && !slot->queued && !slot->result_pending &&
+          !slot->copy_owner && slot->open_device == m68k_read32(&ctx, mio + IO_DEVICE) &&
+          slot->open_unit == m68k_read32(&ctx, mio + IO_UNIT),
+          "open records the published pair without carrying old work or results");
 
     /* 9. A refused reopen leaves the open request and its mapping intact. */
     slot->pending = TRUE;

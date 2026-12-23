@@ -243,10 +243,12 @@ Device I/O is supported through the exec thunks. The full chain works:
 Shadow layouts exist for IORequest, IOStdReq, IOExtSer, IOExtTD, IOAudio,
 IODRPReq, IODRPTagsReq, and several printer IO structs.
 
+A copy of an open non-audio request gets its own native request when
+`io_Device` and `io_Unit` match an open in the same program.
 The bridge sets `io_Error` to `IOERR_NOCMD` for
 [unsupported commands](INTERNALS.md#known-bugs-and-limitations)
-that use clipboard hooks or post ports, disk change interrupts or keyboard
-reset handlers.
+that use clipboard hooks or post ports, disk change interrupts, extended
+`trackdisk.device` requests, keyboard reset handlers or `IND_ADDEVENT`.
 
 When the program holds the lock and waits for input.device in
 `DoSyncAction()`, its 68k input handlers pass the chain on when they detect the wait,

@@ -71,20 +71,20 @@ def prepare(root, output):
     parts.append('static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task);\n')
     parts.append('static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
     parts.append('static void audio_discard_write_msg(struct Message *msg);\n')
-    parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
+    parts.append('BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
 
     dev_fns = [
         'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'io_port_task', 'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release', 'io_unlink_reply',
-        'io_free_slot',
+        'io_copy_idle', 'io_has_copy', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
-        'io_refresh_reply_port',
-        'io_submit_map',
+        'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
+        'io_new_copy', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'io_prepare', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls', 'io_wait_done', 'io_collect', 'io_wait_cancel', 'io_wait', 'audio_drain',
-        'm68k_release_audio_copy', 'port_targets_other', 'input_reply_may_be_linked',
-        'io_disarm_reply_ports', 'io_drain_bounded', 'io_close_ready', 'm68k_CloseDevice',
+        'm68k_release_copy', 'port_targets_other', 'input_reply_may_be_linked',
+        'io_disarm_reply_ports', 'io_drain_bounded', 'io_close_ready', 'io_equal_open', 'm68k_CloseDevice',
         'm68k_SendIO',
     ]
     for fn in dev_fns:

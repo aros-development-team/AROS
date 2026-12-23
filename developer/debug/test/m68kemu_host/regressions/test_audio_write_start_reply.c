@@ -395,7 +395,7 @@ static void m68k_paula_free(struct M68KEmuContext *ctx)
 {
     ctx->paula_holder = NULL;
 }
-BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);
 static void Delay(ULONG ticks)
 {

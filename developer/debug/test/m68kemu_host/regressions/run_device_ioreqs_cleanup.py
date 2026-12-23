@@ -47,22 +47,22 @@ def device_functions():
         'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
         'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
         'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release',
-        'io_unlink_reply', 'm68k_devices_detach_port',
-        'io_free_slot', 'io_open_slot',
+        'io_unlink_reply', 'm68k_devices_detach_port', 'io_copy_idle',
+        'io_has_copy', 'io_free_slot', 'io_open_slot',
         'audio_copy_reply_port', 'audio_open_owner',
-        'io_refresh_reply_port',
-        'io_submit_map',
+        'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
+        'io_new_copy', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'io_prepare', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls',
         'io_wait_done', 'io_collect', 'io_wait_cancel', 'io_wait', 'audio_drain',
-        'm68k_release_audio_copy', 'audio_close_finish',
+        'm68k_release_copy', 'audio_close_finish',
         'audio_copy_is_bound', 'audio_close', 'm68k_audio_cleanup',
         'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports', 'io_drain_bounded',
         'io_task_takes_hold', 'io_task_end_tag', 'io_task_end_proc_port',
         'm68k_devices_task_end', 'm68k_devices_take_hold', 'm68k_devices_busy',
         'm68k_devices_cleanup',
-        'io_close_ready', 'm68k_CloseDevice', 'input_handler_complete', 'io_do_request',
+        'io_close_ready', 'io_equal_open', 'm68k_CloseDevice', 'input_handler_complete', 'io_do_request',
         'm68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO',
         'm68k_WaitIO', 'm68k_AbortIO',
     )
@@ -107,7 +107,7 @@ def prepare(root, output):
     parts.append('static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
     parts.append('static void audio_discard_write_msg(struct Message *msg);\n')
     parts.append('IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);\n')
-    parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
+    parts.append('BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
 
     for fn in device_functions():
         parts.append(extract_function(devices, fn))

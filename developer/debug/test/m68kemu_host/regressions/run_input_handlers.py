@@ -130,9 +130,10 @@ def prepare_bridge(output, devices, intern):
     body += devices[devices.index('static BOOL input_request('):
                     devices.index('static BOOL input_handler_command(')]
     names = ('io_slot_done', 'input_handler_command', 'io_in', 'm68k_ioreq_getmsg',
-             'io_wait_drained', 'io_unlink_reply', 'io_prepare', 'dev_BeginIO',
+             'io_wait_drained', 'io_unlink_reply', 'io_has_copy', 'io_prepare', 'dev_BeginIO',
              'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports',
-             'io_drain_bounded', 'io_close_ready', 'm68k_CloseDevice', 'io_wait_done', 'io_collect')
+             'io_drain_bounded', 'io_close_ready', 'io_equal_open', 'm68k_CloseDevice',
+             'io_wait_done', 'io_collect')
     body += '\n'.join(definition(devices, n) for n in names) + '\n'
     body += devices[start:end]
     names = ('m68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO', 'm68k_WaitIO')

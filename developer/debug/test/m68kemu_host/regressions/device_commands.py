@@ -9,11 +9,14 @@ def device_commands(root):
     result = []
     for path, names in (
         ('exec/io.h', ('CMD_NONSTD',)),
+        ('devices/input.h', ('IND_ADDEVENT',)),
         ('devices/clipboard.h', ('CBD_CHANGEHOOK', 'CBD_POST', 'CBD_CURRENTWRITEID')),
         ('devices/trackdisk.h', ('TD_ADDCHANGEINT', 'TD_REMCHANGEINT', 'TD_REMOVE',
-                                 'TD_FORMAT', 'TD_CHANGENUM', 'TD_MOTOR')),
+                                 'TD_FORMAT', 'TD_CHANGENUM', 'TD_MOTOR', 'TDF_EXTCOM',
+                                 'ETD_READ', 'ETD_WRITE', 'ETD_UPDATE', 'ETD_CLEAR')),
         ('devices/keyboard.h', ('KBD_ADDRESETHANDLER', 'KBD_REMRESETHANDLER',
-                               'KBD_RESETHANDLERDONE', 'KBD_READMATRIX')),
+                               'KBD_RESETHANDLERDONE', 'KBD_READMATRIX',
+                               'KBD_READEVENT')),
     ):
         source = (headers / path).read_text(encoding='latin1')
         for name in names:

@@ -1217,7 +1217,7 @@ static IPTR thunk_exec_DeleteIORequest_m(struct M68KEmuContext *ctx, void *cpu)
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
         if (ctx->ioreqs[i].m68k == io && ctx->ioreqs[i].native)
         {
-            m68k_release_audio_copy(ctx, &ctx->ioreqs[i]);
+            m68k_release_copy(ctx, &ctx->ioreqs[i]);
             break;
         }
     /* Release can drop the program lock. A peer may have evicted the
@@ -1225,7 +1225,7 @@ static IPTR thunk_exec_DeleteIORequest_m(struct M68KEmuContext *ctx, void *cpu)
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
         if (ctx->ioreqs[i].m68k == io && ctx->ioreqs[i].native)
         {
-            m68k_log(ctx, "%s: DeleteIORequest(%08lx) while device is still open: ignored",
+            m68k_log(ctx, "%s: DeleteIORequest(%08lx) while request is in use: ignored",
                      ctx->program_name[0] ? ctx->program_name : "68k program",
                      (unsigned long)io);
             return 0;

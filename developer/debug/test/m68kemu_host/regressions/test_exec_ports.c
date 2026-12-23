@@ -128,7 +128,7 @@ static struct MsgPort *FindPort(CONST_STRPTR name)
 }
 static void DeleteIORequest(APTR io) { last_deleteio_arg = io; native_deleteio++; }
 /* This fixture's mapped requests are open device requests. */
-static BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *map)
+static BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *map)
 {
     return FALSE;
 }

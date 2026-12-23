@@ -81,6 +81,8 @@ struct M68KIoMap {
     struct Task *submitter;
     struct Task *departed;
     struct M68KIoMap *audio_owner;
+    struct M68KIoMap *copy_owner;
+    ULONG open_device, open_unit;
 };
 
 struct M68KEmuContext {
@@ -119,6 +121,7 @@ static void *m68k_to_host(struct M68KEmuContext *ctx, ULONG a)
 static APTR AllocVec(ULONG s, ULONG f) { return (f & MEMF_CLEAR) ? calloc(1, s) : malloc(s); }
 static void FreeVec(APTR p) { free(p); }
 static struct Task *FindTask(CONST_STRPTR n) { (void)n; return &g_task; }
+static void CloseDevice(const struct IORequest *io) { (void)io; abort(); }
 static unsigned library_opens;
 static struct Library native_lib = { .lib_Version = 47, .lib_Revision = 5 };
 

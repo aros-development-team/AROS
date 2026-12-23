@@ -55,6 +55,8 @@ typedef const char *CONST_STRPTR;
 #define ADIOF_WRITEMESSAGE (1 << 7)
 #define CMD_READ           2
 #define CMD_WRITE          3
+#define CMD_UPDATE         4
+#define CMD_CLEAR          5
 #define ADCMD_ALLOCATE     32
 #define ADCMD_FREE         9
 #define IND_ADDHANDLER     9
@@ -2937,12 +2939,12 @@ static void run_all_scenarios(void)
     CHECK(is_freed(wait_copy_io) && is_freed(wait_orig_io),
           "CloseDevice(original) closes after completion and the copy's waiter clears");
 
-    /* ---- m68k_release_audio_copy() (DeleteIORequest) respects draining/waiting ---- */
+    /* ---- m68k_release_copy() (DeleteIORequest) respects draining/waiting ---- */
     setup_ctx(&ctx, &pA, &pB);
     g_cur_task = &pB.pr_Task;
     portB = make_68k_port(&ctx, 0x1040, 24);
     portA = make_68k_port(&ctx, 0x1000, 25);
-    CHECK(open_dev(&ctx, 0x9400, portB, "audio.device") == 0, "open audio.device for m68k_release_audio_copy");
+    CHECK(open_dev(&ctx, 0x9400, portB, "audio.device") == 0, "open audio.device for m68k_release_copy");
     g_cur_task = &pA.pr_Task;
     memset(ctx.mem + 0x9500, 0, IOA_SIZE);
     m68k_write32(&ctx, 0x9500 + IO_DEVICE, 0x400);
@@ -2964,8 +2966,8 @@ static void run_all_scenarios(void)
     rel_copy->waiting = TRUE;
     CHECK(!audio_copy_idle(&ctx, rel_copy),
           "audio_copy_idle returns FALSE while copy is waiting");
-    CHECK(!m68k_release_audio_copy(&ctx, rel_copy) && !is_freed(rel_copy_io) && rel_copy->native == rel_copy_io,
-          "m68k_release_audio_copy refuses to free a waiting copy even when CheckIO succeeds");
+    CHECK(!m68k_release_copy(&ctx, rel_copy) && !is_freed(rel_copy_io) && rel_copy->native == rel_copy_io,
+          "m68k_release_copy refuses to free a waiting copy even when CheckIO succeeds");
     rel_copy->waiting = FALSE;
 
     /* Another task holds draining across a call that releases the lock and
@@ -2978,10 +2980,10 @@ static void run_all_scenarios(void)
     g_delay_hook_at = 2;
     g_gil_held = TRUE;
     g_drain_wait_unlocked = FALSE;
-    CHECK(m68k_release_audio_copy(&ctx, rel_copy) && is_freed(rel_copy_io) && !io_find(&ctx, 0x9500),
-          "m68k_release_audio_copy waits out another task's draining mark, then releases the copy");
+    CHECK(m68k_release_copy(&ctx, rel_copy) && is_freed(rel_copy_io) && !io_find(&ctx, 0x9500),
+          "m68k_release_copy waits out another task's draining mark, then releases the copy");
     CHECK(g_delay_calls == 2 && g_drain_wait_unlocked && g_gil_held,
-          "m68k_release_audio_copy waited with the program lock released until the mark dropped");
+          "m68k_release_copy waited with the program lock released until the mark dropped");
     g_close_drain_slot = NULL;
 
     /* ---- io_drain_bounded() never touches io after relock on slot mismatch ---- */
@@ -3047,7 +3049,7 @@ static void run_all_scenarios(void)
     CHECK(is_freed(paula_copy_io) && is_freed(paula_orig_io) && !io_find(&ctx, 0x9800) && !io_find(&ctx, 0x9900),
           "CloseDevice(original) succeeded once copy draining cleared");
 
-    /* ---- m68k_release_audio_copy marks draining across Paula drop and re-validates ---- */
+    /* ---- m68k_release_copy marks draining across Paula drop and re-validates ---- */
     setup_ctx(&ctx, &pA, &pB);
     g_cur_task = &pB.pr_Task;
     portB = make_68k_port(&ctx, 0x1040, 22);
@@ -3069,12 +3071,12 @@ static void run_all_scenarios(void)
     g_saw_draining_during_paula = FALSE;
     g_paula_free_hook = hook_release_copy_race_during_paula;
     g_gil_held = TRUE;
-    CHECK(!m68k_release_audio_copy(&ctx, paula_rel_copy),
-          "m68k_release_audio_copy refused release when copy became waiting during Paula free");
+    CHECK(!m68k_release_copy(&ctx, paula_rel_copy),
+          "m68k_release_copy refused release when copy became waiting during Paula free");
     CHECK(g_saw_draining_during_paula && !paula_rel_copy->draining && !is_freed(paula_rel_io),
           "copy was marked draining across Paula free, cleared after, and not freed");
     paula_rel_copy->waiting = FALSE;
-    CHECK(m68k_release_audio_copy(&ctx, paula_rel_copy) && is_freed(paula_rel_io),
+    CHECK(m68k_release_copy(&ctx, paula_rel_copy) && is_freed(paula_rel_io),
           "copy released cleanly once waiting cleared");
 
     /* ---- io_drain_bounded marks draining BEFORE Paula free: no use after free, no stuck draining ---- */
@@ -3768,6 +3770,8 @@ static void test_callback_commands(void)
         { "trackdisk.device", TD_ADDCHANGEINT, 22, DATA, TRUE },
         { "trackdisk.device", TD_REMCHANGEINT, 22, DATA, TRUE },
         { "trackdisk.device", TD_REMOVE, 22, DATA, TRUE },
+        { "trackdisk.device", ETD_READ, 512, DATA, TRUE },
+        { "trackdisk.device", ETD_CLEAR, 0, 0, TRUE },
         { "keyboard.device", KBD_ADDRESETHANDLER, 22, DATA, TRUE },
         { "keyboard.device", KBD_REMRESETHANDLER, 22, DATA, TRUE },
         { "keyboard.device", KBD_RESETHANDLERDONE, 22, DATA, TRUE },

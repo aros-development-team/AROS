@@ -676,7 +676,7 @@ static void DeleteMsgPort(struct MsgPort *port) { (void)port; abort(); }
 
 static struct M68KIoMap *io_find(struct M68KEmuContext *ctx, ULONG addr)
 {
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < M68KEMU_MAX_IOREQS; ++i)
         if (ctx->ioreqs[i].native && ctx->ioreqs[i].m68k == addr)
             return &ctx->ioreqs[i];
     return NULL;
@@ -1654,7 +1654,31 @@ int main(void)
           GetMsg(&port) == &second_reply && IsMsgPortEmpty(&port),
           "close collects the outstanding handler reply and preserves the next message");
 
+    /* Supply a bound copy to the real handler and close paths. */
+    open_request(&ctx, REQUEST, 0, &port);
+    ctx.ioreqs[0].copy_owner = &ctx.ioreqs[1];
+    cpu.a[1] = REQUEST;
+    m68k_write16(&ctx, REQUEST + IO_COMMAND, IND_ADDHANDLER);
+    m68k_write32(&ctx, REQUEST + IO_DATA, FIRST);
+    m68k_SendIO(&ctx, &cpu);
+    check(handler_count == 1 && ctx.input_handlers && ctx.input_handlers->open == &ctx.ioreqs[1] &&
+          !ctx.ioreqs[0].waiting && !ctx.ioreqs[0].refused && ctx.ioreqs[0].queued &&
+          !((struct IOStdReq *)ctx.ioreqs[0].native)->io_Data &&
+          port.mp_MsgList.lh_Head == &ctx.ioreqs[0].native->io_Message.mn_Node,
+          "the copy owns the reply and the open owns the input handler");
+    open_request(&ctx, OTHER_REQUEST + 0x100, 2, &port);
     cpu.a[1] = OTHER_REQUEST;
+    m68k_CloseDevice(&ctx, &cpu);
+    check(handler_count == 1 && closes == 3 && !ctx.ioreqs[1].native &&
+          ctx.input_handlers && ctx.input_handlers->open == &ctx.ioreqs[2] &&
+          ctx.ioreqs[0].copy_owner == &ctx.ioreqs[2] && ctx.ioreqs[0].queued,
+          "the copy and its installed handler survive an equal open's close");
+    cpu.a[1] = OTHER_REQUEST + 0x100;
+    m68k_CloseDevice(&ctx, &cpu);
+    check(!handler_count && closes == 4 && !ctx.ioreqs[0].native && !ctx.ioreqs[2].native &&
+          IsMsgPortEmpty(&port), "last close collects the copy and removes its handler once");
+    cpu.a[1] = OTHER_REQUEST;
+    open_request(&ctx, OTHER_REQUEST, 1, &port);
     check(control(&ctx, &cpu, IND_ADDHANDLER, SECOND) == 0 && handler_count == 1,
           "second open still supports registering a handler");
     m68k_gil_release(&ctx);

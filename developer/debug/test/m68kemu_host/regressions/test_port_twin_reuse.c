@@ -551,6 +551,13 @@ static void io_slot_done(struct M68KEmuContext *c, struct M68KIoMap *m)
     (void)c;
     (void)m;
 }
+/* Every request this fixture submits is open, so none is a new copy. */
+static struct M68KIoMap *io_new_copy(struct M68KEmuContext *c, ULONG addr, const struct M68KIoMap *replace)
+{
+    (void)c;
+    (void)addr;
+    abort();
+}
 
 static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
@@ -589,6 +596,11 @@ static void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
 
     ctx->mem[ctx->ioreqs[0].m68k + IO_ERROR] = (UBYTE)io->io_Error;
     ctx->mem[ctx->ioreqs[0].m68k + IO_FLAGS] = io->io_Flags;
+}
+
+static BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    abort();                            /* no copies here */
 }
 
 #include "production.inc"

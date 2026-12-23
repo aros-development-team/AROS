@@ -2220,6 +2220,56 @@ and final reply identity. It exercises port changes, reclamation under
 table pressure, preservation of an unread reply, and a fresh open at an
 address previously occupied by a copy.
 
+## io-copied-requests
+
+Run `make test-io-copied-requests` or `make test-io-copied-requests-sanitize`
+from `developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The runner takes the whole device bridge from `m68kemu_devices.c`, except
+input handler installation, which the fixture replaces with recording stubs.
+The fixture models native Exec `DoIO`, `SendIO`, `WaitIO`, `CheckIO` and
+`AbortIO`. A device completes quickly or keeps the request until
+the test completes it or aborts it, and every native allocation is recorded.
+The program opens a device, copies the request byte for byte and submits the
+copy: `TR_GETSYSTIME` through `DoIO`, `TR_ADDREQUEST` through `SendIO` with
+`CheckIO`, `WaitIO` and `AbortIO`, and keyboard, console and input commands.
+It checks refusal of a copy on a unit or device the program did not open and
+of a copy submitted after its open closed, `CloseDevice()` on a copy, the
+open's close with a copy in flight that finishes on abort and one that does
+not, a full table, an open and a different copy at a copy's address, and
+teardown. The fixture requires the copied-request and command preparation
+paths in the selected tree.
+
+The runner also takes the request creation, deletion and Remove thunks
+and the native port ownership and destruction functions. Cases cover a
+busy delete followed by completion and deletion, an idle private queue,
+equal timer opens after the original fields were overwritten, and closing
+over an old stack frame. A peer closes the first timer while the second
+close sleeps. The surviving close must drain the inherited copy once.
+Reuse changes the port in both directions, retries
+a failed allocation, replaces a polled copy with another device's copy
+and opens a device at the same address.
+
+Copies of trackdisk, clipboard, keyboard and input requests exercise local
+refusals through `SendIO()`, both forms of `BeginIO()` and `DoIO()`.
+The fixture checks the owner's binding, the copy's separate reply,
+collection by `WaitIO()` and `GetMsg()`, idle waits, abort, ordinary
+reuse and owner close. A refusal supersedes a saved native count.
+Deferred owner close blocks reuse before reply collection.
+The fixture changes ports and then owners with a refusal
+still queued, and checks that task exit leaves the published error alone.
+It deletes a shared port with unread refusals, recreates the port at the
+same address and checks reuse and close across a rebuilt list.
+A copy drained at task exit keeps its unpublished timer result even when
+other copies fill the table.
+
+A copy that timed out on the close of its open works again on an equal
+open made later. A reply that moves to an equal open while the first one
+closes stays queued. An open whose unit gets no handle fails. A copy of a
+timer open can also replace an audio copy that has done no I/O at the
+same address.
+
 ## audio-write-start-reply
 
 Run `make test-audio-write-start-reply` or `make test-audio-write-start-reply-sanitize` from
@@ -3303,7 +3353,9 @@ stopped wait while the program fields stay unchanged.
 and `GetMsg()`, and `CloseDevice()` with an uncollected error reply
 followed by an unrelated message. A peer tries to poll and wait during
 registration.
-Automatic cleanup leaves the binding and
+A pre-bound copy posts its own reply and installs a handler on the open.
+An equal open inherits both. The last close collects the reply and removes
+the handler. Automatic cleanup leaves the binding and
 links of a possible input handler reply untouched, including a linked reply,
 a reopened request with an old command and a reply already taken by a native
 consumer. As before, a handler reply still queued on a 68k child's Process
@@ -3352,8 +3404,8 @@ through completion. The fixture models replies and lock drops with
 doubles and quarantines freed allocations.
 
 `DEVICE_IOREQS_CLEANUP_ARGS` and `INPUT_CLOSE_DRAIN_RACE_ARGS` pass runner
-options such as `--source-root PATH`. Both runners require the drain
-and command preparation helpers. The request cleanup runner also
+options such as `--source-root PATH`. Both runners require the drain,
+copy and command preparation helpers. The request cleanup runner also
 requires the task-end and handler completion definitions in that tree.
 
 `test-device-ioreqs-cleanup` also checks the clipboard change hook and post port,

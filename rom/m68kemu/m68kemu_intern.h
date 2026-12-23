@@ -336,6 +336,8 @@ struct M68KEmuContext
         struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
+        struct M68KIoMap *copy_owner; /* open that a non-audio copy shares */
+        ULONG open_device, open_unit; /* program values published at open */
     } ioreqs[M68KEMU_MAX_IOREQS];
     struct M68KChild *held_children; /* exited children awaiting their own I/O */
     struct M68KHoldWaiter *hold_exiting; /* children inside m68k_ts_drop() taking holds */
@@ -661,7 +663,7 @@ void  m68k_input_init(struct M68KEmuContext *ctx);
 void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
 void  m68k_gt_disp_cleanup(struct M68KEmuContext *ctx);
-BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+BOOL  m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 BOOL  m68k_devices_detach_port(struct M68KEmuContext *ctx, struct MsgPort *port);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);

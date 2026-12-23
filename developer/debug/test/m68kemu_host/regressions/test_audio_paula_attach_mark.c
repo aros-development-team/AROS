@@ -791,7 +791,7 @@ static void hook_owner_submits_copy_during_holder_check(struct M68KEmuContext *c
 }
 
 /* The same, but the owner deletes its completed copy: DeleteIORequest()
-   releases it through m68k_release_audio_copy(). */
+   releases it through m68k_release_copy(). */
 static void hook_owner_releases_copy_during_holder_check(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct Task *saved = g_cur_task;
@@ -800,7 +800,7 @@ static void hook_owner_releases_copy_during_holder_check(struct M68KEmuContext *
     (void)io;
     g_hook_ran = TRUE;
     g_cur_task = g_owner_task;
-    g_owner_released = m && m68k_release_audio_copy(ctx, m);
+    g_owner_released = m && m68k_release_copy(ctx, m);
     g_cur_task = saved;
 }
 

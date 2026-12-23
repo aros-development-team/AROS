@@ -1059,6 +1059,17 @@ test-audio-copied-requests-sanitize:
 
 .PHONY: test-audio-copied-requests test-audio-copied-requests-sanitize
 
+# Focused io-copied-requests regression.
+test: test-io-copied-requests
+
+test-io-copied-requests:
+	python3 regressions/run_io_copied_requests.py --cc "$(CC)"
+
+test-io-copied-requests-sanitize:
+	python3 regressions/run_io_copied_requests.py --cc "$(CC)" --sanitize
+
+.PHONY: test-io-copied-requests test-io-copied-requests-sanitize
+
 # Focused audio-write-start-reply regression.
 test: test-audio-write-start-reply
 

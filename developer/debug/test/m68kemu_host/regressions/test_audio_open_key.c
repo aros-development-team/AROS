@@ -137,6 +137,7 @@ static APTR AllocVec(size_t size, ULONG flags) { return calloc(1, size); }
 static void FreeVec(APTR ptr) { free(ptr); }
 static void NEWLIST(struct List *list) { list->root.next = list->root.prev = &list->root; }
 static struct Task *FindTask(CONST_STRPTR name) { return &task; }
+static void CloseDevice(const struct IORequest *io) { abort(); }
 static struct MsgPort *CreateMsgPort(void) { return AllocVec(sizeof(struct MsgPort), MEMF_CLEAR); }
 static void DeleteMsgPort(struct MsgPort *port) { free(port); }
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io) { attached = io; }
