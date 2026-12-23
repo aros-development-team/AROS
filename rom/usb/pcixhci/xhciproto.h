@@ -153,6 +153,10 @@ struct pciusbXHCIDevice *xhciObtainDeviceCtx(struct PCIController *hc, struct IO
         BOOL allowCreate, struct timerequest *timerreq);
 void xhciFreeDeviceCtx(struct PCIController *hc, struct pciusbXHCIDevice *devCtx, BOOL disableSlot,
                        struct timerequest *timerreq);
+void xhciNoteHalt(struct PCIController *hc, ULONG usbsts);
+void xhciRecoverController(struct PCIController *hc, struct timerequest *timerreq);
+BOOL xhciRouteQuarantined(struct PCIController *hc, UWORD rootPortIndex, ULONG route);
+void xhciClearQuarantine(struct PCIController *hc, UWORD rootPortIndex, ULONG route);
 void xhciDisconnectDevice(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
                           struct timerequest *timerreq);
 
@@ -221,6 +225,8 @@ LONG xhciCmdNoOp(struct PCIController *hc, ULONG slot, APTR dmaaddr,
 #define xhciRingDoorbell(hc,slot,value) \
      do { \
         struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc); \
+        if(slot) \
+            xhcic->xhc_LastDoorbell = ((ULONG)(slot) << 8) | ((value) & 0xFF); \
         XHCI_MMIO_BARRIER(); \
          XHCI_WR32(((volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB))[(slot)].db, value); \
          (void)XHCI_RD32(((volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB))[(slot)].db); \

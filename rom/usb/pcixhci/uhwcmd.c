@@ -1391,6 +1391,32 @@ WORD cmdFlush(struct IOUsbHWReq *ioreq,
 /* \\\ */
 
 #if defined(PCIUSB_WIP_ISO)
+/*
+ * The controller that holds an isochronous handler. Normally found through
+ * the device's address, but a device taken off its controller (unplugged,
+ * or every device after xhciRecoverController) has lost that mapping by
+ * the time its class driver stops and frees the stream.
+ */
+static struct PCIController *uhwFindRTIsoController(struct PCIUnit *unit, struct IOUsbHWReq *ioreq)
+{
+    struct PCIController *hc = unit->hu_DevControllers[ioreq->iouh_DevAddr];
+    struct RTIsoNode *rtn;
+
+    if(hc)
+        return hc;
+    Disable();
+    ForeachNode(&unit->hu_Controllers, hc) {
+        ForeachNode(&hc->hc_RTIsoHandlers, rtn) {
+            if(rtn->rtn_RTIso == ioreq->iouh_Data) {
+                Enable();
+                return hc;
+            }
+        }
+    }
+    Enable();
+    return NULL;
+}
+
 /* /// "cmdAddIsoHandler()" */
 /*
  *======================================================================
@@ -1537,7 +1563,7 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
 
-    hc = unit->hu_DevControllers[ioreq->iouh_DevAddr];
+    hc = uhwFindRTIsoController(unit, ioreq);
     if(!hc) {
         return(UHIOERR_HOSTERROR);
     }
@@ -1659,7 +1685,7 @@ WORD cmdStopRTIso(struct IOUsbHWReq *ioreq,
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
 
-    hc = unit->hu_DevControllers[ioreq->iouh_DevAddr];
+    hc = uhwFindRTIsoController(unit, ioreq);
     if(!hc) {
         return(UHIOERR_HOSTERROR);
     }
@@ -1997,6 +2023,21 @@ AROS_INTH1(uhwNakTimeoutInt, struct PCIUnit *,  unit)
         causeint = FALSE;
         {
             struct List *TOList;
+            struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+
+            /*
+             * A controller that stopped by itself raises no interrupt (HCE
+             * never does): look for it here as well.
+             */
+            if(xhcic && __atomic_load_n(&xhcic->xhc_Running, __ATOMIC_ACQUIRE)) {
+                volatile struct xhci_hcopr *hcopr = (volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR;
+                ULONG usbcmd = XHCI_RD32(hcopr->usbcmd);
+                ULONG usbsts = XHCI_RD32(hcopr->usbsts);
+
+                if(!(usbcmd & XHCIF_USBCMD_RS) ||
+                        (usbsts & (XHCIF_USBSTS_HSE | XHCIF_USBSTS_HCE | XHCIF_USBSTS_HCH)))
+                    xhciNoteHalt(hc, usbsts);
+            }
             xhciUpdateFrameCounter(hc);
             framecnt = hc->hc_FrameCounter;
 
