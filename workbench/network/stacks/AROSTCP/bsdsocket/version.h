@@ -38,11 +38,11 @@
 #define MIAMILIBNAME    "miami.library"
 
 #define VERSION         5
-#define REVISION        61
-#define DATE            "18.12.2026"
-#define VERS            SOCLIBNAME "5.61"
+#define REVISION        62
+#define DATE            "23.12.2026"
+#define VERS            SOCLIBNAME "5.62"
 #define VSTRING         SOCLIBNAME STR(VERSION) "." STR(REVISION) "(" DATE ")"
-#define VERSTAG         "\0$VER: " SOCLIBNAME " 5.61 (" DATE ")"
+#define VERSTAG         "\0$VER: " SOCLIBNAME " 5.62 (" DATE ")"
 
 #define MIAMI_VERSION   13
 #define MIAMI_REVISION  12
