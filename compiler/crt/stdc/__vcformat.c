@@ -46,7 +46,7 @@ extern const unsigned char *const __stdc_char_decimalpoint;
 #define FMTPRINTF_TOLOWER(c)    tolower(c)
 #define FMTPRINTF_OUT(c,ctx)  do                            \
                 { if((*outc)((unsigned char)(c),data)==EOF) \
-                    return outcount;                        \
+                    return EOF;                             \
                   outcount++;                               \
                 }while(0)
 
@@ -77,7 +77,7 @@ extern const unsigned char *const __stdc_char_decimalpoint;
         args - A list of arguments for the format string.
 
     RESULT
-        The number of characters written.
+        The number of characters written, or EOF if outc() returned EOF.
 
     NOTES
 
