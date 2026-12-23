@@ -158,6 +158,107 @@ static void test_shrink(IPTR from, IPTR to, IPTR expected_size, BOOL busy_next)
     tlsf_destroy(mhe);
 }
 
+/* Follow all blocks of the pool: links, flags, sizes and the free lists. */
+static void check_blocks(const struct MemHeaderExt *mhe)
+{
+    tlsf_t *tlsf = mhe->mhe_UserData;
+    bhdr_t *prev = MEM_TO_BHDR(tlsf->memory_area);
+    bhdr_t *end = tlsf->memory_area->end;
+    unsigned in_memory = 0, in_lists = 0;
+
+    for (bhdr_t *b = GET_NEXT_BHDR(prev, GET_SIZE(prev)); b != end; b = GET_NEXT_BHDR(b, GET_SIZE(b)))
+    {
+        assert(b > prev && b < end);
+        assert(((IPTR)b->mem & (SIZE_ALIGN - 1)) == 0);
+        /* Only a gap in front of an AllocAbs() block has no memory */
+        assert(GET_SIZE(b) >= ROUNDUP(sizeof(free_node_t)) || (GET_SIZE(b) == 0 && !FREE_BLOCK(b)));
+        assert(GET_SIZE(prev) != 0 || !FREE_BLOCK(b));
+        assert(b->header.prev == prev);
+        assert(!FREE_PREV_BLOCK(b) == !FREE_BLOCK(prev));
+        assert(!(FREE_BLOCK(b) && FREE_BLOCK(prev)));
+        in_memory += FREE_BLOCK(b);
+        prev = b;
+    }
+    assert(end->header.prev == prev);
+    assert(GET_SIZE(end) == 0 && !FREE_BLOCK(end));
+    assert(!FREE_PREV_BLOCK(end) == !FREE_BLOCK(prev));
+
+    for (int fl = 0; fl < REAL_FLI; ++fl)
+        for (int sl = 0; sl < MAX_SLI; ++sl)
+            for (bhdr_t *b = tlsf->matrix[fl][sl]; b; b = b->free_node.next)
+            {
+                assert(FREE_BLOCK(b));
+                ++in_lists;
+            }
+    assert(in_lists == in_memory);
+}
+
+/* Free a block of "hole" bytes and take "size" bytes at "offset" in it. */
+static void test_allocabs(IPTR hole, IPTR offset, IPTR size, BOOL first_in_pool)
+{
+    _Alignas(SIZE_ALIGN) UBYTE region[REGION_SIZE] = {0};
+    struct MemHeaderExt *mhe = (void *)region;
+    krnCreateTLSFMemHeader(NULL, 0, region, sizeof(region), MEMF_ANY);
+    IPTR initial = tlsf_avail(mhe, 0);
+    APTR before = first_in_pool ? NULL : tlsf_malloc(mhe, 256, NULL);
+    UBYTE *block = tlsf_malloc(mhe, hole, NULL);
+    UBYTE *guard = tlsf_malloc(mhe, 256, NULL);
+    assert(block && guard && (first_in_pool || before));
+    memset(guard, 0x5a, 256);
+    tlsf_freevec(mhe, block);
+
+    UBYTE *mem = tlsf_allocabs(mhe, size, block + offset);
+    assert(mem == block + ROUNDDOWN(offset));
+    assert(GET_SIZE(MEM_TO_BHDR(mem)) >= block + offset + size - mem);
+    check_blocks(mhe);
+    APTR again = tlsf_allocabs(mhe, size, block + offset);
+    assert(again == NULL);
+    memset(mem, 0xa5, block + offset + size - mem);
+    check_blocks(mhe);
+
+    /* Release in both orders */
+    if (offset & SIZE_ALIGN)
+    {
+        tlsf_freevec(mhe, before);
+        check_blocks(mhe);
+        before = NULL;
+    }
+    tlsf_freevec(mhe, mem);
+    check_blocks(mhe);
+    for (unsigned i = 0; i < 256; ++i)
+        assert(guard[i] == 0x5a);
+    tlsf_freevec(mhe, before);
+    tlsf_freevec(mhe, guard);
+    check_blocks(mhe);
+    expect_free(mhe, initial);
+    tlsf_destroy(mhe);
+}
+
+/* A gap must not get lost while the block in front of it stays in use. */
+static void test_allocabs_repeat(void)
+{
+    _Alignas(SIZE_ALIGN) UBYTE region[REGION_SIZE] = {0};
+    struct MemHeaderExt *mhe = (void *)region;
+    krnCreateTLSFMemHeader(NULL, 0, region, sizeof(region), MEMF_ANY);
+    UBYTE *first = tlsf_malloc(mhe, 256, NULL);
+    IPTR before = tlsf_avail(mhe, 0);
+    const UBYTE *expected = first + 256 + ROUNDUP(sizeof(hdr_t));
+    for (unsigned i = 0; i < 100; ++i)
+    {
+        UBYTE *block = tlsf_malloc(mhe, 1024, NULL);
+        assert(block == expected);
+        tlsf_freevec(mhe, block);
+        UBYTE *mem = tlsf_allocabs(mhe, 512, block + SIZE_ALIGN);
+        assert(mem == block + SIZE_ALIGN);
+        check_blocks(mhe);
+        tlsf_freevec(mhe, mem);
+        check_blocks(mhe);
+        expect_free(mhe, before);
+    }
+    tlsf_freevec(mhe, first);
+    tlsf_destroy(mhe);
+}
+
 int main(void)
 {
     const IPTR header = ROUNDUP(sizeof(hdr_t));
@@ -175,6 +276,17 @@ int main(void)
     test_grow(256, 256 + header);
     test_move();
 
-    puts("TLSF realloc accounting passed (12 cases)");
+    for (int first = 0; first <= 1; ++first)
+    {
+        for (IPTR offset = 0; offset < 256; offset += 4)
+            for (IPTR size = 1; offset + size <= 256; ++size)
+                test_allocabs(256, offset, size, first);
+        /* A size between two free lists */
+        test_allocabs(4096 + SIZE_ALIGN, 0, 4096 + SIZE_ALIGN, first);
+    }
+
+    test_allocabs_repeat();
+
+    puts("TLSF realloc accounting and AllocAbs passed");
     return 0;
 }

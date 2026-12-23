@@ -870,6 +870,14 @@ void tlsf_freevec(struct MemHeaderExt * mhe, APTR ptr)
     /* adjust free size field on tlsf */
     tlsf->free_size += GET_SIZE(fb);
 
+    /* Take back a gap which tlsf_allocabs() left in front of this block */
+    if (unlikely(!GET_SIZE(fb->header.prev)))
+    {
+        fb = fb->header.prev;
+        MERGE(fb, MEM_TO_BHDR(ptr));
+        SET_FREE_BLOCK(fb);
+    }
+
     /* Try to merge with previous and next blocks (if free) */
     fb = MERGE_PREV(mhe, tlsf, fb);
     fb = MERGE_NEXT(mhe, tlsf, fb);
@@ -1044,18 +1052,23 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
     /*
       Returned memory needs to meet two requirements:
       a) requested range is within returned memory (AllocAbs definition)
-      b) returned address is LONG aligned (needed by TLSF implementation)
+      b) returned address is aligned to SIZE_ALIGN, like all blocks here
      */
-    region_start = (UBYTE *)((IPTR)ptr & SIZE_MASK);
+    region_start = (UBYTE *)ROUNDDOWN((IPTR)ptr);
     region_size = (IPTR)ROUNDUP((IPTR)ptr - (IPTR)region_start + size);
+    region_end = region_start + region_size;
+
+    if (unlikely(!region_size))
+        return NULL;
 
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
         ObtainSemaphore((struct SignalSemaphore *)mhe->mhe_MemHeader.mh_Node.ln_Name);
 
-    /* Start searching here. It doesn't make sense to go through regions which are smaller */
-    MAPPING_SEARCH(&region_size, &fl, &sl);
-
-    region_end = region_start + region_size; /* region_size is modified in MAPPING_SEARCH */
+    /*
+     Start searching here. It doesn't make sense to go through regions which are smaller.
+     Every block is checked below, so the size must not be rounded up to the next list.
+     */
+    MAPPING_INSERT(region_size, &fl, &sl);
 
     /* Start looking now :) */
     for (; fl < REAL_FLI; fl++)
@@ -1074,6 +1087,8 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
                 {
                     /* block header of requested region */
                     bhdr_t *breg = MEM_TO_BHDR(region_start);
+                    /* room between the start of the free block and the requested region */
+                    IPTR gap = (IPTR)breg - (IPTR)b0;
 
                     /*
                      This is the block we're looking for. Unchain it from the bidirectional list of
@@ -1112,19 +1127,31 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
                      Now, split it if necessary...
                      */
 
+                    if (gap && gap < ROUNDUP(sizeof(bhdr_t)))
+                    {
+                        /*
+                         The gap cannot hold a free block with its list links. Keep b0 there as a
+                         block in use without memory. tlsf_freevec() merges it with this block.
+                         */
+                        breg->header.prev = b0;
+                        SET_SIZE_AND_FLAGS(breg, GET_SIZE(b0) - gap, PREV_BUSY | THIS_BUSY);
+
+                        SET_SIZE(b0, gap - ROUNDUP(sizeof(hdr_t)));
+
+                        b1->header.prev = breg;
+                    }
                     /* begin of the block != begin of the block header of requested region? */
-                    if (b0 != breg)
+                    else if (gap)
                     {
                         /*
                          Adjust region's block header. Mark in size that previous (aka b0) is free.
                          Reduce the size of b0 as well as size of breg too.
                          */
                         breg->header.prev = b0;
-                        SET_SIZE_AND_FLAGS(breg, GET_SIZE(b0)-((IPTR)breg - (IPTR)b0), PREV_FREE | THIS_BUSY);
+                        SET_SIZE_AND_FLAGS(breg, GET_SIZE(b0) - gap, PREV_FREE | THIS_BUSY);
 
-                        /* Update the next block. Mark in size that previous (breg) is used */
+                        /* Update the next block */
                         b1->header.prev = breg;
-                        SET_BUSY_PREV_BLOCK(b1);
 
                         /* b0's prev state is keept. b0 itself is marked as free block */
                         SET_FREE_BLOCK(b0);
@@ -1135,10 +1162,10 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
                         INSERT_FREE_BLOCK(mhe, tlsf, b0);
                     }
 
-                    /* Is it necessary to split the requested region at the end? */
-                    if ((SIZE_ALIGN + GET_SIZE(breg)) > region_size)
+                    /* Split the requested region at the end if the rest can hold a free block */
+                    if (GET_SIZE(breg) - region_size >= ROUNDUP(sizeof(bhdr_t)))
                     {
-                        IPTR tmp_size = GET_SIZE(breg) - region_size - SIZE_ALIGN;
+                        IPTR tmp_size = GET_SIZE(breg) - region_size - ROUNDUP(sizeof(hdr_t));
 
                         /* New region header directly at end of the requested region */
                         bhdr_t *b2 = GET_NEXT_BHDR(breg, region_size);
@@ -1158,6 +1185,8 @@ void * tlsf_allocabs(struct MemHeaderExt * mhe, IPTR size, void * ptr)
                         MAPPING_INSERT(GET_SIZE(b2), &fl, &sl);
                         INSERT_FREE_BLOCK(mhe, tlsf, b2);
                     }
+                    else
+                        SET_BUSY_PREV_BLOCK(b1);
 
                     tlsf->free_size -= GET_SIZE(breg);
                     mhe->mhe_MemHeader.mh_Free = tlsf->free_size;
