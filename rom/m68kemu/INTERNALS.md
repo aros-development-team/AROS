@@ -2184,6 +2184,13 @@ to zero. Use the same request for the whole transaction and reset the
 offset before starting another one. A separate copy has its own twin.
 A copy that holds a live private ID is never evicted.
 
+`SendIO()` and `BeginIO()` release the program lock while the native
+clipboard device runs, because it can wait for the unit that another
+task of the program holds between commands. The slot is marked
+`draining` meanwhile, so nothing reuses it, a close waits for it and
+`CheckIO()` reports it unfinished. `WaitIO()` returns at once from a
+quick request, as Exec does, and leaves the result to the submitter.
+
 On an accepted clipboard command, the first copy-out returns the fields
 with `io_Actual`, including on error, quick completion or collection after
 `AbortIO()`. It clears `pending` and `result_pending`. After `CheckIO()`
@@ -3188,13 +3195,10 @@ Further limitations visible in the code:
   leaves the native unit locked while another open keeps the unit. The
   last close frees it. This applies to full requests too.
   This behavior predates the clipboard changes.
-- `SendIO()` and `BeginIO()` enter the native clipboard device with the
-  program lock held. If another program owns the unit lock, all tasks
-  of the calling 68k program can stall until the owner releases the unit.
-  If a task of the same program holds the unit between transfers or in
-  a native call, it may need the program lock to finish, causing deadlock.
-  A read through `SendIO()` or `BeginIO()` also waits with the program
-  lock held if a native program has posted a clip but has yet to write it.
+- `SendIO()` and `BeginIO()` of a clipboard command return only when the
+  native device has run it, as the native device does its work in the
+  caller. If the unit is held by another task or program, the calling
+  task waits for it and the program's other tasks run on.
 - The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
   `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
   `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially

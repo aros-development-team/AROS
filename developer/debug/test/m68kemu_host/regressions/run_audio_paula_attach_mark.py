@@ -81,7 +81,7 @@ def prepare(root, output):
         'io_new_copy', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
-        'audio_write_prepare', 'audio_begin', 'io_prepare', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'audio_write_prepare', 'audio_begin', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls', 'io_wait_done', 'io_collect', 'io_wait_cancel',
         'io_wait', 'audio_drain', 'm68k_release_copy',
         'audio_close_finish', 'audio_copy_is_bound',

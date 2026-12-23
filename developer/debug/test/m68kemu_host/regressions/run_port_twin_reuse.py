@@ -70,7 +70,8 @@ def prepare(root, output):
     constants += definitions(exec_errors.read_text(encoding='latin-1'),
                              ('IOERR_ABORTED', 'IOERR_NOCMD'))
     headers = root / 'compiler/include'
-    constants += definitions((headers / 'exec/io.h').read_text(encoding='latin-1'), ('CMD_NONSTD',))
+    constants += definitions((headers / 'exec/io.h').read_text(encoding='latin-1'),
+                             ('CMD_NONSTD', 'IOB_QUICK', 'IOF_QUICK'))
     constants += definitions((headers / 'devices/input.h').read_text(encoding='latin-1'),
                              ('IND_SETTHRESH', 'IND_SETPERIOD'))
     start = devices_text.index('#define IO_MSGTYPE')

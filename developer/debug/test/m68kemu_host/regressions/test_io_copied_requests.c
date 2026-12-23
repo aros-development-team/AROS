@@ -343,8 +343,9 @@ static void m68k_child_hold_clear(const struct M68KEmuContext *ctx, ULONG slot) 
 static void m68k_child_holds_cleanup(const struct M68KEmuContext *ctx, BOOL free_mem) {}
 static ULONG M68KEmu_GetA(void *cpu, int reg) { return ((struct Cpu *)cpu)->a[reg]; }
 static ULONG M68KEmu_GetD(void *cpu, int reg) { return ((struct Cpu *)cpu)->d[reg]; }
-static void m68k_gil_release(const struct M68KEmuContext *ctx) {}
-static void m68k_gil_release_wait(const struct M68KEmuContext *ctx) {}
+static BOOL lock_held;    /* the program lock, whichever task has it */
+static void m68k_gil_release(const struct M68KEmuContext *ctx) { lock_held = FALSE; }
+static void m68k_gil_release_wait(const struct M68KEmuContext *ctx) { lock_held = FALSE; }
 static void (*obtain_hook)(void);
 static void m68k_gil_obtain(const struct M68KEmuContext *ctx)
 {
@@ -353,6 +354,7 @@ static void m68k_gil_obtain(const struct M68KEmuContext *ctx)
     obtain_hook = NULL;
     if (hook)
         hook();
+    lock_held = TRUE;
 }
 /* The caller sleeps on its reply port while a peer runs. */
 static void (*wait_hook)(void);
@@ -360,7 +362,7 @@ static ULONG Wait(ULONG mask)
 {
     void (*hook)(void) = wait_hook;
 
-    if (!hook)
+    if (!hook || lock_held)
         abort();
     wait_hook = NULL;
     hook();
@@ -525,6 +527,7 @@ static BOOL clipboard_obtain(void)
     /* Give the owner a turn to finish while another task waits. */
     if (clipboard.owner && clipboard.owner != caller)
     {
+        CHECK(!lock_held, "the device waits for the unit without the program lock");
         Delay(1);
         CHECK(!clipboard.owner, "the owner released the unit before the waiter ran");
         if (clipboard.owner)
@@ -837,6 +840,7 @@ static void reset(struct M68KEmuContext *ctx, struct Cpu *cpu)
     clipboard.read_id = 0x12340000;
     current_task = &task;
     task_stopped = FALSE;
+    lock_held = TRUE;
     begins = aborts = delays = handler_removals = 0;
     delay_hook = NULL;
     fail_allocation = request_frees = 0;
@@ -2050,13 +2054,24 @@ static struct M68KEmuContext *peer_ctx;
 static struct Cpu *peer_cpu;
 static LONG peer_result;
 
+enum submit { WITH_DOIO, WITH_SENDIO, WITH_BEGINIO };
+static enum submit submitted;
 static void update_first_clip(void)
 {
     struct Task *waiter = current_task;
+    struct Cpu poll = { 0 };
 
     delay_hook = NULL;
     CHECK(clipboard.owner == &task && waiter != &task && clipboard.unit_locks == 1 &&
           clipboard.write_id == 1 && !clipboard.updated, "the second writer waits for the first");
+    CHECK(submitted == WITH_DOIO || !check_io(peer_ctx, &poll, REQ2), "the waiting write is not done");
+    if (submitted == WITH_BEGINIO)
+    {
+        const struct M68KIoMap *m = io_find(peer_ctx, REQ2);
+        CHECK(!wait_io(peer_ctx, &poll, REQ2) && m->queued && m->draining &&
+              clip_result(peer_ctx, REQ2, 0, 0, 0),
+              "WaitIO returns from a quick write in the device without collecting it");
+    }
     current_task = &task;
     command(peer_ctx, REQ, CMD_UPDATE);
     CHECK(!do_io(peer_ctx, peer_cpu, REQ) && clipboard.updated && !clipboard.unit_locks &&
@@ -2064,7 +2079,7 @@ static void update_first_clip(void)
     current_task = waiter;
 }
 
-static void test_clipboard_openers(void)
+static void test_clipboard_openers(enum submit how)
 {
     struct M68KEmuContext ctx;
     struct Cpu cpu, peer = { 0 };
@@ -2089,7 +2104,23 @@ static void test_clipboard_openers(void)
     peer_ctx = &ctx;
     peer_cpu = &cpu;
     delay_hook = update_first_clip;
-    CHECK(!do_io(&ctx, &peer, REQ2) && !delay_hook && !clipboard.input_id &&
+    submitted = how;
+    if (how == WITH_DOIO)
+        CHECK(!do_io(&ctx, &peer, REQ2), "DoIO gets the unit");
+    else if (how == WITH_SENDIO)
+    {
+        send_io(&ctx, &peer, REQ2);
+        CHECK(check_io(&ctx, &peer, REQ2) == REQ2 && !wait_io(&ctx, &peer, REQ2), "SendIO gets the unit");
+    }
+    else
+    {
+        memory[REQ2 + IO_FLAGS] = IOF_QUICK;
+        peer.a[1] = REQ2;
+        dev_BeginIO(&ctx, &peer);
+        CHECK(memory[REQ2 + IO_FLAGS] == IOF_QUICK && !memory[REQ2 + IO_ERROR] &&
+              !io_find(&ctx, REQ2)->queued, "a quick BeginIO gets the unit");
+    }
+    CHECK(!delay_hook && lock_held && !clipboard.input_id &&
           clip_result(&ctx, REQ2, 1, 1, 2) &&
           clipboard.owner == &second && clipboard.unit_locks == 1 && !clipboard.updated,
           "the waiting opener starts its own write after update");
@@ -2508,7 +2539,9 @@ int main(void)
     test_refused_copies();
     test_clipboard();
     test_clipboard_errors();
-    test_clipboard_openers();
+    test_clipboard_openers(WITH_DOIO);
+    test_clipboard_openers(WITH_SENDIO);
+    test_clipboard_openers(WITH_BEGINIO);
     test_clipboard_stopped();
     test_short_clipboard(STD_SIZE);
     test_short_clipboard(0);

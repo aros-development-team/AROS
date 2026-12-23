@@ -1284,6 +1284,26 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
     return FALSE;
 }
 
+/* Native clipboard commands can wait for the unit, which another task of
+   this program may hold until its next command. Mark the slot and let go
+   of the program lock, so that task can run. The reply can be collected
+   before this returns: TRUE while it is still outstanding here. */
+static BOOL clip_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct IORequest *io = m->native;
+    const ULONG addr = m->m68k;
+
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    m->draining = TRUE;
+    m68k_gil_release(ctx);
+    BeginIO(io);
+    m68k_gil_obtain(ctx);
+    if (m->native != io || m->m68k != addr)
+        return FALSE;
+    m->draining = FALSE;
+    return m->queued;
+}
+
 /* ── the m68k device base: BeginIO/AbortIO and timer.device functions ── */
 static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -1302,7 +1322,10 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
     m->pending = TRUE;
     m->queued = TRUE;
     m->submitter = FindTask(NULL);
-    BeginIO(m->native);
+    if (m->kind != DEV_CLIPBOARD)
+        BeginIO(m->native);
+    else if (!clip_begin(ctx, m))
+        return 0;
     if (m->native->io_Flags & IOF_QUICK)
     {
         m->queued = FALSE;
@@ -3232,7 +3255,14 @@ IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
     m->pending = TRUE;
     m->queued = TRUE;
     m->submitter = FindTask(NULL);
-    SendIO(m->native);
+    if (m->kind != DEV_CLIPBOARD)
+        SendIO(m->native);
+    else
+    {
+        m->native->io_Flags = 0;
+        if (!clip_begin(ctx, m))
+            return 0;
+    }
     ctx->mem[m->m68k + IO_FLAGS] = m->native->io_Flags;
     return 0;
 }
@@ -3245,6 +3275,8 @@ IPTR m68k_CheckIO(struct M68KEmuContext *ctx, void *cpu)
     if (m->audio_owner && (m->waiting || m->draining)) return 0;
     /* A handler control is not done until it posts its reply. */
     if (m->waiting && !m->queued && input_handler_command(m)) return 0;
+    /* A quick clipboard request can still be inside the device. */
+    if (m->kind == DEV_CLIPBOARD && m->draining) return 0;
     if (!CheckIO(m->native)) return 0;
     if (m->pending || (m->kind != DEV_AUDIO && (m->queued || m->result_pending)))
         m68k_ioreq_out(ctx, m->native);
@@ -3266,6 +3298,10 @@ IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
         m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         return (IPTR)(LONG)(BYTE)ctx->mem[m->m68k + IO_ERROR];
     }
+    /* Exec does not wait for a quick request. While the device still runs
+       one there is nothing to collect: its submitter takes the result. */
+    if (m->kind == DEV_CLIPBOARD && m->draining && (m->native->io_Flags & IOF_QUICK))
+        return (IPTR)(LONG)(BYTE)ctx->mem[addr + IO_ERROR];
     /* OpenDevice and native collection can both leave an unlinked
        NT_REPLYMSG. CheckIO alone leaves queued set. A stopped waiter
        or a task-exit drain can leave just the native result. */

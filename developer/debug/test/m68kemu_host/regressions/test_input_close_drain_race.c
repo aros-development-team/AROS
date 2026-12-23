@@ -382,6 +382,8 @@ static void SendIO(struct IORequest *io)
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
 }
 
+static void BeginIO(struct IORequest *io) { SendIO(io); }
+
 static struct IORequest *CheckIO(struct IORequest *io)
 {
     if (is_freed(io))

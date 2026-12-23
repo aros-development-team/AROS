@@ -2274,6 +2274,10 @@ survives slot pressure and commits. A short request built where a full
 one was starts with ID zero. Refusing `CBD_CHANGEHOOK`
 and `CBD_POST` leaves the offset and ID alone.
 
+A second task writes through `DoIO()`, `SendIO()` and a quick `BeginIO()`
+while the first holds the unit. The model device checks that it waits
+without the program lock.
+
 The runner also takes the request creation, deletion and Remove thunks
 and the native port ownership and destruction functions. Cases cover a
 busy delete followed by completion and deletion, an idle private queue,
