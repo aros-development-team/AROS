@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     C99 function vfprintf()
 */
@@ -36,7 +36,7 @@ static int __putc(int c, void *fh);
         args   - A `va_list` of arguments to be formatted and printed.
 
     RESULT
-        Returns the number of characters written, or 0 if an error occurred
+        Returns the number of characters written, or EOF if an error occurred
         (e.g., invalid stream).
 
     NOTES
@@ -51,8 +51,6 @@ static int __putc(int c, void *fh);
         va_end(ap);
 
     BUGS
-        - Returns 0 instead of the standard -1 on error, which may cause
-          incorrect error checking by compliant code.
         - Not thread-safe if stream is shared among threads without synchronization.
         - Assumes AROS-specific file descriptor abstraction and output handling.
 
@@ -75,7 +73,7 @@ static int __putc(int c, void *fh);
     if (!fdesc)
     {
         errno = EBADF;
-        return 0;
+        return EOF;
     }
 
     return __vcformat ((void *)BADDR(fdesc->fcb->handle), __putc, format, args);
