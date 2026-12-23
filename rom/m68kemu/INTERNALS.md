@@ -2159,6 +2159,8 @@ skips the result copy on return and clears pending on the matching binding.
 Before releasing the program lock for native `DoIO()`, the bridge sets
 `IOF_QUICK` and clears the node type. A peer closing the device then sees
 no abortable operation left over from an earlier quick completion.
+After an asynchronous submission the bridge copies `io_Flags` back at
+once, so the program sees that a request the device kept was not quick.
 
 For an `IOStdReq`, a device that rejects a command such as `NSCMD_DEVICEQUERY`
 by setting only `io_Error` leaves the program's count intact. If the device

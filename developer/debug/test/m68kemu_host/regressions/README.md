@@ -2270,7 +2270,8 @@ closes stays queued. An open whose unit gets no handle fails. A copy of a
 timer open can also replace an audio copy that has done no I/O at the
 same address. An input command does not return an earlier error, and the
 key repeat intervals reach the device as times, also from a copy with
-only the 40 bytes of a `timerequest` left in program memory.
+only the 40 bytes of a `timerequest` left in program memory. The program
+sees the quick flag cleared as soon as the device keeps a request.
 
 ## audio-write-start-reply
 

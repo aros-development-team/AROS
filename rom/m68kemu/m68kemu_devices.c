@@ -1251,6 +1251,9 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
         m68k_ioreq_out(ctx, m->native);
         io_slot_done(ctx, m);
     }
+    else
+        /* The device clears the quick bit of a request it keeps. */
+        ctx->mem[m->m68k + IO_FLAGS] = m->native->io_Flags;
     return 0;
 }
 
@@ -3165,6 +3168,7 @@ IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
     m->queued = TRUE;
     m->submitter = FindTask(NULL);
     SendIO(m->native);
+    ctx->mem[m->m68k + IO_FLAGS] = m->native->io_Flags;
     return 0;
 }
 

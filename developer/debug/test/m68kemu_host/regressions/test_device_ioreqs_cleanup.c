@@ -3539,8 +3539,8 @@ static void test_stopped_waitio(void)
     CHECK(wait_io(&ctx, addr) == IOERR_NOCMD && !s->waits,
           "an idle private request returns the program error without a native wait");
     ctx.mem[addr + IO_ERROR] = 0;
-    ctx.mem[addr + IO_FLAGS] = IOF_QUICK;
     send_io(&ctx, addr);
+    ctx.mem[addr + IO_FLAGS] = IOF_QUICK;
     ((struct IOStdReq *)m->native)->io_Actual = 23;
     removable_task = g_cur_task;
     g_gil_release_hook = stop_during_io;

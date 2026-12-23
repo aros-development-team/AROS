@@ -1618,6 +1618,30 @@ static void test_input_intervals(void)
     finish(&ctx, "input requests released");
 }
 
+static void test_quick_flag(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, TIMER, REQ, UNIT_VBLANK, PORT), "open for quick requests");
+    command(&ctx, REQ, TR_ADDREQUEST);
+    memory[REQ + IO_FLAGS] = IOF_QUICK;
+    cpu.a[1] = REQ;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(!(memory[REQ + IO_FLAGS] & IOF_QUICK) && !check_io(&ctx, &cpu, REQ),
+          "the program sees that a queued request was not quick");
+    complete(last_begin, 0);
+    CHECK(!wait_io(&ctx, &cpu, REQ), "the queued request completes");
+    memory[REQ + IO_FLAGS] = IOF_QUICK;
+    send_io(&ctx, &cpu, REQ);
+    CHECK(!(memory[REQ + IO_FLAGS] & IOF_QUICK), "SendIO clears the quick bit as Exec does");
+    complete(last_begin, 0);
+    CHECK(!wait_io(&ctx, &cpu, REQ), "the sent request completes");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "quick requests collected");
+}
+
 static void test_table_pressure(void)
 {
     struct M68KEmuContext ctx;
@@ -1720,6 +1744,7 @@ int main(void)
     test_other_kinds();
     test_input_error();
     test_input_intervals();
+    test_quick_flag();
     test_table_pressure();
     printf("io_copied_requests: %u checks, %u failures\n", checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
