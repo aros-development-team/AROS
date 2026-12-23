@@ -759,8 +759,8 @@ when there is no timer deadline.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
-  A serviced timer request releases the lock for each sleep and collects
-  the completed reply under the lock.
+  A serviced timer request releases the lock for each sleep. The completed
+  reply of any request is collected under the lock.
   `RemTask` of another AddTask runner releases the lock while waiting for
   teardown or detachment.
 - `Forbid`/`Permit` count `ctx->forbid`; `Disable`/`Enable` count both
@@ -2300,7 +2300,12 @@ A request with a NULL guest reply port owns a private native queue. During
 `OpenDevice`, `DoIO` or native close, the queue can wake the current native caller on
 `SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
 For asynchronous replies, `WaitIO` checks completion with the guest lock
-released and calls native `WaitIO` to remove the completed reply.
+released, obtains the lock and calls native `WaitIO` to remove the
+completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
+under the same lock and marks a reply that it takes from under a waiter as
+free, so a single waiter returns the result without removing the node again.
+Two waiters on one request are not covered, see the limitations. If
+the Process port is lost in between, the waiter leaves the reply there.
 
 On an idle open, `WaitIO()` returns the program's signed `io_Error` at
 once. This also applies after collection with `GetMsg()` or `WaitIO()`.
@@ -2458,8 +2463,9 @@ observe that work.
 An original audio request is visible before its Paula attachment
 finishes, and submissions on it check the waiting and draining marks. An
 already-dequeued native reply can be returned by a collector while
-Paula work is still in progress. The marks do not arbitrate a race
-between native `GetMsg()` and `WaitIO()` removing the same reply.
+Paula work is still in progress. The program lock arbitrates between a
+program's `GetMsg()` and the `WaitIO()` of a single waiter removing the same
+reply, not between two waiters.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
 native collectors. Waiting for deferred native I/O can
@@ -2475,8 +2481,8 @@ the port again outside it. If a port is disarmed between those checks, the
 remover can count a polling interval as an uncontrolled native wait.
 When the poller sees the stop, it calls native `AbortIO()` once if the
 request is eligible and still incomplete. The deadline for a native call
-applies across the full plain releases for this abort and the stopped
-poller's native collection. The bounded reply poll starts after any abort
+applies across the full plain release for this abort. The stopped poller
+collects the reply under the lock. The bounded reply poll starts after any abort
 returns. If the request is still incomplete at the locked sample after
 50 one-tick delays, the poller detaches itself so the remover can return.
 It keeps the binding marked and polls until it can collect the reply.
@@ -2515,7 +2521,8 @@ m68k: DoIO / WaitIO                       DoIO retires a completed main reply an
                                           DoIO returns IOERR_NOCMD. Otherwise io_prepare calls io_in
                                           timer DoIO: BeginIO once, quick returns directly
                                           timer waits: service interrupts while pending
-                                          lock released around the native call
+                                          lock released around the native wait,
+                                          held again to collect the reply
                                           io_out unless stopped during the wait
                                           WaitIO returns IOERR_NOCMD if unmapped, retained on
                                           a departed Process port or already waiting on a timer
@@ -3139,6 +3146,15 @@ Further limitations visible in the code:
   it. Selected voices restart from their registers only if all four channels
   can be allocated together. If that allocation is refused, the channel
   stays silent with its bit set in `DMACONR`, as after a refused first start.
+- Two tasks must not wait at the same time in `WaitIO()` or `DoIO()` for the
+  same request, opened or copied. Only `timer.device` refuses the second
+  waiter. On other devices both can collect the reply. The second then
+  removes a node that is no longer on the port's list, which can damage
+  memory.
+- `WaitIO()` can return early if another task is still inside `DoIO()` for
+  the same request on a device other than `timer.device` and `audio.device`.
+  Until the device's `BeginIO()` returns, the quick flag that `DoIO()` set
+  makes the request look complete.
 - A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.

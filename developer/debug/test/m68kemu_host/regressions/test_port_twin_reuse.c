@@ -371,6 +371,7 @@ static struct IORequest *CheckIO(struct IORequest *io)
 {
     return io->io_Message.mn_Node.ln_Type == NT_MESSAGE ? NULL : io;
 }
+static ULONG Wait(ULONG mask) { (void)mask; abort(); }
 
 /* io_submit_map() can wait for another task's mark on an audio copy */
 static void m68k_gil_release(struct M68KEmuContext *ctx)

@@ -265,8 +265,9 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
             m68k_ioreq_out(ctx, msg);
         if (m->kind != DEV_AUDIO && !m->refused && !input_handler_command(m))
         {
-            /* GetMsg unlinked this reply. Leave the slot hold to the timer waiter. */
-            if (m->kind == DEV_TIMER && m->waiting)
+            /* GetMsg unlinked this reply. Tell a waiter, which must not
+               unlink it again, and leave the slot hold to it. */
+            if (m->waiting)
                 msg->mn_Node.ln_Type = NT_FREEMSG;
             else if (m->native == io && m->m68k == addr)
                 io_slot_done(ctx, m);
@@ -1350,7 +1351,26 @@ static BOOL io_wait_polls(struct M68KIoMap *m)
                                 rp->mp_SigTask != FindTask(NULL)));
 }
 
-/* Keep the request and its buffer alive through cancellation and reply collection. */
+/* Wait for completion, as Exec does, but leave the reply on its port. The
+   caller collects it with WaitIO() after it has the program lock again.
+   Exec does not see that a peer's GetMsg took the reply in between. */
+static void io_wait_done(struct IORequest *io)
+{
+    while (!CheckIO(io))
+        Wait(1UL << io->io_Message.mn_ReplyPort->mp_SigBit);
+}
+
+/* Collect a completed request, with the program lock held. DOS may have
+   reclaimed the reply port of a departed Process, so leave that one alone. */
+static BYTE io_collect(struct M68KIoMap *m, struct IORequest *io)
+{
+    if (m->native != io)
+        return IOERR_NOCMD;
+    return (m->lost_process_port) ? io->io_Error : WaitIO(io);
+}
+
+/* Keep the request and its buffer alive through cancellation and reply
+   collection. Returns with the program lock held. */
 static BYTE io_wait_cancel(struct M68KEmuContext *ctx, struct M68KIoMap *m,
                            struct IORequest *io)
 {
@@ -1385,8 +1405,7 @@ static BYTE io_wait_cancel(struct M68KEmuContext *ctx, struct M68KIoMap *m,
         m68k_gil_obtain(ctx);
     }
 collect:
-    m68k_gil_release(ctx);
-    return WaitIO(io);
+    return io_collect(m, io);
 }
 
 /* A program caller holds the lock on entry and return. A close passes
@@ -1422,10 +1441,13 @@ static BYTE io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m)
             Delay(1);
         }
     io = m->native;
-    err = WaitIO(io);
-collected:
     if (ctx)
+    {
+        io_wait_done(io);
         m68k_gil_obtain(ctx);
+    }
+    err = io_collect(m, io);
+collected:
     if (stop && __atomic_load_n(stop, __ATOMIC_RELAXED) && m->native == io && m->m68k == addr)
     {
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
@@ -2709,11 +2731,17 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     if (m->kind != DEV_TIMER)
     {
         m68k_gil_release(ctx);
-        BYTE err = DoIO(io);
+        if (io->io_Device)
+        {
+            BeginIO(io);
+            io_wait_done(io);
+        }
         if (m->ownport)
             io_port_task(m->ownport, NULL);
         m68k_gil_obtain(ctx);
-        return err;
+        if (!io->io_Device)
+            return -1;
+        return (io->io_Flags & IOF_QUICK) ? io->io_Error : io_collect(m, io);
     }
 
     /* Match Exec DoIO's submission. Once BeginIO has run, even a fallback
@@ -2733,9 +2761,9 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
         return IOERR_NOCMD;
 
     m68k_gil_release(ctx);
-    BYTE err = WaitIO(io);
+    io_wait_done(io);
     m68k_gil_obtain(ctx);
-    return err;
+    return io_collect(m, io);
 }
 
 /* exec -456: DoIO(A1) -> D0 error */
@@ -2758,8 +2786,9 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
         if (m->native != io || m->m68k != addr)
             return (IPTR)(LONG)IOERR_NOCMD;
         m68k_gil_release(ctx);
-        BYTE err = WaitIO(io);
+        io_wait_done(io);
         m68k_gil_obtain(ctx);
+        BYTE err = io_collect(m, io);
         if (m->native == io && m->m68k == addr)
         {
             if (m->ownport)

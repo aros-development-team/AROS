@@ -396,6 +396,7 @@ typedef struct {
 
 static DevReqState g_reqs[32];
 static int g_nreqs = 0;
+static DevReqState *last_sent;
 static int g_delay_calls = 0;
 static BOOL g_check_gil_released_on_io = FALSE;
 static BOOL g_check_gil_held_on_abortio = FALSE;
@@ -579,6 +580,7 @@ static void SendIO(struct IORequest *io)
         complete_req(s, 0);
         return;
     }
+    last_sent = s;
     s->in_flight = TRUE;
     s->on_reply_queue = FALSE;
     s->ticks_left = -1;
@@ -589,6 +591,8 @@ static void SendIO(struct IORequest *io)
 static int g_child_hold_clears = 0;
 static ULONG g_child_hold_cleared_mask[2] = { 0, 0 };
 static BOOL g_next_begin_quick = FALSE;
+static BYTE DoIO(struct IORequest *io);
+static BOOL doio_waits; /* the device does not complete it quickly */
 static void BeginIO(struct IORequest *io)
 {
     if (record_std && (io->io_Flags & IOF_QUICK))
@@ -607,6 +611,12 @@ static void BeginIO(struct IORequest *io)
         g_child_hold_clears = 0;
         g_child_hold_cleared_mask[0] = 0;
         g_child_hold_cleared_mask[1] = 0;
+        return;
+    }
+    /* Only DoIO() submits a quick request after it released the program lock. */
+    if ((io->io_Flags & IOF_QUICK) && !g_gil_held && !doio_waits)
+    {
+        DoIO(io);
         return;
     }
     BOOL synchronous = io->io_Device == &g_dev_timer && (io->io_Flags & IOF_QUICK);
@@ -647,6 +657,23 @@ static struct IORequest *CheckIO(struct IORequest *io)
     DevReqState *s = req_state(io);
     if (!s) return io;
     return s->in_flight ? NULL : io;
+}
+/* The caller sleeps on its reply port: a peer runs, or the device replies. */
+static void (*native_wait_hook)(void);
+static ULONG Wait(ULONG mask)
+{
+    void (*hook)(void) = native_wait_hook;
+
+    if (g_gil_held)
+        abort();
+    native_wait_hook = NULL;
+    if (hook)
+        hook();
+    else if (last_sent && last_sent->in_flight)
+        complete_req(last_sent, 0);
+    else
+        abort();
+    return mask;
 }
 
 static void AbortIO(struct IORequest *io)
@@ -1883,6 +1910,94 @@ static void test_idle_request(void)
     CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == addr &&
           wait_io(&ctx, addr) == 0 && s->waits == 1 && !s->double_removes,
           "WaitIO leaves the reply already taken by GetMsg alone");
+    close_dev(&ctx, addr);
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
+enum { TAKE_POLL = 1, TAKE_ABORT = 2, TAKE_SPLIT = 4 };
+static struct Process *taking_peer;
+static struct Message *taken_reply;
+static unsigned take_how, peer_takes;
+
+static void peer_ends_getmsg(void)
+{
+    struct Task *waiter = g_cur_task;
+
+    g_cur_task = &taking_peer->pr_Task;
+    CHECK(m68k_ioreq_getmsg(g_race_ctx, taken_reply) == 0x2000, "the peer gets the request");
+    m68k_gil_release(g_race_ctx);
+    g_cur_task = waiter;
+    peer_takes++;
+}
+
+/* The peer runs GetMsg() under the program lock while the waiter sleeps.
+   The reply has woken the waiter, which can run before that call ends. */
+static void peer_takes_reply(void)
+{
+    struct Task *waiter = g_cur_task;
+    struct FakeCpu cpu = {0};
+
+    cpu.a[1] = 0x2000;
+    g_cur_task = &taking_peer->pr_Task;
+    m68k_gil_obtain(g_race_ctx);
+    if (take_how & TAKE_ABORT)
+        m68k_AbortIO(g_race_ctx, &cpu);
+    if (g_race_req_B->in_flight)
+        complete_req(g_race_req_B, IOERR_UNITBUSY);
+    if (take_how & TAKE_POLL)
+        CHECK(m68k_CheckIO(g_race_ctx, &cpu) == 0x2000, "the peer polls the result first");
+    taken_reply = native_getmsg(g_race_req_B->io->io_Message.mn_ReplyPort);
+    g_race_req_B->on_reply_queue = FALSE;
+    g_cur_task = waiter;
+    if (take_how & TAKE_SPLIT)
+        g_gil_obtain_hook = peer_ends_getmsg;
+    else
+        peer_ends_getmsg();
+}
+
+/* A peer takes the reply that another task waits for from the shared port. */
+static void test_peer_takes_awaited_reply(const char *device, BOOL synchronous)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    CHECK(!open_dev(&ctx, addr, make_68k_port(&ctx, 0x1000, 17), device), "open on a shared port");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    DevReqState *s = req_state(m->native);
+    g_race_ctx = &ctx;
+    g_race_req_B = s;
+    taking_peer = &peer;
+    for (take_how = 0; take_how < 8; take_how++)
+    {
+        LONG err;
+
+        s->aborts = 0;
+        peer_takes = 0;
+        native_wait_hook = peer_takes_reply;
+        if (synchronous)
+        {
+            doio_waits = TRUE;
+            err = do_io(&ctx, addr);
+            doio_waits = FALSE;
+        }
+        else
+        {
+            send_io(&ctx, addr);
+            err = wait_io(&ctx, addr);
+        }
+        CHECK(peer_takes == 1 && !s->double_removes && err == (s->aborts ? IOERR_ABORTED : IOERR_UNITBUSY) &&
+              (BYTE)ctx.mem[addr + IO_ERROR] == err,
+              "the waiter returns the result without another removal");
+        CHECK(!m->waiting && !m->queued && !m->pending && !m->submitter &&
+              list_is_empty(&m->native->io_Message.mn_ReplyPort->mp_MsgList),
+              "the request is idle on an empty port");
+    }
+    g_race_ctx = NULL;
+    g_race_req_B = NULL;
     close_dev(&ctx, addr);
     free_remaining_allocs();
     g_cur_task = NULL;
@@ -3826,6 +3941,10 @@ int main(void)
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, TRUE);
     test_audio_start_only();
     test_idle_request();
+    test_peer_takes_awaited_reply("console.device", FALSE);
+    test_peer_takes_awaited_reply("console.device", TRUE);
+    test_peer_takes_awaited_reply("audio.device", FALSE);
+    test_peer_takes_awaited_reply("audio.device", TRUE);
     test_polled_exit();
     test_doio_release();
     test_port_deletion();

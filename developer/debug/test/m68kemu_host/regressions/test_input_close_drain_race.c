@@ -389,6 +389,7 @@ static struct IORequest *CheckIO(struct IORequest *io)
     }
     return g_req_in_flight ? NULL : io;
 }
+static ULONG Wait(ULONG mask) { (void)mask; abort(); }
 
 static void AbortIO(struct IORequest *io)
 {

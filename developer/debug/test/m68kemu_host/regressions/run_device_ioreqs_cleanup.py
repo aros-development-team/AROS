@@ -55,7 +55,7 @@ def device_functions():
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'io_prepare', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls',
-        'io_wait_cancel', 'io_wait', 'audio_drain',
+        'io_wait_done', 'io_collect', 'io_wait_cancel', 'io_wait', 'audio_drain',
         'm68k_release_audio_copy', 'audio_close_finish',
         'audio_copy_is_bound', 'audio_close', 'm68k_audio_cleanup',
         'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports', 'io_drain_bounded',

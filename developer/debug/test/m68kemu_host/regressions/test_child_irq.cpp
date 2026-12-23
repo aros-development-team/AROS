@@ -299,6 +299,11 @@ struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 
 void BeginIO(struct IORequest *io)
 {
+    if (io == host.console)
+    {
+        DoIO(io);
+        return;
+    }
     assert(host.synchronous && io == host.program && host.ctx->ioreqs[0].waiting);
     assert(io->io_Flags == IOF_QUICK && !io->io_Message.mn_Node.ln_Type);
     ++host.begins;

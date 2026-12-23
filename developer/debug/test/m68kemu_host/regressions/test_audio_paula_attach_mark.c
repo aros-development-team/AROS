@@ -466,6 +466,7 @@ static BOOL g_next_begin_quick = FALSE;
 static ULONG g_aborts, g_native_waits;
 static BOOL g_abort_completes;
 static void (*g_in_wait)(struct IORequest *io);
+static struct IORequest *g_in_flight;
 
 static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG flags)
 {
@@ -507,6 +508,7 @@ static void BeginIO(struct IORequest *io)
     {
         io->io_Flags &= (UBYTE)~IOF_QUICK;
         io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        g_in_flight = io;
     }
 }
 
@@ -524,6 +526,21 @@ static struct IORequest *CheckIO(struct IORequest *io)
     if (io->io_Message.mn_Node.ln_Type == NT_MESSAGE && !(io->io_Flags & IOF_QUICK))
         return NULL;
     return io;
+}
+static struct M68KIoMap *g_watched_slot;
+/* Exec Wait() on the reply port: a peer or the device completes the request. */
+static ULONG Wait(ULONG mask)
+{
+    void (*fn)(struct IORequest *) = g_in_wait;
+
+    g_in_wait = NULL;
+    if (fn)
+        fn(g_watched_slot->native);
+    else if (g_in_flight && !CheckIO(g_in_flight))
+        g_in_flight->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    else
+        abort();
+    return mask;
 }
 static void AbortIO(struct IORequest *io)
 {
@@ -544,16 +561,6 @@ static BYTE WaitIO(struct IORequest *io)
     {
         g_freed_io_ops++;
         return 0;
-    }
-    if (g_in_wait)
-    {
-        void (*fn)(struct IORequest *) = g_in_wait;
-
-        g_in_wait = NULL;
-        fn(io);
-        /* Report an error if the simulated abort did not complete the request. */
-        if (!CheckIO(io))
-            return IOERR_NOCMD;
     }
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
         Remove(&io->io_Message.mn_Node);
