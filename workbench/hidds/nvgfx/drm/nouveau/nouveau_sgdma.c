@@ -64,6 +64,23 @@ nouveau_sgdma_unbind(struct ttm_device *bdev, struct ttm_tt *ttm)
 	}
 }
 
+#if defined(__AROS__)
+/*
+ * Undo a binding to this resource only. A move binds the pages to the new
+ * resource first; when the move then fails, the resource is freed by the
+ * caller and the pages must not go on pointing at it.
+ */
+void
+nouveau_sgdma_unbind_reg(struct ttm_device *bdev, struct ttm_tt *ttm,
+			 struct ttm_resource *reg)
+{
+	struct nouveau_sgdma_be *nvbe = (struct nouveau_sgdma_be *)ttm;
+
+	if (nvbe && reg && nvbe->mem == nouveau_mem(reg))
+		nouveau_sgdma_unbind(bdev, ttm);
+}
+#endif
+
 struct ttm_tt *
 nouveau_sgdma_create_ttm(struct ttm_buffer_object *bo, uint32_t page_flags)
 {
