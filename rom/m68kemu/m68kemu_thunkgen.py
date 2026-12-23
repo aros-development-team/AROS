@@ -43,6 +43,9 @@ SKIP_FUNCTIONS = {
     # Exec task entry points and comparators
     "NewCreateTaskA", "NewAddTask", "NewStackSwap", "AVL_RemNodeByKey",
     "AVL_FindPrevNodeByKey", "AVL_FindNextNodeByKey",
+    # Graphics and cybergraphics callbacks
+    "SetDisplayDriverCallback", "DoRenderFunc", "DoPixelFunc",
+    "DoCDrawMethodTagList",
     "AddPort", "AllocMem", "AllocPooled", "AllocVec", "AllocVecPooled",
     "AvailMem", "CacheClearU", "Close", "CloseLibrary", "CloseScreen",
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",

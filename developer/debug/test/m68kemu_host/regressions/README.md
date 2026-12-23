@@ -3403,3 +3403,22 @@ key searches and the names at all ten AVL vectors.
 Without the Exec overrides the task, stack and comparison
 doubles receive program addresses. The lookup stub also occupies the
 removal slot and its own slot is empty.
+
+## Graphics and cybergraphics callbacks
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-graphics-callbacks
+make -C developer/debug/test/m68kemu_host test-graphics-callbacks-sanitize
+```
+
+`run_callbacks.py graphics` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The fixture checks the compositor hook, a following reply, the next
+buffer boundary, NULL clears, both private rendering results and the
+cybergraphics drawing hook.
+Without these filters the video, driver, rendering, pixel and
+drawing doubles receive program addresses.

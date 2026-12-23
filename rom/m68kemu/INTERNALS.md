@@ -1160,7 +1160,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `m68kemu_thunks_exec` | exec.library | 96 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 81 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 52 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_graphics_manual` | graphics.library | 47 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_gadtools_manual` | gadtools.library | 15 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
 | `m68kemu_thunks_locale_manual` | locale.library | 5 | `m68kemu_thunks.c` |
@@ -1178,7 +1178,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 476 entries.
+The library tables together hold 479 entries.
 
 ### Handling Families
 
@@ -1799,10 +1799,10 @@ are set through `ts->ccr_val`.
 
 ### Auto-Generated Thunk Type Translations
 
-`m68kemu_thunks_gen.c` holds 767 thunks for 17 libraries
-(`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 23,
+`m68kemu_thunks_gen.c` holds 763 thunks for 17 libraries
+(`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 22,
 datatypes 30, diskfont 3, dos 111, exec 74, expansion 22, gadtools 17, graphics
-167, icon 21, iffparse 40, intuition 124, keymap 4, layers 29, locale 24,
+164, icon 21, iffparse 40, intuition 124, keymap 4, layers 29, locale 24,
 utility 41. The generator (`m68kemu_thunkgen.py`) classifies each parameter from
 the NDK prototype:
 
@@ -1822,7 +1822,7 @@ Return values: the 425 names in `VOID_FUNCTIONS` return 0; the 21 functions in
 `LockPubScreen`, `CreateGadgetA`, `CreateMenusA`, ...) wrap the result with
 `shadow_create_by_name()`; a `BPTR` result goes through `m68k_bptr_out()`;
 anything else is cast to IPTR and translated by the dispatcher. `SKIP_LIBRARIES`
-(78 names) and `SKIP_FUNCTIONS` (175 names, the manually implemented and the
+(78 names) and `SKIP_FUNCTIONS` (179 names, the manually implemented and the
 private ones) are left out.
 
 ## Shadow Struct Engine
@@ -2683,7 +2683,7 @@ stub remaining installed for that level).
   Translations](#auto-generated-thunk-type-translations); without a prototype the
   generator falls back to register class (A registers are pointers, D registers
   scalars unless listed in `DPTR_OVERRIDES`)
-- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (175), `VOID_FUNCTIONS`
+- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (179), `VOID_FUNCTIONS`
   (425)
 
 ### gen_offset_extractor.py and gen_shadow_layouts.py
@@ -2942,6 +2942,11 @@ Further limitations visible in the code:
 - Changes to code during a run outside the program's own stores, cache
   calls and library calls can go unseen until the next entry into
   `m68kjit`.
+- `VideoControl` ignores a program's `VTAG_ALPHAHOOK_SET` and passes a
+  NULL clear. The native walk stops at `VTAG_NEXTBUF_CM`.
+  `SetDisplayDriverCallback` does nothing.
+- `DoRenderFunc` returns 0 and `DoPixelFunc` returns -1 without drawing.
+  Cybergraphics `DoCDrawMethodTagList` does nothing.
 - `VideoControl` cannot project a native `VTAG_BATCH_ITEMS_GET` list or a
   `VTAG_ALPHAHOOK_GET` callback. For these non-NULL results and failed shadow
   or handle allocations, the program keeps the GET tag with zero data.

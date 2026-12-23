@@ -18,6 +18,7 @@ VECTORS = {
     'layers': {'layers': (36, 42, 186, 192, 198, 204, 216, 222, 234, 240, 270)},
     'dos': {'dos': (606, 1014), 'locale': (162,)},
     'exec': {'exec': (804, 882, 894, 918, 1056)},
+    'graphics': {'graphics': (648, 708, 1194, 1200), 'cybergraphics': (156,)},
 }
 
 
@@ -39,6 +40,7 @@ def constants(root, emu):
         (inc / 'libraries/asl.h', r'ASL_TB|ASLSM_(InitialDisplayID|PropertyFlags|PropertyMask)'),
         (inc / 'dos/dostags.h', r'NP_(Dummy|CurrentDir|ConsoleTask|ExitCode|ExitData)|SYS_\w+'),
         (inc / 'exec/tasks.h', r'TASKTAG_(Dummy|PC|FINALPC|PRELAUNCHHOOK)'),
+        (inc / 'graphics/videocontrol.h', r'VTAG_\w+'),
     )
     for path, names in headers:
         for line in path.read_text(encoding='latin-1').splitlines():
@@ -86,6 +88,10 @@ def prepare(root, group, out):
     if group == 'intuition':
         parts.append(extract_function(manual, 'window_tags_from_m68k'))
         parts.append(extract_function(emu / 'm68kemu_boopsi.c', 'native_hook_tags'))
+    if group == 'graphics':
+        parts += [extract_function(emu / 'm68kemu_tags.c', name)
+                  for name in ('item_ok', 'next_item', 'm68k_next_tag')]
+        parts.append(extract_function(manual, 'video_data'))
 
     if group == 'layers':
         parts += [extract_function(manual, name) for name in (

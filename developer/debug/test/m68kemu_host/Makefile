@@ -1686,3 +1686,14 @@ test-exec-callbacks-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)" --sanitize
 
 .PHONY: test-exec-callbacks test-exec-callbacks-sanitize
+
+# Graphics and cybergraphics callbacks.
+test: test-graphics-callbacks
+
+test-graphics-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" graphics --cc "$(CC)"
+
+test-graphics-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" graphics --cc "$(CC)" --sanitize
+
+.PHONY: test-graphics-callbacks test-graphics-callbacks-sanitize

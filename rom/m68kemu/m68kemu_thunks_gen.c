@@ -344,7 +344,7 @@ static IPTR thunk_commodities_MatchIX(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)MatchIX(arg_event, arg_ix);
 }
 
-/* ── cybergraphics.library (23 thunks) ── */
+/* ── cybergraphics.library (22 thunks) ── */
 
 /* -54: IsCyberModeID(modeID=d0) */
 static IPTR thunk_cybergraphics_IsCyberModeID(struct M68KEmuContext *ctx, void *cpu)
@@ -496,17 +496,6 @@ static IPTR thunk_cybergraphics_FillPixelArray(struct M68KEmuContext *ctx, void 
     ULONG arg_height = THUNK_D(3);
     ULONG arg_pixel = THUNK_D(4);
     return (IPTR)FillPixelArray(arg_rp, arg_destx, arg_desty, arg_width, arg_height, arg_pixel);
-}
-
-/* -156: DoCDrawMethodTagList(hook=a0, rp=a1, tags=a2) */
-static IPTR thunk_cybergraphics_DoCDrawMethodTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_hook = THUNK_PTR(0);
-    APTR arg_rp = THUNK_PTR(1);
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(2));
-    DoCDrawMethodTagList(arg_hook, arg_rp, arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return 0;
 }
 
 /* -162: CVideoCtrlTagList(vp=a0, tags=a1) */
@@ -2788,7 +2777,7 @@ static IPTR thunk_gadtools_GT_GetGadgetAttrsA(struct M68KEmuContext *ctx, void *
     return _ret;
 }
 
-/* ── graphics.library (172 thunks) ── */
+/* ── graphics.library (169 thunks) ── */
 
 /* -30: BltBitMap(srcBitMap=a0, xSrc=d0, ySrc=d1, destBitMap=a1, xDest=d2, yDest=d3, xSize=d4, ySize=d5, minterm=d6, mask=d7, tempA=a2) */
 static IPTR thunk_graphics_BltBitMap(struct M68KEmuContext *ctx, void *cpu)
@@ -3572,15 +3561,6 @@ static IPTR thunk_graphics_AddDisplayDriverA(struct M68KEmuContext *ctx, void *c
     return _ret;
 }
 
-/* -648: SetDisplayDriverCallback(callback=a0, userdata=a1) */
-static IPTR thunk_graphics_SetDisplayDriverCallback(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_callback = THUNK_PTR(0);
-    APTR arg_userdata = THUNK_PTR(1);
-    SetDisplayDriverCallback(arg_callback, arg_userdata);
-    return 0;
-}
-
 /* -654: AttemptLockLayerRom(l=a5) */
 static IPTR thunk_graphics_AttemptLockLayerRom(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4276,30 +4256,6 @@ static IPTR thunk_graphics_FillRectPenDrMd(struct M68KEmuContext *ctx, void *cpu
     ULONG arg_drmd = THUNK_D(5);
     ULONG arg_do_update = THUNK_D(6);
     return (IPTR)FillRectPenDrMd(arg_rp, arg_x1, arg_y1, arg_x2, arg_y2, arg_pix, arg_drmd, arg_do_update);
-}
-
-/* -1194: DoRenderFunc(rp=a0, src=a1, rr=a2, render_func=a3, funcdata=a4, do_update=d0) */
-static IPTR thunk_graphics_DoRenderFunc(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_rp = THUNK_PTR(0);
-    APTR arg_src = THUNK_PTR(1);
-    APTR arg_rr = THUNK_PTR(2);
-    APTR arg_render_func = THUNK_PTR(3);
-    APTR arg_funcdata = THUNK_PTR(4);
-    ULONG arg_do_update = THUNK_D(0);
-    return (IPTR)DoRenderFunc(arg_rp, arg_src, arg_rr, arg_render_func, arg_funcdata, arg_do_update);
-}
-
-/* -1200: DoPixelFunc(rp=a0, x=d0, y=d1, render_func=a1, funcdata=a2, do_update=d2) */
-static IPTR thunk_graphics_DoPixelFunc(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_rp = THUNK_PTR(0);
-    ULONG arg_x = THUNK_D(0);
-    ULONG arg_y = THUNK_D(1);
-    APTR arg_render_func = THUNK_PTR(1);
-    APTR arg_funcdata = THUNK_PTR(2);
-    ULONG arg_do_update = THUNK_D(2);
-    return (IPTR)DoPixelFunc(arg_rp, arg_x, arg_y, arg_render_func, arg_funcdata, arg_do_update);
 }
 
 /* -1206: UpdateBitMap(bitmap=a0, x=d0, y=d1, width=d2, height=d3) */
@@ -6911,7 +6867,6 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_gen[] = {
     { 132, thunk_cybergraphics_MovePixelArray },
     { 144, thunk_cybergraphics_InvertPixelArray },
     { 150, thunk_cybergraphics_FillPixelArray },
-    { 156, thunk_cybergraphics_DoCDrawMethodTagList },
     { 162, thunk_cybergraphics_CVideoCtrlTagList },
     { 174, thunk_cybergraphics_UnLockBitMap },
     { 180, thunk_cybergraphics_UnLockBitMapTagList },
@@ -6922,7 +6877,7 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_gen[] = {
     { 228, thunk_cybergraphics_ProcessPixelArray },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_cybergraphics_gen_count = 23;
+const ULONG m68kemu_thunks_cybergraphics_gen_count = 22;
 
 const struct M68KThunkEntry m68kemu_thunks_datatypes_gen[] = {
     { 36, thunk_datatypes_ObtainDataTypeA },
@@ -7293,7 +7248,6 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 630, thunk_graphics_SetRGB4CM },
     { 636, thunk_graphics_BltMaskBitMapRastPort },
     { 642, thunk_graphics_AddDisplayDriverA },
-    { 648, thunk_graphics_SetDisplayDriverCallback },
     { 654, thunk_graphics_AttemptLockLayerRom },
     { 660, thunk_graphics_GfxNew },
     { 666, thunk_graphics_GfxFree },
@@ -7368,12 +7322,10 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 1158, thunk_graphics_ClearRegionRegionND },
     { 1182, thunk_graphics_WritePixels8 },
     { 1188, thunk_graphics_FillRectPenDrMd },
-    { 1194, thunk_graphics_DoRenderFunc },
-    { 1200, thunk_graphics_DoPixelFunc },
     { 1206, thunk_graphics_UpdateBitMap },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_graphics_gen_count = 162;
+const ULONG m68kemu_thunks_graphics_gen_count = 159;
 
 const struct M68KThunkEntry m68kemu_thunks_icon_gen[] = {
     { 54, thunk_icon_FreeFreeList },
@@ -7716,4 +7668,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 764 auto-generated thunks across 17 libraries */
+/* Total: 760 auto-generated thunks across 17 libraries */

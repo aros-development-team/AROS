@@ -12708,7 +12708,20 @@ static IPTR thunk_gfx_VideoControl_m(struct M68KEmuContext *ctx, void *cpu)
     struct ColorMap *cm = THUNK_PTR(0);
     ULONG state = THUNK_A(1);
     struct TagItem *tags = m68k_to_native_taglist(ctx, state);
-    ULONG result = VideoControl(cm, tags);
+    ULONG result;
+
+    for (struct TagItem *t = tags; t && t->ti_Tag != TAG_DONE; t++)
+    {
+        if (t->ti_Tag == VTAG_ALPHAHOOK_SET && t->ti_Data)
+        {
+            t->ti_Tag = TAG_IGNORE;
+            t->ti_Data = 0;
+        }
+        /* Native traversal must not continue in an unconverted list. */
+        if (t->ti_Tag == VTAG_NEXTBUF_CM)
+            t->ti_Data = 0;
+    }
+    result = VideoControl(cm, tags);
 
     if (!tags)
         return result;
@@ -12720,7 +12733,7 @@ static IPTR thunk_gfx_VideoControl_m(struct M68KEmuContext *ctx, void *cpu)
         if (!item)
             break;
         /* Every in-place answer changes ti_Tag. Leave translated inputs alone. */
-        if (m68k_read32(ctx, item) == t->ti_Tag)
+        if (t->ti_Tag == TAG_IGNORE || m68k_read32(ctx, item) == t->ti_Tag)
             continue;
         data = video_data(ctx, t);
         m68k_write32(ctx, item + 4, data);
@@ -13574,7 +13587,34 @@ static IPTR thunk_gfx_GelsNoOp(struct M68KEmuContext *ctx, void *cpu)
     return FALSE; /* GetGBuffers result. */
 }
 
+/* The registration is one global slot that Intuition uses. A program
+   can neither install its own function there nor clear it. */
+static IPTR thunk_gfx_SetDisplayDriverCallback_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+/* The private rendering functions pass native bitmap and GC objects. */
+static IPTR thunk_gfx_DoRenderFunc_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+static IPTR thunk_gfx_DoPixelFunc_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return (IPTR)-1;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
+    { 648, thunk_gfx_SetDisplayDriverCallback_m },
+    { 1194, thunk_gfx_DoRenderFunc_m },
+    { 1200, thunk_gfx_DoPixelFunc_m },
     { 228, thunk_gfx_WaitBlit },
     { 276, thunk_gfx_QBlit },
     { 294, thunk_gfx_QBSBlit },
@@ -13964,6 +14004,13 @@ done:
     return result;
 }
 
+static IPTR thunk_cybergraphics_DoCDrawMethodTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 90,  thunk_cybergraphics_ScalePixelArray_m },
     { 96,  thunk_cybergraphics_GetCyberMapAttr_m },
@@ -13974,6 +14021,7 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 132, thunk_cybergraphics_MovePixelArray_m },
     { 144, thunk_cybergraphics_InvertPixelArray_m },
     { 150, thunk_cybergraphics_FillPixelArray_m },
+    { 156, thunk_cybergraphics_DoCDrawMethodTagList_m },
     { 168, thunk_cybergraphics_LockBitMapTagList_m },
     { 186, thunk_cybergraphics_ExtractColor_m },
     { 198, thunk_cybergraphics_WriteLUTPixelArray_m },
