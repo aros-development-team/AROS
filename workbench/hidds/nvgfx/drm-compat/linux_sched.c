@@ -43,6 +43,8 @@ void __set_current_state(long state)
  * driver; the list is short.
  */
 static LIST_HEAD(task_records);
+/* looked up and added to from several CPUs at once */
+static DEFINE_SPINLOCK(task_records_lock);
 static int next_pid = 1;
 
 struct task_struct *compat_current(void)
@@ -50,26 +52,26 @@ struct task_struct *compat_current(void)
     struct Task *task = FindTask(NULL);
     struct task_struct *ts;
 
-    Forbid();
+    spin_lock(&task_records_lock);
     list_for_each_entry(ts, &task_records, node) {
         if (ts->task == task) {
-            Permit();
+            spin_unlock(&task_records_lock);
             return ts;
         }
     }
-    Permit();
+    spin_unlock(&task_records_lock);
 
     ts = kzalloc(sizeof(*ts), GFP_KERNEL);
     if (!ts)
         return NULL;
     ts->task = task;
-    ts->pid = next_pid++;
     ts->group_leader = ts;
     if (task->tc_Node.ln_Name)
         strscpy(ts->comm, task->tc_Node.ln_Name, sizeof(ts->comm));
-    Forbid();
+    spin_lock(&task_records_lock);
+    ts->pid = next_pid++;
     list_add(&ts->node, &task_records);
-    Permit();
+    spin_unlock(&task_records_lock);
     return ts;
 }
 

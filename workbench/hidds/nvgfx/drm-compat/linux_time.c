@@ -19,6 +19,8 @@
 #include <linux/workqueue.h>
 #include <linux/sched.h>
 #include <linux/random.h>
+#include <proto/kernel.h>
+#include <linux/spinlock.h>
 
 /*
  * All time comes from timer.device: jiffies and ktime are the system
@@ -269,85 +271,103 @@ void nouveau_compat_time_check(void)
 /* --- kernel timers ---------------------------------------------------- */
 
 /*
- * The timer process owns every request: arming and cancelling are
- * commands sent to it, so that AbortIO/WaitIO always run in the task
- * that owns the reply port and no request is ever re-queued while a
- * stale reply is still in flight.
+ * Linux code arms and cancels timers with spinlocks held and from interrupt
+ * handlers, so mod_timer() and del_timer() may never sleep: they only link
+ * the timer into the list of armed timers, under a kernel spinlock, and
+ * signal the timer process. That process owns the one timer.device request
+ * there is, set to the earliest expiry, and runs the callbacks.
  */
-enum { TIMER_CMD_MOD, TIMER_CMD_DEL };
+static struct MinList timer_armed;              /* timer_list.node, unsorted */
+static struct { volatile unsigned int lock; unsigned int pad; void *s_Owner; } timer_spin;
+static struct timer_list *volatile timer_running;   /* its callback is being run */
+static ULONG timer_kicksig = (ULONG)-1;
 
-struct timer_cmd {
-    struct Message msg;
-    int op;
-    struct timer_list *t;
-    unsigned long expires;
-    int result;
-};
-
-static void timer_do_disarm(struct timer_list *t)
+static inline void timer_spin_lock(void)
 {
-    if (!t->pending)
-        return;
-    AbortIO((struct IORequest *)&t->req);
-    WaitIO((struct IORequest *)&t->req);
-    t->pending = FALSE;
+    Disable();
+    if (KernelBase)
+        KrnSpinLock((void *)&timer_spin, NULL, SPINLOCK_MODE_WRITE);
 }
 
-static void timer_do_arm(struct timer_list *t, unsigned long expires)
+static inline void timer_spin_unlock(void)
 {
-    unsigned long now = jiffies;
-    unsigned long delay = time_after(expires, now) ? expires - now : 0;
-    unsigned long usecs = jiffies_to_usecs(delay);
-
-    t->expires = expires;
-    t->req = *timer_init_req;
-    t->req.tr_node.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
-    t->req.tr_node.io_Message.mn_ReplyPort = timer_proc_port;
-    t->req.tr_node.io_Command = TR_ADDREQUEST;
-    t->req.tr_time.tv_secs = usecs / 1000000;
-    t->req.tr_time.tv_micro = usecs % 1000000;
-    t->pending = TRUE;
-    SendIO((struct IORequest *)&t->req);
+    if (KernelBase)
+        KrnSpinUnLock((void *)&timer_spin);
+    Enable();
 }
-
-static struct MsgPort *timer_cmd_port = NULL;
 
 static void timer_proc_main(void)
 {
-    struct Message *msg;
-    ULONG sigs;
+    struct timerequest req;
+    BOOL req_sent = FALSE;
 
     timer_proc_port = CreateMsgPort();
-    timer_cmd_port = CreateMsgPort();
+    timer_kicksig = AllocSignal(-1);
     compat_startup_signal(&timer_su);
-    if (!timer_proc_port || !timer_cmd_port)
+    if (!timer_proc_port || timer_kicksig == (ULONG)-1)
         return;
 
     for (;;) {
-        sigs = Wait((1UL << timer_proc_port->mp_SigBit) | (1UL << timer_cmd_port->mp_SigBit));
+        struct timer_list *t, *due;
+        unsigned long now, next = 0;
+        BOOL have_next = FALSE;
 
-        while ((msg = GetMsg(timer_cmd_port))) {
-            struct timer_cmd *cmd = (struct timer_cmd *)msg;
-            struct timer_list *t = cmd->t;
+        /* run what has expired, one callback at a time, outside the lock */
+        do {
+            struct MinNode *n;
 
-            cmd->result = t->pending;
-            timer_do_disarm(t);
-            if (cmd->op == TIMER_CMD_MOD)
-                timer_do_arm(t, cmd->expires);
-            ReplyMsg(msg);
-        }
-
-        while ((msg = GetMsg(timer_proc_port))) {
-            struct timerequest *treq = (struct timerequest *)msg;
-            struct timer_list *t = container_of(treq, struct timer_list, req);
-
-            if (t->pending) {
-                t->pending = FALSE;
-                if (t->function)
-                    t->function(t);
+            due = NULL;
+            have_next = FALSE;
+            now = jiffies;
+            timer_spin_lock();
+            ForeachNode(&timer_armed, n) {
+                t = container_of(n, struct timer_list, node);
+                if (!time_after(t->expires, now)) {
+                    due = t;
+                    break;
+                }
+                if (!have_next || time_before(t->expires, next)) {
+                    next = t->expires;
+                    have_next = TRUE;
+                }
             }
+            if (due) {
+                REMOVE((struct Node *)&due->node);
+                due->pending = FALSE;
+                timer_running = due;
+            }
+            timer_spin_unlock();
+
+            if (due) {
+                if (due->function)
+                    due->function(due);
+                timer_spin_lock();
+                timer_running = NULL;
+                timer_spin_unlock();
+            }
+        } while (due);
+
+        /* sleep until the earliest expiry, or until the list changes */
+        if (req_sent) {
+            AbortIO((struct IORequest *)&req);
+            WaitIO((struct IORequest *)&req);
+            req_sent = FALSE;
         }
-        (void)sigs;
+        if (have_next) {
+            unsigned long usecs;
+
+            now = jiffies;
+            usecs = jiffies_to_usecs(time_after(next, now) ? next - now : 0);
+            req = *timer_init_req;
+            req.tr_node.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+            req.tr_node.io_Message.mn_ReplyPort = timer_proc_port;
+            req.tr_node.io_Command = TR_ADDREQUEST;
+            req.tr_time.tv_secs = usecs / 1000000;
+            req.tr_time.tv_micro = usecs % 1000000;
+            SendIO((struct IORequest *)&req);
+            req_sent = TRUE;
+        }
+        Wait((1UL << timer_proc_port->mp_SigBit) | (1UL << timer_kicksig));
     }
 }
 
@@ -359,6 +379,7 @@ static BOOL timer_proc_start(void)
     ObtainSemaphore(&timer_lock);
     if (!timer_proc) {
         timer_parent = FindTask(NULL);
+        NEWLIST((struct List *)&timer_armed);
         compat_startup_prepare(&timer_su);
         timer_proc = CreateNewProcTags(
             NP_Name, (IPTR)"Nouveau Timers",
@@ -372,48 +393,13 @@ static BOOL timer_proc_start(void)
             FreeSignal(timer_su.sig);
     }
     ReleaseSemaphore(&timer_lock);
-    return timer_proc && timer_cmd_port;
+    return timer_proc && timer_kicksig != (ULONG)-1;
 }
 
-static int timer_send_cmd(int op, struct timer_list *t, unsigned long expires)
+/* Starts the timer process from a context that may sleep (driver start-up) */
+BOOL nouveau_timers_start(void)
 {
-    struct timer_cmd cmd;
-    struct MsgPort port;
-
-    if (!timer_proc_start())
-        return 0;
-
-    /* commands from the timer process itself act directly */
-    if (FindTask(NULL) == (struct Task *)timer_proc) {
-        int was = t->pending;
-        timer_do_disarm(t);
-        if (op == TIMER_CMD_MOD)
-            timer_do_arm(t, expires);
-        return was;
-    }
-
-    memset(&port, 0, sizeof(port));
-    port.mp_Node.ln_Type = NT_MSGPORT;
-    port.mp_Flags = PA_SIGNAL;
-    port.mp_SigBit = AllocSignal(-1);
-    port.mp_SigTask = FindTask(NULL);
-    NEWLIST(&port.mp_MsgList);
-    if (port.mp_SigBit == (UBYTE)-1)
-        return 0;
-
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.msg.mn_Node.ln_Type = NT_MESSAGE;
-    cmd.msg.mn_ReplyPort = &port;
-    cmd.msg.mn_Length = sizeof(cmd);
-    cmd.op = op;
-    cmd.t = t;
-    cmd.expires = expires;
-
-    PutMsg(timer_cmd_port, &cmd.msg);
-    WaitPort(&port);
-    GetMsg(&port);
-    FreeSignal(port.mp_SigBit);
-    return cmd.result;
+    return timer_proc_start();
 }
 
 void timer_setup(struct timer_list *t, void (*func)(struct timer_list *), unsigned int flags)
@@ -429,7 +415,21 @@ int timer_pending(const struct timer_list *t)
 
 int mod_timer(struct timer_list *t, unsigned long expires)
 {
-    return timer_send_cmd(TIMER_CMD_MOD, t, expires);
+    int was;
+
+    if (!timer_proc_start())
+        return 0;
+
+    timer_spin_lock();
+    was = t->pending;
+    if (!was)
+        ADDTAIL((struct List *)&timer_armed, (struct Node *)&t->node);
+    t->expires = expires;
+    t->pending = TRUE;
+    timer_spin_unlock();
+
+    Signal((struct Task *)timer_proc, 1UL << timer_kicksig);
+    return was;
 }
 
 void add_timer(struct timer_list *t)
@@ -439,14 +439,30 @@ void add_timer(struct timer_list *t)
 
 int del_timer(struct timer_list *t)
 {
-    if (!t->pending)
+    int was;
+
+    if (!timer_proc)
         return 0;
-    return timer_send_cmd(TIMER_CMD_DEL, t, 0);
+
+    timer_spin_lock();
+    was = t->pending;
+    if (was) {
+        REMOVE((struct Node *)&t->node);
+        t->pending = FALSE;
+    }
+    timer_spin_unlock();
+    return was;
 }
 
+/* As del_timer(), and the callback is not running when this returns */
 int del_timer_sync(struct timer_list *t)
 {
-    return del_timer(t);
+    int was = del_timer(t);
+
+    if (timer_proc && FindTask(NULL) != (struct Task *)timer_proc)
+        while (timer_running == t)
+            udelay(50);
+    return was;
 }
 
 /* --- hrtimers, at timer granularity ------------------------------------ */

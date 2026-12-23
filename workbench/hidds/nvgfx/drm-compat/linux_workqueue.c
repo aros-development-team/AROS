@@ -502,6 +502,7 @@ void tasklet_kill(struct tasklet_struct *t)
  */
 BOOL nouveau_log_init(void);
 void nouveau_compat_time_check(void);
+BOOL nouveau_timers_start(void);
 
 BOOL workqueue_init(void)
 {
@@ -510,6 +511,8 @@ BOOL workqueue_init(void)
 
     nouveau_log_init();
     nouveau_compat_time_check();
+    /* the timer process is started here, where sleeping is allowed */
+    nouveau_timers_start();
 
     system_wq = alloc_workqueue("Nouveau WorkQueue", 0, 0);
     if (!system_wq)
