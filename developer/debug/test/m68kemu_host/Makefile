@@ -1642,3 +1642,14 @@ test-input-close-drain-race-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_input_close_drain_race.py" --cc "$(CC)" --sanitize $(INPUT_CLOSE_DRAIN_RACE_ARGS)
 
 .PHONY: test-input-close-drain-race test-input-close-drain-race-sanitize
+
+# Intuition window, screen and prop hooks.
+test: test-intuition-callbacks
+
+test-intuition-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)"
+
+test-intuition-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)" --sanitize
+
+.PHONY: test-intuition-callbacks test-intuition-callbacks-sanitize

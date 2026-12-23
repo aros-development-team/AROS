@@ -1619,7 +1619,8 @@ checks do not run native `intuition.library` or any 68k code.
 The fake native string gadget receives the tags around `STRINGA_EditHook`
 without the hook on `NewObjectA`, `SetAttrsA`, `SetGadgetAttrsA`, `OM_SET`
 and `OM_UPDATE`. A 68k class sees the original list before forwarding
-`OM_NEW` to that gadget. The fixture also checks the IDCMP and backfill
+`OM_NEW` to that gadget, also when an old shadow entry names the hook's
+address. The fixture also checks the IDCMP and backfill
 hooks in `tags_in`.
 
 The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
@@ -3319,3 +3320,23 @@ doubles and quarantines freed allocations.
 options such as `--source-root PATH`. Pointed at master, which has no
 task-end drain, the runners leave out the functions this change adds and
 the fixtures fail on their checks: that is the negative control.
+
+## Intuition window, screen and prop hooks
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-intuition-callbacks
+make -C developer/debug/test/m68kemu_host test-intuition-callbacks-sanitize
+```
+
+`run_callbacks.py intuition` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The runner extracts the window open path, native BOOPSI hook filter,
+shape, decorator and screen notification vectors. The fixture checks
+NULL shape and compositor controls, native superclass hooks and both
+alternatives to hook-only notification.
+Without the Intuition filters the window, class, shape,
+notification and decorator doubles receive the program's pointers.

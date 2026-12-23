@@ -4907,7 +4907,7 @@ static IPTR thunk_iffparse_IDtoStr(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)IDtoStr(arg_id, arg_buf);
 }
 
-/* ── intuition.library (130 thunks) ── */
+/* ── intuition.library (127 thunks) ── */
 
 /* -42: AddGadget(window=a0, gadget=a1, position=d0) */
 static IPTR thunk_intuition_AddGadget(struct M68KEmuContext *ctx, void *cpu)
@@ -5911,15 +5911,6 @@ static IPTR thunk_intuition_HideWindow(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)HideWindow(arg_window);
 }
 
-/* -858: ChangeWindowShape(window=a0, newshape=a1, callback=a2) */
-static IPTR thunk_intuition_ChangeWindowShape(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_window = THUNK_PTR(0);
-    APTR arg_newshape = THUNK_PTR(1);
-    APTR arg_callback = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)ChangeWindowShape(arg_window, arg_newshape, arg_callback));
-}
-
 /* -864: SetDefaultScreenFont(textfont=a0) */
 static IPTR thunk_intuition_SetDefaultScreenFont(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -5968,24 +5959,6 @@ static IPTR thunk_intuition_SendIntuiMessage(struct M68KEmuContext *ctx, void *c
     APTR arg_imsg = THUNK_PTR(1);
     SendIntuiMessage(arg_window, arg_imsg);
     return 0;
-}
-
-/* -912: ChangeDecoration(ID=d0, decor=a0) */
-static IPTR thunk_intuition_ChangeDecoration(struct M68KEmuContext *ctx, void *cpu)
-{
-    ULONG arg_ID = THUNK_D(0);
-    APTR arg_decor = THUNK_PTR(0);
-    ChangeDecoration(arg_ID, arg_decor);
-    return 0;
-}
-
-/* -924: StartScreenNotifyTagList(tags=a0) */
-static IPTR thunk_intuition_StartScreenNotifyTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(0));
-    APTR _ret = (APTR)StartScreenNotifyTagList(arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* -930: EndScreenNotify(notify=a0) */
@@ -7802,15 +7775,12 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_gen[] = {
     { 834, thunk_intuition_IsWindowVisible },
     { 840, thunk_intuition_ShowWindow },
     { 846, thunk_intuition_HideWindow },
-    { 858, thunk_intuition_ChangeWindowShape },
     { 864, thunk_intuition_SetDefaultScreenFont },
     { 870, thunk_intuition_DoNotify },
     { 876, thunk_intuition_FreeICData },
     { 888, thunk_intuition_AllocIntuiMessage },
     { 894, thunk_intuition_FreeIntuiMessage },
     { 906, thunk_intuition_SendIntuiMessage },
-    { 912, thunk_intuition_ChangeDecoration },
-    { 924, thunk_intuition_StartScreenNotifyTagList },
     { 930, thunk_intuition_EndScreenNotify },
     { 936, thunk_intuition_GetDrawInfoAttr },
     { 942, thunk_intuition_WindowAction },
@@ -7819,7 +7789,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_gen[] = {
     { 966, thunk_intuition_GetMonitorList },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_intuition_gen_count = 127;
+const ULONG m68kemu_thunks_intuition_gen_count = 124;
 
 const struct M68KThunkEntry m68kemu_thunks_keymap_gen[] = {
     { 30, thunk_keymap_SetKeyMapDefault },
@@ -7974,4 +7944,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 785 auto-generated thunks across 17 libraries */
+/* Total: 782 auto-generated thunks across 17 libraries */

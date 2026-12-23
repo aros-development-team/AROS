@@ -1159,7 +1159,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 |-------|---------|---------|------|
 | `m68kemu_thunks_exec` | exec.library | 90 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 80 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_intuition_manual` | intuition.library | 52 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_gadtools_manual` | gadtools.library | 15 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
@@ -1177,7 +1177,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 454 entries.
+The library tables together hold 457 entries.
 
 ### Handling Families
 
@@ -1797,10 +1797,10 @@ are set through `ts->ccr_val`.
 
 ### Auto-Generated Thunk Type Translations
 
-`m68kemu_thunks_gen.c` holds 788 thunks for 17 libraries
+`m68kemu_thunks_gen.c` holds 785 thunks for 17 libraries
 (`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 23,
 datatypes 30, diskfont 3, dos 112, exec 79, expansion 22, gadtools 17, graphics
-167, icon 21, iffparse 40, intuition 127, keymap 4, layers 40, locale 25,
+167, icon 21, iffparse 40, intuition 124, keymap 4, layers 40, locale 25,
 utility 41. The generator (`m68kemu_thunkgen.py`) classifies each parameter from
 the NDK prototype:
 
@@ -1820,7 +1820,7 @@ Return values: the 425 names in `VOID_FUNCTIONS` return 0; the 21 functions in
 `LockPubScreen`, `CreateGadgetA`, `CreateMenusA`, ...) wrap the result with
 `shadow_create_by_name()`; a `BPTR` result goes through `m68k_bptr_out()`;
 anything else is cast to IPTR and translated by the dispatcher. `SKIP_LIBRARIES`
-(78 names) and `SKIP_FUNCTIONS` (153 names, the manually implemented and the
+(78 names) and `SKIP_FUNCTIONS` (156 names, the manually implemented and the
 private ones) are left out.
 
 ## Shadow Struct Engine
@@ -2681,7 +2681,7 @@ stub remaining installed for that level).
   Translations](#auto-generated-thunk-type-translations); without a prototype the
   generator falls back to register class (A registers are pointers, D registers
   scalars unless listed in `DPTR_OVERRIDES`)
-- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (153), `VOID_FUNCTIONS`
+- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (156), `VOID_FUNCTIONS`
   (425)
 
 ### gen_offset_extractor.py and gen_shadow_layouts.py
@@ -2857,6 +2857,14 @@ Messages the code prints mark the first group.
   superclass mapping.
 - Commodities creates `CX_CUSTOM` without its 68k action.
   `CX_TRANSLATE` swallows its events (`m68kemu_math.c`).
+- Window creation drops a program's `WA_ShapeHook`. An explicit NULL still
+  suppresses the default window shape. `ChangeWindowShape` with a callback
+  returns NULL without changing the window. `ChangeDecoration` does nothing.
+- `StartScreenNotifyTagList` drops a program's `SNA_Hook` when a message
+  port or signal task takes precedence. A hook alone returns NULL.
+- Native BOOPSI classes get the default prop drawing in place of
+  `PGA_DisplayHook`. A screen update drops a program's
+  `SA_AlphaPreCompositingHook`. NULL still clears it (`m68kemu_boopsi.c`).
 - The window and screen tag bridges pass `LAYERS_BACKFILL` and
   `LAYERS_NOBACKFILL`. A real 68k backfill hook becomes the default
   backfill, and the window bridge drops `WA_SuperBitMap`. A new screen is

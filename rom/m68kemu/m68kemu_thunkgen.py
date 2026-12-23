@@ -30,6 +30,8 @@ SKIP_LIBRARIES = {
 
 # ── Functions to SKIP (manual impl, dangerous, or internal) ──
 SKIP_FUNCTIONS = {
+    # Intuition callbacks and retained decorator classes
+    "ChangeWindowShape", "StartScreenNotifyTagList", "ChangeDecoration",
     "AddPort", "AllocMem", "AllocPooled", "AllocVec", "AllocVecPooled",
     "AvailMem", "CacheClearU", "Close", "CloseLibrary", "CloseScreen",
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",

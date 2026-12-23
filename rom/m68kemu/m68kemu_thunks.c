@@ -2388,6 +2388,10 @@ static struct TagItem *window_tags_from_m68k(struct M68KEmuContext *ctx, ULONG m
                backfill, so that the last tag of a list still wins */
             d = (IPTR)(v == 1 ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
             break;
+        case WA_ShapeHook:
+            /* An explicit NULL opts out of the default window shape. */
+            if (v) { p += 8; continue; }
+            break;
         case WA_SuperBitMap:
             /* a 68k bitmap: not supported yet, open without it */
             p += 8;
@@ -10342,7 +10346,51 @@ static IPTR thunk_intuition_SetEditHook_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* A callback can supply a different region. Do not apply newshape in
+   its place when the program asked for a callback. */
+static IPTR thunk_intuition_ChangeWindowShape_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (THUNK_A(2))
+        return 0;
+    return m68k_native_out(ctx, ChangeWindowShape(THUNK_PTR(0), THUNK_PTR(1), NULL));
+}
+
+/* Intuition writes into the decorator and keeps its native classes. */
+static IPTR thunk_intuition_ChangeDecoration_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+static IPTR thunk_intuition_StartScreenNotifyTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct TagItem *tags = m68k_to_native_taglist(ctx, THUNK_A(0));
+    APTR notify = NULL;
+
+    if (!tags)
+        return 0;
+    /* A port or signal task takes precedence over the hook. Do not
+       register a hook-only request without a way to deliver it. */
+    if (!GetTagData(SNA_Hook, 0, tags) || GetTagData(SNA_MsgPort, 0, tags) ||
+        GetTagData(SNA_SigTask, 0, tags))
+    {
+        for (struct TagItem *t = tags; t->ti_Tag != TAG_DONE; t++)
+            if (t->ti_Tag == SNA_Hook && t->ti_Data)
+            {
+                t->ti_Tag = TAG_IGNORE;
+                t->ti_Data = 0;
+            }
+        notify = StartScreenNotifyTagList(tags);
+    }
+    FreeVec(tags);
+    return m68k_native_out(ctx, notify);
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
+    { 858, thunk_intuition_ChangeWindowShape_m },
+    { 912, thunk_intuition_ChangeDecoration_m },
+    { 924, thunk_intuition_StartScreenNotifyTagList_m },
     { 84,  thunk_intuition_CurrentTime_m },
     { 126, thunk_intuition_GetDefPrefs_m },
     { 132, thunk_intuition_GetPrefs_m },
