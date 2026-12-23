@@ -57,7 +57,8 @@ static void SetInputPrefs(struct FileInputPrefs *prefs)
         keymap = prefs->ip_Keymap;
     D(bug("[InputPrefs] Keymap name: %s\n", keymap));
 
-    kmn = OpenKeymap(keymap);
+    /* Without kms.library there is only the built-in keymap */
+    kmn = KMSBase ? OpenKeymap(keymap) : NULL;
     if (kmn)
         SetKeyMapDefault(&kmn->kn_KeyMap);
 
