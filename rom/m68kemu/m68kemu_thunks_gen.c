@@ -1828,7 +1828,7 @@ static IPTR thunk_dos_AssignAddToList(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)_ok;
 }
 
-/* ── exec.library (78 thunks) ── */
+/* ── exec.library (73 thunks) ── */
 
 /* -96: FindResident(name=a1) */
 static IPTR thunk_exec_FindResident(struct M68KEmuContext *ctx, void *cpu)
@@ -2350,15 +2350,6 @@ static IPTR thunk_exec_ObtainQuickVector(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)ObtainQuickVector(arg_interruptCode);
 }
 
-/* -804: NewStackSwap(newStack=a0, function=a1, args=a2) */
-static IPTR thunk_exec_NewStackSwap(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_newStack = THUNK_PTR(0);
-    APTR arg_function = THUNK_PTR(1);
-    APTR arg_args = THUNK_PTR(2);
-    return (IPTR)NewStackSwap(arg_newStack, arg_function, arg_args);
-}
-
 /* -810: TaggedOpenLibrary(tag=d0) */
 static IPTR thunk_exec_TaggedOpenLibrary(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -2388,29 +2379,11 @@ static IPTR thunk_exec_AVL_FindPrevNodeByAddress(struct M68KEmuContext *ctx, voi
     return m68k_native_out(ctx, (APTR)AVL_FindPrevNodeByAddress(arg_node));
 }
 
-/* -882: AVL_FindPrevNodeByKey(root=a0, key=a1, func=a2) */
-static IPTR thunk_exec_AVL_FindPrevNodeByKey(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_root = THUNK_PTR(0);
-    APTR arg_key = THUNK_PTR(1);
-    APTR arg_func = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)AVL_FindPrevNodeByKey(arg_root, arg_key, arg_func));
-}
-
 /* -888: AVL_FindNextNodeByAddress(node=a0) */
 static IPTR thunk_exec_AVL_FindNextNodeByAddress(struct M68KEmuContext *ctx, void *cpu)
 {
     APTR arg_node = THUNK_PTR(0);
     return m68k_native_out(ctx, (APTR)AVL_FindNextNodeByAddress(arg_node));
-}
-
-/* -894: AVL_FindNextNodeByKey(node=a0, key=a1, func=a2) */
-static IPTR thunk_exec_AVL_FindNextNodeByKey(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_node = THUNK_PTR(0);
-    APTR arg_key = THUNK_PTR(1);
-    APTR arg_func = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)AVL_FindNextNodeByKey(arg_node, arg_key, arg_func));
 }
 
 /* -900: AVL_FindFirstNode(root=a0) */
@@ -2425,15 +2398,6 @@ static IPTR thunk_exec_AVL_FindLastNode(struct M68KEmuContext *ctx, void *cpu)
 {
     APTR arg_root = THUNK_PTR(0);
     return m68k_native_out(ctx, (APTR)AVL_FindLastNode(arg_root));
-}
-
-/* -918: NewCreateTaskA(tags=a0) */
-static IPTR thunk_exec_NewCreateTaskA(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(0));
-    APTR _ret = (APTR)NewCreateTaskA(arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* -996: FindTaskByPID(processID=d0) */
@@ -2467,18 +2431,6 @@ static IPTR thunk_exec_NewAllocEntry(struct M68KEmuContext *ctx, void *cpu)
     APTR arg_entry = THUNK_PTR(0);
     APTR arg_return_flags = THUNK_PTR(1);
     return m68k_native_out(ctx, (APTR)NewAllocEntry(arg_entry, arg_return_flags));
-}
-
-/* -1056: NewAddTask(task=a1, initialPC=a2, finalPC=a3, tagList=a4) */
-static IPTR thunk_exec_NewAddTask(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_task = THUNK_PTR(1);
-    APTR arg_initialPC = THUNK_PTR(2);
-    APTR arg_finalPC = THUNK_PTR(3);
-    struct TagItem *arg_tagList = m68k_to_native_taglist(ctx, THUNK_A(4));
-    APTR _ret = (APTR)NewAddTask(arg_task, arg_initialPC, arg_finalPC, arg_tagList);
-    if (arg_tagList) FreeVec(arg_tagList);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* ── expansion.library (22 thunks) ── */
@@ -7192,25 +7144,20 @@ const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 750, thunk_exec_ChildStatus },
     { 756, thunk_exec_ChildWait },
     { 786, thunk_exec_ObtainQuickVector },
-    { 804, thunk_exec_NewStackSwap },
     { 810, thunk_exec_TaggedOpenLibrary },
     { 816, thunk_exec_ReadGayle },
     { 828, thunk_exec_NewMinList },
     { 876, thunk_exec_AVL_FindPrevNodeByAddress },
-    { 882, thunk_exec_AVL_FindPrevNodeByKey },
     { 888, thunk_exec_AVL_FindNextNodeByAddress },
-    { 894, thunk_exec_AVL_FindNextNodeByKey },
     { 900, thunk_exec_AVL_FindFirstNode },
     { 906, thunk_exec_AVL_FindLastNode },
-    { 918, thunk_exec_NewCreateTaskA },
     { 996, thunk_exec_FindTaskByPID },
     { 1020, thunk_exec_FreeVecPooled },
     { 1038, thunk_exec_ShutdownA },
     { 1044, thunk_exec_NewAllocEntry },
-    { 1056, thunk_exec_NewAddTask },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_exec_gen_count = 78;
+const ULONG m68kemu_thunks_exec_gen_count = 73;
 
 const struct M68KThunkEntry m68kemu_thunks_expansion_gen[] = {
     { 30, thunk_expansion_AddConfigDev },
@@ -7769,4 +7716,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 769 auto-generated thunks across 17 libraries */
+/* Total: 764 auto-generated thunks across 17 libraries */

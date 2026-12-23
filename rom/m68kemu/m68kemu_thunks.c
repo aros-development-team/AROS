@@ -3185,10 +3185,19 @@ static IPTR thunk_exec_FindName(struct M68KEmuContext *ctx, void *cpu)
     }
     return shadow_create_by_name(ctx, "Node", node);
 }
+/* These calls would switch to a native stack or launch a native task
+   with the program's PCs and TASKTAG_PRELAUNCHHOOK. */
+static IPTR thunk_exec_NewStackSwap_m(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+static IPTR thunk_exec_NewCreateTaskA_m(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+static IPTR thunk_exec_NewAddTask_m(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+
 /* AVL Tree stubs */
 static IPTR thunk_exec_AVL_AddNode(struct M68KEmuContext *ctx, void *cpu) { return 0; }
 static IPTR thunk_exec_AVL_RemNodeByAddress(struct M68KEmuContext *ctx, void *cpu) { return 0; }
+static IPTR thunk_exec_AVL_RemNodeByKey(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
 static IPTR thunk_exec_AVL_FindNode(struct M68KEmuContext *ctx, void *cpu) { return 0; }
+static IPTR thunk_exec_AVL_FindPrevNodeByKey(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+static IPTR thunk_exec_AVL_FindNextNodeByKey(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
 
 
 /* exec -30: Supervisor(A5=userFunc) -> D0
@@ -3234,9 +3243,15 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 150, thunk_exec_SuperState },
     { 156, thunk_exec_UserState },
     { 30, thunk_exec_Supervisor },
+    { 804, thunk_exec_NewStackSwap_m },
+    { 918, thunk_exec_NewCreateTaskA_m },
+    { 1056, thunk_exec_NewAddTask_m },
     { 852, thunk_exec_AVL_AddNode },
     { 858, thunk_exec_AVL_RemNodeByAddress },
-    { 864, thunk_exec_AVL_FindNode },
+    { 864, thunk_exec_AVL_RemNodeByKey },
+    { 870, thunk_exec_AVL_FindNode },
+    { 882, thunk_exec_AVL_FindPrevNodeByKey },
+    { 894, thunk_exec_AVL_FindNextNodeByKey },
     { 552, thunk_exec_OpenLibrary },
     { 408, thunk_exec_OldOpenLibrary },
     { 498, thunk_exec_OpenResource },

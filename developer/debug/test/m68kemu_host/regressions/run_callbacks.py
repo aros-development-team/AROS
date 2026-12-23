@@ -17,6 +17,7 @@ VECTORS = {
     'intuition': {'intuition': (606, 858, 912, 924)},
     'layers': {'layers': (36, 42, 186, 192, 198, 204, 216, 222, 234, 240, 270)},
     'dos': {'dos': (606, 1014), 'locale': (162,)},
+    'exec': {'exec': (804, 882, 894, 918, 1056)},
 }
 
 
@@ -37,6 +38,7 @@ def constants(root, emu):
         (inc / 'graphics/modeid.h', r'BIDTAG_(SourceID|MonitorID|DIPFMustHave|DIPFMustNotHave)'),
         (inc / 'libraries/asl.h', r'ASL_TB|ASLSM_(InitialDisplayID|PropertyFlags|PropertyMask)'),
         (inc / 'dos/dostags.h', r'NP_(Dummy|CurrentDir|ConsoleTask|ExitCode|ExitData)|SYS_\w+'),
+        (inc / 'exec/tasks.h', r'TASKTAG_(Dummy|PC|FINALPC|PRELAUNCHHOOK)'),
     )
     for path, names in headers:
         for line in path.read_text(encoding='latin-1').splitlines():
@@ -51,7 +53,9 @@ def installed(emu, library):
     registrations = dict(re.findall(
         r'strcmp\(name, "(\w+)\.library"\) == 0\) \{\s+manual = (\w+);'
         r'\s+manual_count = \2_count;', extract_function(manual, 'M68KEmu_OpenLibrary')))
-    registrations['dos'] = 'm68kemu_thunks_dos'  # registered at start
+    # These two are registered at start.
+    registrations['exec'] = 'm68kemu_thunks_exec'
+    registrations['dos'] = 'm68kemu_thunks_dos'
     tables = ((manual, registrations[library]),
               (generated, 'm68kemu_thunks_' + library + '_gen'))
     selected = {}
@@ -94,6 +98,10 @@ def prepare(root, group, out):
             path, name = table[offset]
             parts.append(extract_function(path, name))
             parts.append(f'#define {library}_{offset} {name}\n')
+        if library == 'exec':
+            # Check even the two old stubs that both answer zero.
+            for offset in range(852, 907, 6):
+                parts.append(f'#define AVL_{offset} "{table[offset][1]}"\n')
     (out / 'callback_vectors.inc').write_text(''.join(parts))
 
 

@@ -1157,7 +1157,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 90 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 96 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_dos` | dos.library | 81 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 52 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
@@ -1178,7 +1178,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 470 entries.
+The library tables together hold 476 entries.
 
 ### Handling Families
 
@@ -1250,7 +1250,8 @@ The library tables together hold 470 entries.
   (`translate_fmt_args`); flags, width, precision and `l` are accepted; the result
   is formatted into a 1024-byte buffer and copied to the `PutChData` buffer (A3).
   The `PutChProc` (A2) is not called.
-- `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode`: stubs returning 0
+- `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_RemNodeByKey`, `AVL_FindNode`,
+  `AVL_FindPrevNodeByKey`, `AVL_FindNextNodeByKey`: stubs returning 0
 
 **dos.library** (`m68kemu_thunks.c`, `m68kemu_tasks.c`)
 
@@ -1798,9 +1799,9 @@ are set through `ts->ccr_val`.
 
 ### Auto-Generated Thunk Type Translations
 
-`m68kemu_thunks_gen.c` holds 772 thunks for 17 libraries
+`m68kemu_thunks_gen.c` holds 767 thunks for 17 libraries
 (`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 23,
-datatypes 30, diskfont 3, dos 111, exec 79, expansion 22, gadtools 17, graphics
+datatypes 30, diskfont 3, dos 111, exec 74, expansion 22, gadtools 17, graphics
 167, icon 21, iffparse 40, intuition 124, keymap 4, layers 29, locale 24,
 utility 41. The generator (`m68kemu_thunkgen.py`) classifies each parameter from
 the NDK prototype:
@@ -1821,7 +1822,7 @@ Return values: the 425 names in `VOID_FUNCTIONS` return 0; the 21 functions in
 `LockPubScreen`, `CreateGadgetA`, `CreateMenusA`, ...) wrap the result with
 `shadow_create_by_name()`; a `BPTR` result goes through `m68k_bptr_out()`;
 anything else is cast to IPTR and translated by the dispatcher. `SKIP_LIBRARIES`
-(78 names) and `SKIP_FUNCTIONS` (169 names, the manually implemented and the
+(78 names) and `SKIP_FUNCTIONS` (175 names, the manually implemented and the
 private ones) are left out.
 
 ## Shadow Struct Engine
@@ -2682,7 +2683,7 @@ stub remaining installed for that level).
   Translations](#auto-generated-thunk-type-translations); without a prototype the
   generator falls back to register class (A registers are pointers, D registers
   scalars unless listed in `DPTR_OVERRIDES`)
-- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (169), `VOID_FUNCTIONS`
+- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (175), `VOID_FUNCTIONS`
   (425)
 
 ### gen_offset_extractor.py and gen_shadow_layouts.py
@@ -2995,6 +2996,11 @@ Further limitations visible in the code:
   See [Device I/O Path](#device-io-path).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
+- `NewCreateTaskA` and `NewAddTask` return NULL. Neither the entry and
+  final PCs nor `TASKTAG_PRELAUNCHHOOK` run. `NewStackSwap` returns 0
+  without switching stacks or calling the function.
+- `AVL_RemNodeByKey`, `AVL_FindPrevNodeByKey` and `AVL_FindNextNodeByKey`
+  return NULL without calling the comparator or changing the tree.
 - `AVL_AddNode`, `AVL_RemNodeByAddress`, `AVL_FindNode` return 0;
   `CloseLibrary` does nothing; `OpenResource` finds only bases that already
   have thunks.

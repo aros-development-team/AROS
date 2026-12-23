@@ -3383,3 +3383,23 @@ and the task number reply across skipped and chained items. Scan and
 date input must return zero without calling the native functions.
 Without these filters the shell receives both exit tags and
 the scan and parser doubles receive the program's hooks.
+
+## Exec task entry points and AVL comparisons
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-exec-callbacks
+make -C developer/debug/test/m68kemu_host test-exec-callbacks-sanitize
+```
+
+`run_callbacks.py exec` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The fixture passes entry, final and prelaunch addresses through both
+task creation calls. It checks the stack function, both neighbouring
+key searches and the names at all ten AVL vectors.
+Without the Exec overrides the task, stack and comparison
+doubles receive program addresses. The lookup stub also occupies the
+removal slot and its own slot is empty.

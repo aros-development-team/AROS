@@ -1675,3 +1675,14 @@ test-dos-callbacks-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)" --sanitize
 
 .PHONY: test-dos-callbacks test-dos-callbacks-sanitize
+
+# Exec task entry points and AVL comparisons.
+test: test-exec-callbacks
+
+test-exec-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)"
+
+test-exec-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)" --sanitize
+
+.PHONY: test-exec-callbacks test-exec-callbacks-sanitize
