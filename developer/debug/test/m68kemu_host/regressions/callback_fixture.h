@@ -27,7 +27,7 @@ struct M68KEmuContext
     UBYTE *mem;
     ULONG mem_size, num_handles, num_shadows;
     IPTR *handles;
-    struct { ULONG m68k_addr; APTR native_ptr; } shadow_map[1];
+    struct { ULONG m68k_addr; APTR native_ptr; } shadow_map[2];
     BOOL low_guard, trace_calls;
 };
 struct Registers { ULONG a[8], d[8]; };

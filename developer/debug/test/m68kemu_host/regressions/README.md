@@ -3340,3 +3340,27 @@ NULL shape and compositor controls, native superclass hooks and both
 alternatives to hook-only notification.
 Without the Intuition filters the window, class, shape,
 notification and decorator doubles receive the program's pointers.
+
+## Layer backfill and shape hooks
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-layers-callbacks
+make -C developer/debug/test/m68kemu_host test-layers-callbacks-sanitize
+```
+
+`run_callbacks.py layers` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The fixture checks the six constructors, both hook installers, clip
+rectangles, shape changes and pixel collection. It checks both literal
+backfill values on input and return, a native hook given back through its
+handle, a released handle, default drawing for program hooks, one of them
+at the address of an old shadow entry, and a shape
+change without a callback. A `Layer_Info` in program memory starts with
+a hook address in its `BlankHook`. The constructors must find one of the
+two literal values there, and that of a native screen must stay as it is.
+Without the layers overrides the doubles receive program hooks
+and the generated pointer conversion also changes the value one.

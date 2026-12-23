@@ -1653,3 +1653,14 @@ test-intuition-callbacks-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)" --sanitize
 
 .PHONY: test-intuition-callbacks test-intuition-callbacks-sanitize
+
+# Layer backfill and shape hooks.
+test: test-layers-callbacks
+
+test-layers-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)"
+
+test-layers-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)" --sanitize
+
+.PHONY: test-layers-callbacks test-layers-callbacks-sanitize

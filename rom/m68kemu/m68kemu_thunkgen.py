@@ -32,6 +32,12 @@ SKIP_LIBRARIES = {
 SKIP_FUNCTIONS = {
     # Intuition callbacks and retained decorator classes
     "ChangeWindowShape", "StartScreenNotifyTagList", "ChangeDecoration",
+    # Layers callbacks and literal backfill controls
+    "InstallLayerHook", "InstallLayerInfoHook", "DoHookClipRects",
+    "CreateUpfrontLayer", "CreateBehindLayer",
+    "CreateUpfrontHookLayer", "CreateBehindHookLayer",
+    "CreateUpfrontLayerTagList", "CreateBehindLayerTagList",
+    "ChangeLayerShape", "CollectPixelsLayer",
     "AddPort", "AllocMem", "AllocPooled", "AllocVec", "AllocVecPooled",
     "AvailMem", "CacheClearU", "Close", "CloseLibrary", "CloseScreen",
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",

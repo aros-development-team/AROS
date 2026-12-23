@@ -15,6 +15,7 @@ from run_bitmap_result import extract_function
 
 VECTORS = {
     'intuition': {'intuition': (606, 858, 912, 924)},
+    'layers': {'layers': (36, 42, 186, 192, 198, 204, 216, 222, 234, 240, 270)},
 }
 
 
@@ -31,6 +32,7 @@ def constants(root, emu):
         (inc / 'reaction/reaction.h', r'REACTION_Dummy'),
         (inc / 'classes/window.h', r'WINDOW_(Dummy|IDCMPHook)'),
         (inc / 'graphics/layers.h', r'LAYERS_(NO)?BACKFILL'),
+        (inc / 'graphics/layersext.h', r'LA_(Dummy|ShapeHook|BackfillHook|Hidden)'),
         (inc / 'graphics/modeid.h', r'BIDTAG_(SourceID|MonitorID|DIPFMustHave|DIPFMustNotHave)'),
         (inc / 'libraries/asl.h', r'ASL_TB|ASLSM_(InitialDisplayID|PropertyFlags|PropertyMask)'),
     )
@@ -77,6 +79,11 @@ def prepare(root, group, out):
     if group == 'intuition':
         parts.append(extract_function(manual, 'window_tags_from_m68k'))
         parts.append(extract_function(emu / 'm68kemu_boopsi.c', 'native_hook_tags'))
+
+    if group == 'layers':
+        parts += [extract_function(manual, name) for name in (
+            'rect_in', 'layer_program_hook', 'layer_backfill', 'layer_info',
+            'layer_previous', 'layer_hook_tag', 'layer_tags')]
 
     for library, offsets in VECTORS[group].items():
         table = installed(emu, library)

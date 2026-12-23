@@ -1097,7 +1097,7 @@ the program's first `OpenLibrary()` by `M68KEmu_OpenLibrary()`
    tables only
 3. one of the 17 generated libraries (`m68kemu_all_gen_libs[]`), paired with its
    manual table where one exists (intuition, graphics, gadtools, diskfont,
-   utility, icon, locale, commodities, iffparse, asl)
+   utility, icon, locale, layers, commodities, iffparse, asl)
 4. a native BOOPSI class library (`.class`, `.gadget`, `.image`;
    `m68k_open_class_library`)
 5. a 68k library already loaded from disk (re-opened through its own Open vector)
@@ -1164,6 +1164,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `m68kemu_thunks_gadtools_manual` | gadtools.library | 15 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
 | `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_layers_manual` | layers.library | 11 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_diskfont_manual` | diskfont.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_iffparse_manual` | iffparse.library | 38 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_asl_manual` | asl.library | 8 | `m68kemu_thunks.c` |
@@ -1177,7 +1178,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 457 entries.
+The library tables together hold 468 entries.
 
 ### Handling Families
 
@@ -1797,10 +1798,10 @@ are set through `ts->ccr_val`.
 
 ### Auto-Generated Thunk Type Translations
 
-`m68kemu_thunks_gen.c` holds 785 thunks for 17 libraries
+`m68kemu_thunks_gen.c` holds 774 thunks for 17 libraries
 (`m68kemu_all_gen_libs_count`): asl 8, commodities 29, cybergraphics 23,
 datatypes 30, diskfont 3, dos 112, exec 79, expansion 22, gadtools 17, graphics
-167, icon 21, iffparse 40, intuition 124, keymap 4, layers 40, locale 25,
+167, icon 21, iffparse 40, intuition 124, keymap 4, layers 29, locale 25,
 utility 41. The generator (`m68kemu_thunkgen.py`) classifies each parameter from
 the NDK prototype:
 
@@ -1820,7 +1821,7 @@ Return values: the 425 names in `VOID_FUNCTIONS` return 0; the 21 functions in
 `LockPubScreen`, `CreateGadgetA`, `CreateMenusA`, ...) wrap the result with
 `shadow_create_by_name()`; a `BPTR` result goes through `m68k_bptr_out()`;
 anything else is cast to IPTR and translated by the dispatcher. `SKIP_LIBRARIES`
-(78 names) and `SKIP_FUNCTIONS` (156 names, the manually implemented and the
+(78 names) and `SKIP_FUNCTIONS` (167 names, the manually implemented and the
 private ones) are left out.
 
 ## Shadow Struct Engine
@@ -2681,7 +2682,7 @@ stub remaining installed for that level).
   Translations](#auto-generated-thunk-type-translations); without a prototype the
   generator falls back to register class (A registers are pointers, D registers
   scalars unless listed in `DPTR_OVERRIDES`)
-- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (156), `VOID_FUNCTIONS`
+- **Skip lists**: `SKIP_LIBRARIES` (78), `SKIP_FUNCTIONS` (167), `VOID_FUNCTIONS`
   (425)
 
 ### gen_offset_extractor.py and gen_shadow_layouts.py
@@ -2870,6 +2871,30 @@ Messages the code prints mark the first group.
   backfill, and the window bridge drops `WA_SuperBitMap`. A new screen is
   cleared once whatever its backfill, since `SA_BitMap` is not passed on
   (`m68kemu_thunks.c`).
+- `InstallLayerHook`, `InstallLayerInfoHook`, `CreateUpfrontHookLayer` and
+  `CreateBehindHookLayer` use the default backfill for a program hook.
+  `CreateUpfrontLayerTagList` and `CreateBehindLayerTagList` do the same
+  for `LA_BackfillHook` and drop a program's `LA_ShapeHook`.
+  `LAYERS_BACKFILL`, `LAYERS_NOBACKFILL` and a native hook that an
+  installer returned pass unchanged, in both directions. After a program
+  hook the installers return `LAYERS_BACKFILL` as the previous hook, not
+  the program's address. A new layer whose hook is the program's own is
+  cleared, so a picture that was already in the bitmap at that place is
+  lost. With `LAYERS_NOBACKFILL` it stays.
+- A `Layer_Info` that the program allocated is used by native layers in
+  place, with the native layout, which is longer than the program's
+  structure. The layer constructors and `InstallLayerInfoHook` keep only
+  `LAYERS_BACKFILL` or `LAYERS_NOBACKFILL` in its `BlankHook` and replace
+  any other value with the default, also a native hook that an installer
+  had returned. The other fields are not checked: a program that writes to
+  them, or to memory of its own behind its structure, changes what native
+  code reads. A `Layer_Info` from `NewLayerInfo` or of a screen is native
+  and is not touched (`m68kemu_thunks.c`).
+- `DoHookClipRects` does nothing for a program hook. For any other hook
+  it gets a native copy of the program's rectangle, and the call is
+  skipped when the rectangle is not all in program memory.
+  `ChangeLayerShape` with a callback returns NULL without changing the
+  layer. `CollectPixelsLayer` does nothing.
 - `ReadArgs` accepts one live result per supplied `RDArgs`. A supplied
   source needs a readable byte at `CS_Length` for native `/F` parsing.
   AROS uses `RDA_Buffer` only with `RDAF_NOALLOC`. The bridge requires a
