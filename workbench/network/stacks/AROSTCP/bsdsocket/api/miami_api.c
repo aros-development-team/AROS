@@ -1,5 +1,5 @@
 /* Copyright (C) 2005 by Pavel Fedin.
- * Copyright (C) 2005-2026 The AROS Dev Team
+ * Copyright (C) 2005-2027 The AROS Dev Team
  */
 
 //#include <clib/debug_protos.h>
@@ -188,6 +188,10 @@ AROS_LH7(int, MiamiSysCtl,
      * the MIB OID path, e.g. { CTL_NET, PF_INET, IPPROTO_TCP, TCPCTL_STATS }.
      * Returns 0 on success or a (positive) BSD error number.
      *
+     * oldlenp may be NULL, as when a value is set and the old one not asked
+     * for: it counts as a length of 0, so a buffer without one is ENOMEM.
+     * What serves a name always gets a length to read and to write.
+     *
      * NOTE: the 7th argument (len, register D2) is a Miami-specific parameter
      * whose meaning is not yet verified against the Miami SDK autodoc.  For
      * native AROS callers the MIB name[] is a LONG array (LONG == int here),
@@ -204,7 +208,7 @@ AROS_LH7(int, MiamiSysCtl,
 
     api_lock();
     error = kern_sysctl((int *)name, (u_int)namelen, oldp,
-                        oldlenp ? &oldlen : NULL, newp, nlen);
+                        &oldlen, newp, nlen);
     api_unlock();
 
     if(oldlenp)

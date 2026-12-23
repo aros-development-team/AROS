@@ -112,6 +112,12 @@ The networks table (`db/networks`) holds each network's number in host order, as
 `getnetent(3)` and the autodoc say, read with `inet_network()`'s rules (`__inet_network()`: "10.1"
 is 0x0a01), so `getnetbyaddr(127, AF_INET)` finds `loop 127`.
 
+`MiamiSysCtl()` accepts a NULL `oldlenp`, including when setting a value without requesting
+its previous value. Each MIB handler receives a valid local length, initialized to zero when
+the caller supplies none. An output buffer without a length returns `ENOMEM` and remains
+untouched. The caller's length is updated only when `oldlenp` is non-NULL; MIB values retain
+their native ABI representation.
+
 ### 3.2 Concurrency and synchronization
 
 The AmiTCP model had **two serialising locks**: one that every API call held for its whole

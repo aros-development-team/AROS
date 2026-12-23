@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     CUnit tests for the net.inet.tcp knobs MiamiSysCtl() reads and sets
     (the 4.4BSD sysctl() MIB): each has its default, takes a new value and
@@ -196,6 +196,40 @@ void testSYSCTL_UNKNOWN(void)
     CU_ASSERT_EQUAL(tcpctl(TCPCTL_MAXID + 20, &v, NULL), ENOPROTOOPT);
 }
 
+/* Set without asking for the old value, as sysctl(name, 4, NULL, NULL, &v,
+ * sizeof(v)): the length may be NULL. A buffer needs one: ENOMEM, and nothing
+ * is written there. For an int, one whose value is checked and a structure. */
+void testSYSCTL_NOLENGTH(void)
+{
+    static const struct { int leaf; LONG dflt, other; } knobs[] = {
+        { TCPCTL_PMTUD, 1, 0 }, { TCPCTL_RACK, 1, 0 }
+    };
+    LONG name[4] = { CTL_NET, PF_INET, IPPROTO_TCP, 0 }, v, old;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        name[3] = knobs[i].leaf;
+        v = knobs[i].other;
+        CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, NULL, NULL, &v, sizeof(v), 0), 0);
+        CU_ASSERT_EQUAL(tcpctl(knobs[i].leaf, &old, NULL), 0);
+        CU_ASSERT_EQUAL(old, knobs[i].other);
+        v = knobs[i].dflt;
+        CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, NULL, NULL, &v, sizeof(v), 0), 0);
+        old = 0x5a5a5a5a;
+        CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, &old, NULL, NULL, 0, 0), ENOMEM);
+        CU_ASSERT_EQUAL(old, 0x5a5a5a5a);
+        CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, NULL, NULL, NULL, 0, 0), 0);
+        CU_ASSERT_EQUAL(tcpctl(knobs[i].leaf, &old, NULL), 0);
+        CU_ASSERT_EQUAL(old, knobs[i].dflt);
+    }
+    name[3] = TCPCTL_STATS;
+    CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, NULL, NULL, NULL, 0, 0), 0);
+    CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, &old, NULL, NULL, 0, 0), ENOMEM);
+    CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, NULL, NULL, &v, sizeof(v), 0), EPERM);
+    name[3] = TCPCTL_MAXID + 20;
+    CU_ASSERT_EQUAL(MiamiSysCtl(name, 4, NULL, NULL, &v, sizeof(v), 0), ENOPROTOOPT);
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -229,6 +263,7 @@ int main(void)
         !CU_add_test(p, "net.inet.tcp.minmss", testSYSCTL_MINMSS) ||
         !CU_add_test(p, "net.inet.tcp.tlp", testSYSCTL_TLP) ||
         !CU_add_test(p, "net.inet.tcp.rack", testSYSCTL_RACK) ||
+        !CU_add_test(p, "without a length", testSYSCTL_NOLENGTH) ||
         !CU_add_test(p, "an unknown leaf is refused", testSYSCTL_UNKNOWN))
     {
         CU_cleanup_registry();
