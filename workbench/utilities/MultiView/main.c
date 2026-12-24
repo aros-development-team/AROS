@@ -204,7 +204,8 @@ static void CloseLibs(void)
 
 /*
  * Maps parsed CLI options from args into filename, input-source flags,
- * font selection, clipboard unit, window coordinates and public-screen name.
+ * font selection, clipboard unit, window type and coordinates, and
+ * public-screen name.
  * CLIPBOARD, BOOKMARK and WINDOW modes disable the initial file requester and
  * are mutually exclusive; if several switches are supplied, WINDOW wins over
  * BOOKMARK, and BOOKMARK over CLIPBOARD. An explicit filename is not cleared
@@ -270,6 +271,9 @@ static void GetArguments(IPTR *args)
     if (args[ARG_SCREEN])
         viewwin.separate_screen = TRUE;
 
+    if (args[ARG_BACKDROP])
+        viewwin.backdrop = TRUE;
+
     if (args[ARG_PUBSCREEN])
         viewwin.pubscreen = (STRPTR)args[ARG_PUBSCREEN];
 }
@@ -334,6 +338,9 @@ static void GetFileToolTypes(STRPTR fname)
         
         if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"SCREEN"))
             viewwin.separate_screen = TRUE;
+
+        if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"BACKDROP"))
+            viewwin.backdrop = TRUE;
 
         if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"PUBSCREEN"))
             viewwin.pubscreen = (STRPTR)strdup(s);

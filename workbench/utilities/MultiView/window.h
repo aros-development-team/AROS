@@ -50,6 +50,7 @@ struct ViewWindow
     BOOL                sizechanged;            /* normalbox is valid */
 
     STRPTR              pubscreen;
+    BOOL                backdrop;               /* open a backdrop window */
     BOOL                separate_screen;        /* open the window on an own screen */
     BOOL                switchscreen;           /* user wants to toggle separate_screen */
     struct Screen      *ownscr;                 /* own screen or NULL, if on a public screen */

@@ -275,7 +275,9 @@ static void AddDTOToWin(struct ViewWindow *vw)
  * Creates the MultiView window with its datatype, menus, scroll gadgets
  * and configured geometry. Without datatype object the window is empty and
  * by default fills the screen below the title bar. On AROS it offers the
- * iconify title gadget only when an icon object is available. Registers a
+ * iconify title gadget only when an icon object is available. A backdrop
+ * window stays behind all other windows and can't be moved, sized or
+ * iconified by the user, so it has only a close gadget. Registers a
  * Workbench AppWindow and sets the event-loop signal masks; creation
  * failures enter Cleanup.
  */
@@ -322,11 +324,12 @@ static void MakeWindow(struct ViewWindow *vw)
                             WA_Title            , (IPTR)( vo->dto ? (STRPTR)vo->objnamebuffer
                                                                   : (STRPTR)"MultiView" ),
                             WA_CloseGadget      , TRUE                  ,
-                            WA_DepthGadget      , TRUE                  ,
-                            WA_DragBar          , TRUE                  ,
-                            WA_SizeGadget       , TRUE                  ,
+                            WA_Backdrop         , vw->backdrop          ,
+                            WA_DepthGadget      , !vw->backdrop         ,
+                            WA_DragBar          , !vw->backdrop         ,
+                            WA_SizeGadget       , !vw->backdrop         ,
 #ifdef __AROS__
-                            WA_ExtraGadget_Iconify, vw->iconifydiskobject != NULL,
+                            WA_ExtraGadget_Iconify, vw->iconifydiskobject != NULL && !vw->backdrop,
 #endif
                             WA_Activate         , TRUE                  ,
                             WA_SimpleRefresh    , TRUE                  ,
