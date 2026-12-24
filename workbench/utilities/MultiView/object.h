@@ -77,6 +77,7 @@ struct ViewObject
     BOOL                text_wordwrap;
 
     BOOL                immediate;              /* play sounds and animations after loading */
+    BOOL                repeat;                 /* play them in a loop */
 
     STRPTR              exportcmd;              /* NULL disables the export menu item */
 };

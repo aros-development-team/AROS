@@ -281,6 +281,7 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
                                     GA_ID         , 1000           ,
                                     DTA_SourceType, DTST_CLIPBOARD ,
                                     DTA_TextAttr  , (IPTR)&vo->textattr,
+                                    vo->repeat ? DTA_Repeat : TAG_IGNORE, TRUE,
                                     TAG_DONE);
 
         }
@@ -289,6 +290,7 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
              vo->dto = NewDTObject(vo->filename, ICA_TARGET      , (IPTR)vo->model_obj,
                                     GA_ID           , 1000           ,
                                     DTA_TextAttr    , (IPTR)&vo->textattr,
+                                    vo->repeat ? DTA_Repeat : TAG_IGNORE, TRUE,
                                     TAG_DONE);
         }
         D(bug("[MultiView] NewDTObject returned %x\n", vo->dto));
