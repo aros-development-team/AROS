@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -218,8 +218,7 @@ static BOOL setvar_write(CONST_STRPTR path, CONST_STRPTR buffer, LONG size, stru
             
             CopyMem(buffer, lv->lv_Value, lv->lv_Len);
 
-            if (flags & GVF_LOCAL_ONLY)
-                return DOSTRUE;
+            return DOSTRUE;
         } /* set a local variable */
         
         /* Ok, try and set a global variable. */

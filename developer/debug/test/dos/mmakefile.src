@@ -61,6 +61,7 @@ FILES := \
     setfiledate \
     setenv \
     setfilesize \
+    setvar \
     strtodate \
     strtolong \
     systempriority \
