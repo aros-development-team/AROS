@@ -38,11 +38,11 @@
 #define MIAMILIBNAME    "miami.library"
 
 #define VERSION         5
-#define REVISION        62
-#define DATE            "23.12.2026"
-#define VERS            SOCLIBNAME "5.62"
+#define REVISION        63
+#define DATE            "31.12.2026"
+#define VERS            SOCLIBNAME "5.63"
 #define VSTRING         SOCLIBNAME STR(VERSION) "." STR(REVISION) "(" DATE ")"
-#define VERSTAG         "\0$VER: " SOCLIBNAME " 5.62 (" DATE ")"
+#define VERSTAG         "\0$VER: " SOCLIBNAME " 5.63 (" DATE ")"
 
 #define MIAMI_VERSION   13
 #define MIAMI_REVISION  12
@@ -54,5 +54,5 @@
 #define ROADSHOWSTR     ""
 #endif
 
-#define STACK_RELEASE   "AROSTCP " ROADSHOWSTR "kernel v0.100 " CPU_TYPE " (" DATE ")"
+#define STACK_RELEASE   "AROSTCP " ROADSHOWSTR "kernel v0.101 " CPU_TYPE " (" DATE ")"
 
