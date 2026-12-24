@@ -52,6 +52,8 @@
 
 #define NUM_ARGS        21
 
+#define BOOKMARK_FILE   "ENV:MultiView.bookmark"
+
 /*********************************************************************************************/
 
 static struct libinfo
@@ -80,6 +82,7 @@ static struct ViewWindow viewwin = { .vo = &viewobj };
 static struct RDArgs    *myargs;
 static BOOL             bRequester = TRUE;
 static BOOL             bWindow = FALSE;
+static BOOL             bBookmark = FALSE;
 
 /* Intuition's ScreenNotify */
 static struct MsgPort   *isnport;
@@ -202,9 +205,10 @@ static void CloseLibs(void)
 /*
  * Maps parsed CLI options from args into filename, input-source flags,
  * font selection, clipboard unit, window coordinates and public-screen name.
- * Clipboard and WINDOW modes disable the initial file requester and are
- * mutually exclusive; WINDOW wins if both switches are supplied. An explicit
- * filename is not cleared by this routine.
+ * CLIPBOARD, BOOKMARK and WINDOW modes disable the initial file requester and
+ * are mutually exclusive; if several switches are supplied, WINDOW wins over
+ * BOOKMARK, and BOOKMARK over CLIPBOARD. An explicit filename is not cleared
+ * by this routine.
  */
 static void GetArguments(IPTR *args)
 {
@@ -221,11 +225,21 @@ static void GetArguments(IPTR *args)
         viewobj.clipboard = TRUE;
         bRequester = FALSE; /* Mutually Exclusive options */
         bWindow    = FALSE; /* Mutually Exclusive options */
+        bBookmark  = FALSE; /* Mutually Exclusive options */
+    }
+
+    if (args[ARG_BOOKMARK]) /* Start with the bookmark file */
+    {
+        bBookmark  = TRUE;
+        bRequester = FALSE; /* Mutually Exclusive options */
+        bWindow    = FALSE; /* Mutually Exclusive options */
+        viewobj.clipboard = FALSE; /* Mutually Exclusive options */
     }
 
     if (args[ARG_WINDOW]) /* Start with empty Window with no input */
     {
         bWindow    = TRUE;
+        bBookmark  = FALSE; /* Mutually Exclusive options */
         bRequester = FALSE; /* Mutually Exclusive options */
         viewobj.clipboard = FALSE; /* Mutually Exclusive options */
     }
@@ -296,11 +310,21 @@ static void GetFileToolTypes(STRPTR fname)
             viewobj.clipboard = TRUE;
             bRequester = FALSE; /* Mutually Exclusive options */
             bWindow    = FALSE; /* Mutually Exclusive options */
+            bBookmark  = FALSE; /* Mutually Exclusive options */
+        }
+
+        if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"BOOKMARK"))
+        {
+            bBookmark  = TRUE;
+            bRequester = FALSE; /* Mutually Exclusive options */
+            bWindow    = FALSE; /* Mutually Exclusive options */
+            viewobj.clipboard = FALSE; /* Mutually Exclusive options */
         }
 
         if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"WINDOW"))
         {
             bWindow    = TRUE;
+            bBookmark  = FALSE; /* Mutually Exclusive options */
             bRequester = FALSE; /* Mutually Exclusive options */
             viewobj.clipboard = FALSE; /* Mutually Exclusive options */
         }
@@ -576,6 +600,9 @@ int main(int argc, char **argv)
         }
         GetArguments(args);
     }
+
+    if (!viewobj.filename && bBookmark)
+        viewobj.filename = BOOKMARK_FILE;
 
     /* if running with no filename, then maybe bring up a requester */
     if (!viewobj.filename && bRequester && !bWindow && !viewobj.clipboard)
