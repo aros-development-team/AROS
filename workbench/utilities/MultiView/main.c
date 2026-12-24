@@ -552,8 +552,11 @@ int main(int argc, char **argv)
     if (!viewobj.filename &&!bWindow && !viewobj.clipboard)
         Cleanup(NULL);
 
-    InitIScreenNotify();
+    /* The window must be opened before screen notification is started. If the
+       Workbench screen isn't open yet, LockPubScreen() opens it, and Intuition
+       would wait for our reply to SNOTIFY_AFTER_OPENWB: a deadlock. */
     InitWin(&viewwin);
+    InitIScreenNotify();
 
     HandleAll();
     Cleanup(NULL);
