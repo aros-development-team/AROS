@@ -50,7 +50,10 @@ struct ViewWindow
     BOOL                sizechanged;            /* normalbox is valid */
 
     STRPTR              pubscreen;
-    struct Screen      *scr;
+    BOOL                separate_screen;        /* open the window on an own screen */
+    BOOL                switchscreen;           /* user wants to toggle separate_screen */
+    struct Screen      *ownscr;                 /* own screen or NULL, if on a public screen */
+    struct Screen      *scr;                    /* the screen of the window */
     struct DrawInfo    *dri;
     APTR                vi;
 
@@ -87,6 +90,7 @@ struct ViewWindow
 
 void InitWin(struct ViewWindow *vw);
 void WinCleanup(struct ViewWindow *vw);
+void SwitchScreen(struct ViewWindow *vw);
 
 #ifdef __AROS__
 void InitIconify(struct ViewWindow *vw);

@@ -284,6 +284,8 @@ void SetMenuFlags(struct ViewWindow *vw)
     ChangeItemState( vw->menus, MSG_MEN_EDIT_SELECTALL, vo->supports_selectall );
     ChangeItemState( vw->menus, MSG_MEN_EDIT_CLEARSELECTED, vo->supports_clearselected );
 
+    SetItemChecked( vw->menus, MSG_MEN_WINDOW_SEPSCREEN, vw->separate_screen );
+
     item = FindMenuItem(vw->menus, MSG_MEN_SETTINGS);       /* Search last menu, then append dt group dependent menu */
     menu = (struct Menu *)item;
     if (menu)

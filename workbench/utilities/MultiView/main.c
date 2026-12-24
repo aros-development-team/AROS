@@ -92,6 +92,7 @@ static jmp_buf          exit_buf;
 
 static void CloseLibs(void);
 static void FreeArguments(void);
+static void EndIScreenNotify(void);
 
 /*********************************************************************************************/
 
@@ -134,24 +135,11 @@ void OutputMessage(CONST_STRPTR msg)
  */
 void Cleanup(CONST_STRPTR msg)
 {
-    struct ScreenNotifyMessage *snmsg;
-
     D(bug("[MultiView] %s()\n", __func__));
 
     OutputMessage(msg);
 
-    while (!EndScreenNotify (isnstarted))
-        Delay (10);
-    
-    if (isnport)
-    {
-        while ((snmsg = (struct ScreenNotifyMessage *) GetMsg (isnport)))
-        {
-            ReplyMsg((struct Message *)snmsg);
-        }
-        DeleteMsgPort(isnport);
-    }
-
+    EndIScreenNotify();
     WinCleanup(&viewwin);
 #ifdef __AROS__
     CloseIconify(&viewwin);
@@ -264,6 +252,9 @@ static void GetArguments(IPTR *args)
     if (args[ARG_WINDOWHEIGHT])
         viewwin.wincoords.MaxY = *(LONG *)args[ARG_WINDOWHEIGHT];
 
+    if (args[ARG_SCREEN])
+        viewwin.separate_screen = TRUE;
+
     if (args[ARG_PUBSCREEN])
         viewwin.pubscreen = (STRPTR)args[ARG_PUBSCREEN];
 }
@@ -316,6 +307,9 @@ static void GetFileToolTypes(STRPTR fname)
         if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"CLIPUNIT"))
             viewobj.clipunit = (APTR)(IPTR)atoi(s);
         
+        if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"SCREEN"))
+            viewwin.separate_screen = TRUE;
+
         if (s = (char *)FindToolType((CONST STRPTR *)toolarray,"PUBSCREEN"))
             viewwin.pubscreen = (STRPTR)strdup(s);
 
@@ -359,6 +353,10 @@ static void FreeArguments(void)
  * Creates the screen-notification message port and requests callbacks
  * before Workbench screen closure and after reopening. Sets isnmask only
  * when the subscription succeeds; port creation failure enters Cleanup.
+ *
+ * Must not be active while we lock a public screen. If the Workbench screen
+ * isn't open yet, LockPubScreen() opens it, and Intuition would wait for our
+ * reply to SNOTIFY_AFTER_OPENWB: a deadlock.
  */
 static void InitIScreenNotify(void)
 {
@@ -376,6 +374,37 @@ static void InitIScreenNotify(void)
                                              TAG_END                               )) )
     {
         isnmask = 1L << isnport->mp_SigBit;
+    }
+}
+
+/*********************************************************************************************/
+
+/*
+ * Ends screen notification and deletes its message port. Does nothing if
+ * it isn't active.
+ */
+static void EndIScreenNotify(void)
+{
+    struct Message *msg;
+
+    D(bug("[MultiView] %s()\n", __func__));
+
+    /* Fails as long as Intuition is waiting for our reply */
+    while (!EndScreenNotify(isnstarted))
+    {
+        while ((msg = GetMsg(isnport)))
+            ReplyMsg(msg);
+        Delay(10);
+    }
+    isnstarted = NULL;
+    isnmask = 0;
+
+    if (isnport)
+    {
+        while ((msg = GetMsg(isnport)))
+            ReplyMsg(msg);
+        DeleteMsgPort(isnport);
+        isnport = NULL;
     }
 }
 
@@ -401,7 +430,8 @@ static void HandleIScreenNotify(void)
         {
             case SNOTIFY_BEFORE_CLOSEWB:
                 D(bug("[Multiview] received isn before close WB msg\n"));
-                if (viewwin.win)
+                /* a window on our own screen isn't affected */
+                if (viewwin.win && !viewwin.ownscr)
                 {
                     WinCleanup(&viewwin);
                 }
@@ -445,6 +475,15 @@ static void HandleAll(void)
 
         HandleAppMessages(&viewwin);
         quit = HandleWindowMessages(&viewwin);
+
+        while (viewwin.switchscreen && !quit)
+        {
+            EndIScreenNotify();
+            SwitchScreen(&viewwin);
+            InitIScreenNotify();
+
+            quit = HandleWindowMessages(&viewwin);
+        }
     }
 }
 
@@ -552,9 +591,7 @@ int main(int argc, char **argv)
     if (!viewobj.filename &&!bWindow && !viewobj.clipboard)
         Cleanup(NULL);
 
-    /* The window must be opened before screen notification is started. If the
-       Workbench screen isn't open yet, LockPubScreen() opens it, and Intuition
-       would wait for our reply to SNOTIFY_AFTER_OPENWB: a deadlock. */
+    /* The window must be opened first, see InitIScreenNotify() */
     InitWin(&viewwin);
     InitIScreenNotify();
 

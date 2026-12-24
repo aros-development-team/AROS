@@ -28,14 +28,33 @@
 /*********************************************************************************************/
 
 /*
- * Locks the selected public screen and obtains its DrawInfo and GadTools
- * VisualInfo. Failure to obtain any required resource enters Cleanup.
+ * Opens an own screen if requested, otherwise locks the selected public
+ * screen. If the own screen can't be opened, the public screen is used.
+ * Obtains DrawInfo and GadTools VisualInfo of the screen. Failure to obtain
+ * any required resource enters Cleanup.
  */
 static void GetVisual(struct ViewWindow *vw)
 {
     D(bug("[MultiView] %s()\n", __func__));
 
-    vw->scr = LockPubScreen((CONST_STRPTR)vw->pubscreen);
+    if (vw->separate_screen)
+    {
+        vw->ownscr = OpenScreenTags(NULL, SA_LikeWorkbench  , TRUE              ,
+                                          SA_Type           , CUSTOMSCREEN      ,
+                                          SA_Title          , (IPTR)"MultiView" ,
+                                          SA_SharePens      , TRUE              ,
+                                          TAG_DONE);
+        if (!vw->ownscr)
+        {
+            OutputMessage("Can't open screen!");
+            vw->separate_screen = FALSE;
+        }
+    }
+
+    if (vw->ownscr)
+        vw->scr = vw->ownscr;
+    else
+        vw->scr = LockPubScreen((CONST_STRPTR)vw->pubscreen);
     if (!vw->scr) Cleanup(MSG(MSG_CANT_LOCK_SCR));
 
     vw->dri = GetScreenDrawInfo(vw->scr);
@@ -48,8 +67,9 @@ static void GetVisual(struct ViewWindow *vw)
 /*********************************************************************************************/
 
 /*
- * Releases the GadTools VisualInfo and DrawInfo, then unlocks the screen
- * acquired by GetVisual when their corresponding pointers are non-NULL.
+ * Releases the GadTools VisualInfo and DrawInfo, then closes the own screen
+ * or unlocks the public screen acquired by GetVisual. The datatype object must
+ * already be disposed, because it may hold pens of the screen.
  */
 static void FreeVisual(struct ViewWindow *vw)
 {
@@ -57,11 +77,15 @@ static void FreeVisual(struct ViewWindow *vw)
 
     if (vw->vi)  FreeVisualInfo(vw->vi);
     if (vw->dri) FreeScreenDrawInfo(vw->scr, vw->dri);
-    if (vw->scr) UnlockPubScreen(NULL, vw->scr);
+    if (vw->ownscr)
+        CloseScreen(vw->ownscr);
+    else if (vw->scr)
+        UnlockPubScreen(NULL, vw->scr);
 
     vw->vi = NULL;
     vw->dri = NULL;
     vw->scr = NULL;
+    vw->ownscr = NULL;
 }
 
 /*********************************************************************************************/
@@ -290,7 +314,9 @@ static void MakeWindow(struct ViewWindow *vw)
     if (minheight < 6 * vw->scr->BarHeight)
         minheight = 6 * vw->scr->BarHeight;
 
-    vw->win = OpenWindowTags(0, WA_PubScreen        , (IPTR)vw->scr             ,
+    vw->win = OpenWindowTags(0,
+              ( vw->ownscr ? WA_CustomScreen
+                          : WA_PubScreen )      , (IPTR)vw->scr         ,
                             WA_Title            , (IPTR)vo->objnamebuffer   ,
                             WA_CloseGadget      , TRUE                  ,
                             WA_DepthGadget      , TRUE                  ,
@@ -374,19 +400,15 @@ static void KillWindow(struct ViewWindow *vw)
 /*********************************************************************************************/
 
 /*
- * Recreates the font, datatype notification objects, current datatype,
- * screen visuals, gadgets, menus and window. Applies current datatype
- * settings and initial picture fitting.
+ * Creates screen visuals, gadgets, menus and window for the current datatype
+ * object. Applies current datatype settings and initial picture fitting.
  */
-void InitWin(struct ViewWindow *vw)
+static void OpenView(struct ViewWindow *vw)
 {
     struct ViewObject *vo = vw->vo;
 
     D(bug("[MultiView] %s()\n", __func__));
 
-    LoadFont(vo);
-    MakeICObjects(vo);
-    OpenDTO(vo, NULL);
     GetVisual(vw);
     MakeGadgets(vw);
     MakeMenus(vw);
@@ -405,9 +427,10 @@ void InitWin(struct ViewWindow *vw)
 /*
  * Remembers window coordinates, preserving the saved normal geometry after a
  * menu-driven size change. Unregisters AppWindow/AppIcon objects before
- * replying to pending app messages and releasing window resources.
+ * replying to pending app messages and releasing window resources. Disposes
+ * the datatype object before the screen is closed or unlocked.
  */
-void WinCleanup(struct ViewWindow *vw)
+static void CloseView(struct ViewWindow *vw)
 {
     D(bug("[MultiView] %s()\n", __func__));
 
@@ -452,10 +475,75 @@ void WinCleanup(struct ViewWindow *vw)
     vw->winmask = 0;
     KillMenus(vw);
     KillGadgets(vw);
-    FreeVisual(vw);
     CloseDTO(vw->vo, vw->win);
+    FreeVisual(vw);
+}
+
+/*********************************************************************************************/
+
+/*
+ * Recreates the font, datatype notification objects, current datatype,
+ * and the window with everything it needs.
+ */
+void InitWin(struct ViewWindow *vw)
+{
+    struct ViewObject *vo = vw->vo;
+
+    D(bug("[MultiView] %s()\n", __func__));
+
+    LoadFont(vo);
+    MakeICObjects(vo);
+    OpenDTO(vo, NULL);
+    OpenView(vw);
+}
+
+/*********************************************************************************************/
+
+/*
+ * Releases everything created by InitWin().
+ */
+void WinCleanup(struct ViewWindow *vw)
+{
+    D(bug("[MultiView] %s()\n", __func__));
+
+    CloseView(vw);
     KillICObjects(vw->vo);
     KillFont(vw->vo);
+}
+
+/*********************************************************************************************/
+
+/*
+ * Moves the display from the public screen to an own screen or back. The
+ * datatype object is created anew, because objects can keep resources of the
+ * screen they were shown on. If that fails, nothing is changed.
+ * Must not be called while a message of the window is still unreplied, or
+ * while screen notification is active, see InitIScreenNotify().
+ */
+void SwitchScreen(struct ViewWindow *vw)
+{
+    struct ViewObject *vo = vw->vo;
+    Object *newdto;
+
+    D(bug("[MultiView] %s()\n", __func__));
+
+    vw->switchscreen = FALSE;
+
+    if (!ReloadDTO(vo, vw->win))
+    {
+        SetMenuFlags(vw); /* restore checkmark */
+        DisplayBeep(vw->scr);
+        return;
+    }
+
+    /* The new object isn't attached to the old window. Hide it from CloseView(). */
+    newdto = vo->dto;
+    vo->dto = NULL;
+    CloseView(vw);
+    vo->dto = newdto;
+
+    vw->separate_screen = !vw->separate_screen;
+    OpenView(vw);
 }
 
 /*********************************************************************************************/
@@ -469,8 +557,14 @@ void WinCleanup(struct ViewWindow *vw)
 static void LoadObject(struct ViewWindow *vw)
 {
     struct ViewObject *vo = vw->vo;
+    BOOL clipboard = vo->clipboard;
 
-    if (!OpenDTO(vo, vw->win)) return;
+    vo->clipboard = FALSE;
+    if (!OpenDTO(vo, vw->win))
+    {
+        vo->clipboard = clipboard;
+        return;
+    }
 
     AddDTOToWin(vw);
     SetWindowTitles(vw->win, vo->objnamebuffer, (UBYTE *)~0);
@@ -741,6 +835,9 @@ static void IconifyWindow(struct ViewWindow *vw)
         return;
     }
     vw->iconified = TRUE;
+
+    /* the icon is on the Workbench */
+    if (vw->ownscr) ScreenToBack(vw->ownscr);
 }
 
 /*
@@ -1035,7 +1132,9 @@ static BOOL HandleMenuItem(struct ViewWindow *vw, struct MenuItem *item)
             break;
 
         case MSG_MEN_WINDOW_SEPSCREEN:
-            OutputMessage(not_supported);
+            /* The window can't be closed while its message is processed.
+               The main loop calls SwitchScreen(). */
+            vw->switchscreen = ((item->Flags & CHECKED) != 0) != (vw->separate_screen != 0);
             break;
 
         case MSG_MEN_WINDOW_MINIMIZE:
@@ -1186,7 +1285,8 @@ static void HandleIDCMPUpdate(struct ViewWindow *vw, struct TagItem *tags)
 /*
  * Handles all pending Intuition messages of the window. Messages are replied
  * to after processing their data; the AROS iconify gadget is acted on after
- * the reply. Returns TRUE if the program should quit.
+ * the reply. Stops early if the screen has to be switched. Returns TRUE if
+ * the program should quit.
  */
 BOOL HandleWindowMessages(struct ViewWindow *vw)
 {
@@ -1195,7 +1295,7 @@ BOOL HandleWindowMessages(struct ViewWindow *vw)
     UWORD                men;
     BOOL                 quit = FALSE;
 
-    while ((vw->win) && (msg = (struct IntuiMessage *)GetMsg(vw->win->UserPort)))
+    while (!vw->switchscreen && (vw->win) && (msg = (struct IntuiMessage *)GetMsg(vw->win->UserPort)))
     {
 #ifdef __AROS__
         BOOL doiconify = FALSE;

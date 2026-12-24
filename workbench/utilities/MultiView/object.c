@@ -255,7 +255,7 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
     {
         D(bug("[MultiView] calling NewDTObject\n"));
 
-        if (!old_dto && vo->clipboard)
+        if (vo->clipboard)
         {
             vo->dto = NewDTObject(vo->clipunit, ICA_TARGET    , (IPTR)vo->model_obj,
                                     GA_ID         , 1000           ,
@@ -444,6 +444,28 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
     D(bug("[MultiView] %s: finished\n", __func__));
 
     return TRUE;
+}
+
+/*********************************************************************************************/
+
+/*
+ * Replaces the current object by a new one from the same source. Same result
+ * as OpenDTO().
+ */
+BOOL ReloadDTO(struct ViewObject *vo, struct Window *win)
+{
+    STRPTR name = NULL;
+
+    D(bug("[MultiView] %s()\n", __func__));
+
+    /* vo->filename may already be something else, e.g. the name of a saved file */
+    if (!vo->clipboard && GetDTAttrs(vo->dto, DTA_Name, (IPTR)&name, TAG_DONE) && name)
+    {
+        strncpy(vo->filenamebuffer, name, 299);
+        vo->filename = vo->filenamebuffer;
+    }
+
+    return OpenDTO(vo, win);
 }
 
 /*********************************************************************************************/

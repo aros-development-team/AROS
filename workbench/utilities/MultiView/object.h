@@ -21,7 +21,7 @@ struct ViewObject
     STRPTR              filename;
     UBYTE               filenamebuffer[300];
     UBYTE               objnamebuffer[300];     /* used as window title */
-    BOOL                clipboard;              /* read first object from clipboard */
+    BOOL                clipboard;              /* read object from clipboard */
     APTR                clipunit;
 
     /* font used by text datatypes */
@@ -90,6 +90,7 @@ void ConnectScrollers(struct ViewObject *vo, Object *vert, Object *horiz);
 
 /* 'win' is the window the object is attached to. It may be NULL in OpenDTO() and CloseDTO(). */
 BOOL OpenDTO(struct ViewObject *vo, struct Window *win);
+BOOL ReloadDTO(struct ViewObject *vo, struct Window *win);
 void CloseDTO(struct ViewObject *vo, struct Window *win);
 
 ULONG DoTrigger(struct ViewObject *vo, struct Window *win, ULONG what);
