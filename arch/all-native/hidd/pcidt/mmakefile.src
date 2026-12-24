@@ -3,7 +3,7 @@ include $(SRCDIR)/config/aros.cfg
 #
 # PCI host bridge driver for machines described by a device tree.
 #
-# The PC's driver finds its bridges through ACPI; a RISC-V board
+# The PC's driver finds its bridges through ACPI; a device-tree board
 # generally has none, so the same job is done from the FDT.
 #
 # It covers both flat ECAM bridges - what every virtual machine
@@ -21,7 +21,7 @@ USER_CPPFLAGS := \
                -D__OOP_NOMETHODBASES__ \
                -D__INLINE_ACPICA_STACKCALL__
 
-USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+USER_INCLUDES := -I$(SRCDIR)/arch/all-native/linklibs/fdt/include
 
 # A kickstart module cannot auto-open stdc.library, so anything it needs
 # from libc has to come from the static one at link time

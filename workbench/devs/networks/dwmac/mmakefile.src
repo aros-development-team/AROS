@@ -9,7 +9,7 @@ include $(SRCDIR)/config/aros.cfg
 
 FILES := dwmac_dt dwmac_hw dwmac_unit dwmac_unit_hw dwmac_gmac3 dwmac_handler
 
-USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+USER_INCLUDES := -I$(SRCDIR)/arch/all-native/linklibs/fdt/include
 
 USER_LDFLAGS := -static
 
