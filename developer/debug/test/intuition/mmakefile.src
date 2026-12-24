@@ -18,6 +18,7 @@ FILES := \
     compwindow \
     planescreens \
     pointerpos \
+    screenmouse \
     scrollerwin \
     compflicker \
     windowinputregion \
