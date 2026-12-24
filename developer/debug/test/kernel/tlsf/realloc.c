@@ -85,6 +85,36 @@ static void expect_free(struct MemHeaderExt *mhe, IPTR expected)
     assert(mhe->mhe_MemHeader.mh_Free == actual);
 }
 
+/* No memory fits these requests, so they must fail and leave the pool as it is */
+static void test_too_large(void)
+{
+    const IPTR top = (IPTR)1 << (MAX_FLI - 1);
+    const IPTR sizes[] =
+    {
+        MAX_ALLOC_SIZE - 1, MAX_ALLOC_SIZE, MAX_ALLOC_SIZE + 1,
+        top, top + 16, 2 * top - 1, 2 * top, 2 * top + 16, 4 * top + 16, 1024 * top + 16,
+        ~(IPTR)0 / 2 + 17, ~(IPTR)0 - (~(IPTR)0 >> 7), ~(IPTR)0 - 16, ~(IPTR)0, 0
+    };
+    _Alignas(SIZE_ALIGN) UBYTE region[REGION_SIZE] = {0};
+    struct MemHeaderExt *mhe = (void *)region;
+    krnCreateTLSFMemHeader(NULL, 0, region, sizeof(region), MEMF_ANY);
+    IPTR initial = tlsf_avail(mhe, 0);
+    int fl, sl;
+
+    /* The largest size uses the last list, one byte more would be behind it */
+    IPTR size = MAX_ALLOC_SIZE;
+    MAPPING_SEARCH(&size, &fl, &sl);
+    assert(size == MAX_ALLOC_SIZE && fl == REAL_FLI - 1 && sl == MAX_SLI - 1);
+
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
+    {
+        APTR ptr = tlsf_malloc(mhe, sizes[i], NULL);
+        assert(!ptr);
+        expect_free(mhe, initial);
+    }
+    tlsf_destroy(mhe);
+}
+
 static void test_grow(IPTR amount, IPTR actual_growth)
 {
     _Alignas(SIZE_ALIGN) UBYTE region[REGION_SIZE] = {0};
@@ -263,6 +293,9 @@ int main(void)
 {
     const IPTR header = ROUNDUP(sizeof(hdr_t));
     const IPTR min_block = ROUNDUP(sizeof(bhdr_t));
+
+    test_too_large();
+    puts("TLSF size limit passed");
 
     for (int busy = 0; busy <= 1; ++busy)
     {
