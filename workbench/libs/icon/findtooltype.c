@@ -21,7 +21,9 @@
 
 /*  FUNCTION
         Finds the supplied typeName inside the given toolTypeArray.
-        Search is case-insensitive.
+        Search is case-insensitive. The whole name must match, i.e. it must be
+        followed by '=' or the end of the string. For example "CLI" doesn't
+        match the tooltype "CLIPBOARD".
 
     INPUTS
         toolTypeArray  -  pointer to an array of tooltype strings.
@@ -60,8 +62,11 @@
         /* case insensitive compare */
         if (!Strnicmp (*toolTypeArray, typeName, typenamelen) )
         {
-            if ( (*toolTypeArray)[typenamelen] == '=') typenamelen++;
-            return (*toolTypeArray + typenamelen);
+            /* the name must not be just the beginning of a longer one */
+            if ( (*toolTypeArray)[typenamelen] == '=')
+                return (*toolTypeArray + typenamelen + 1);
+            if ( (*toolTypeArray)[typenamelen] == '\0')
+                return (*toolTypeArray + typenamelen);
         }
 
         toolTypeArray ++;
