@@ -1469,7 +1469,7 @@ diff -ruN gcc-15.2.0/libgcc/config/arm/t-aros gcc-15.2.0.aros/libgcc/config/arm/
 diff -ruN gcc-15.2.0/libgcc/config/m68k/aros-atomic.c gcc-15.2.0.aros/libgcc/config/m68k/aros-atomic.c
 --- gcc-15.2.0/libgcc/config/m68k/aros-atomic.c	1970-01-01 00:00:00.000000000 +0000
 +++ gcc-15.2.0.aros/libgcc/config/m68k/aros-atomic.c	2020-12-27 16:58:14.310000000 +0000
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,210 @@
 +/* AROS-specific atomic operations for m68k AROS.
 +   Copyright (C) 2019 Free Software Foundation, Inc.
 +   Based on code contributed by CodeSourcery for ARM EABI Linux.
@@ -1501,25 +1501,31 @@ diff -ruN gcc-15.2.0/libgcc/config/m68k/aros-atomic.c gcc-15.2.0.aros/libgcc/con
 +
 +#include <stdbool.h>
 +
-+/* Helper to compare-and-exchange a 32-bit value.  */
-+#define __aros_atomic_m68k_cmpxchg(mem, oldval, newval, result)			\
-+	__asm__ __volatile__("casl %0,%2,%1"			\
-+			     : "=d" (result), "=m" (*mem)		\
-+			     : "d" (newval), "0" (oldval), "m" (*mem))
++/* Compare and exchange of a 32-bit value; returns the previous value.
 +
++   With interrupts disabled, because CAS does not exist on a 68000 or 68010
++   and its locked bus cycle is not to be used on the memory of an Amiga. This
++   file is also in the libgcc for those processors. There is one processor, so
++   nothing else can run in between, and it works in interrupts as well.
++   ExecBase is at address 4; Disable() and Enable() are at -120 and -126. They
++   nest and keep all registers. Not for code that runs before ExecBase is set.
++   For a 68020 or later GCC uses CAS itself and does not call this.  */
 +static inline unsigned
 +__aros_atomic_cmpxchg (unsigned *mem, unsigned oldval, unsigned newval)
 +{
-+  unsigned curval, result;
++  unsigned curval;
 +
-+  for (;;) {
-+    curval = *mem;
-+    if (curval != oldval)
-+      return curval;
-+    __aros_atomic_m68k_cmpxchg(mem, curval, newval, result);
-+    if (result == newval)
-+      return curval;
-+  }
++  __asm__ __volatile__ ("movel 4.w,%%a6\n\t"
++			"jsr %%a6@(-120)\n\t"
++			"movel %1,%0\n\t"
++			"cmpl %2,%0\n\t"
++			"bne 1f\n\t"
++			"movel %3,%1\n"
++			"1:\tjsr %%a6@(-126)"
++			: "=&d" (curval), "+m" (*mem)
++			: "d" (oldval), "d" (newval)
++			: "d0", "d1", "a0", "a1", "a6", "cc", "memory");
++  return curval;
 +}
 +
 +#define HIDDEN __attribute__ ((visibility ("hidden")))
@@ -1680,7 +1686,7 @@ diff -ruN gcc-15.2.0/libgcc/config/m68k/t-aros gcc-15.2.0.aros/libgcc/config/m68
 @@ -0,0 +1,4 @@
 +
 +aros-atomic.o: $(srcdir)/config/m68k/aros-atomic.c
-+	$(gcc_compile) -mcpu=68020 -c $<
++	$(gcc_compile) -c $<
 +libgcc-objects += aros-atomic.o
 diff -ruN gcc-15.2.0/libgcc/config.host gcc-15.2.0.aros/libgcc/config.host
 --- gcc-15.2.0/libgcc/config.host	2025-08-08 06:51:44.833420855 +0000
