@@ -1,38 +1,29 @@
 /*
-    Copyright (C) 2009-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 2009-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <inttypes.h>
 
 uint32_t __aeabi_ui2f(uint32_t val)
 {
-    int exp = 0;
-    uint32_t result = 0;
+    const uint32_t half = 0x80;
+    uint32_t rest;
+    uint32_t result;
+    int zeros;
 
     if (val == 0)
         return 0;
 
-    exp = __builtin_clz(val);
+    zeros = __builtin_clz(val);
+    val <<= zeros;
 
-    if (exp <= 6)
-        val >>= (7 - exp);
-    else
-        val <<= (exp - 7);
+    /* The leading one of the mantissa adds the missing 1 to the exponent */
+    result = ((uint32_t)(0x7E + 31 - zeros) << 23) + (val >> 8);
 
-    if ((val & 1))
-    {
-        val ++;
-        if (0x02000000 == val) exp++;
-    }
-
-    val >>= 1;
-    val &= 0x7fffff;
-
-    exp = 0x7E + 32 - exp;
-
-    /* adapt Exponent to IEEESP-Format */
-    exp <<= 23;
-    result = val | exp;
+    /* Round to nearest, ties to even. A carry goes into the exponent. */
+    rest = val & (2 * half - 1);
+    if (rest > half || (rest == half && (result & 1)))
+        result++;
 
     return result;
 }
@@ -43,7 +34,7 @@ uint32_t __aeabi_i2f(int32_t val)
         return 0;
 
     if (val < 0)
-        return 0x80000000 | __aeabi_ui2f((uint32_t)(-val));
+        return 0x80000000 | __aeabi_ui2f(-(uint32_t)val);
     else
         return __aeabi_ui2f(val);
 }
