@@ -231,6 +231,26 @@ void ConnectScrollers(struct ViewObject *vo, Object *vert, Object *horiz)
 /*********************************************************************************************/
 
 /*
+ * Returns the window title for a title supplied by the current object. An
+ * object loaded from the clipboard has no file name, and may supply only the
+ * number of the clipboard unit. It is replaced by "Clipboard".
+ */
+CONST_STRPTR GetObjectTitle(struct ViewObject *vo, CONST_STRPTR title)
+{
+    STRPTR name = NULL;
+
+    if (vo->clipboard)
+    {
+        GetDTAttrs(vo->dto, DTA_Name, (IPTR)&name, TAG_DONE);
+        if (!title || !title[0] || (name && !strcmp(title, name))) return "Clipboard";
+    }
+
+    return title;
+}
+
+/*********************************************************************************************/
+
+/*
  * Creates a datatype object from the selected file or clipboard and probes
  * its supported methods and capabilities. A previous object is detached from
  * the window and disposed. Returns TRUE if there is a new object, which the
@@ -372,7 +392,8 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
     vo->zoom = 1;
 
     GetDTAttrs(vo->dto, DTA_ObjName, (IPTR)&objname, TAG_DONE);
-    strncpy(vo->objnamebuffer, objname ? objname : vo->filenamebuffer, 299);
+    if (!objname) objname = vo->filenamebuffer;
+    strncpy(vo->objnamebuffer, GetObjectTitle(vo, objname), 299);
     
     dt = NULL;
     vo->subclass_gid = 0;

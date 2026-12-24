@@ -1269,7 +1269,7 @@ static void HandleIDCMPUpdate(struct ViewWindow *vw, struct TagItem *tags)
                 break;
 
             case DTA_Title:
-                SetWindowTitles(vw->win, (UBYTE *)tidata, (UBYTE *)~0);
+                SetWindowTitles(vw->win, GetObjectTitle(vo, (CONST_STRPTR)tidata), (UBYTE *)~0);
                 break;
 
             /* Error message */

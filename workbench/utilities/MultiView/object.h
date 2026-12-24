@@ -92,6 +92,7 @@ void ConnectScrollers(struct ViewObject *vo, Object *vert, Object *horiz);
 BOOL OpenDTO(struct ViewObject *vo, struct Window *win);
 BOOL ReloadDTO(struct ViewObject *vo, struct Window *win);
 void CloseDTO(struct ViewObject *vo, struct Window *win);
+CONST_STRPTR GetObjectTitle(struct ViewObject *vo, CONST_STRPTR title);
 
 ULONG DoTrigger(struct ViewObject *vo, struct Window *win, ULONG what);
 ULONG DoGeneralMethod(struct ViewObject *vo, struct Window *win, ULONG methodid);
