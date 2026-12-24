@@ -234,9 +234,9 @@ void ConnectScrollers(struct ViewObject *vo, Object *vert, Object *horiz)
  * Creates a datatype object from the selected file or clipboard and probes
  * its supported methods and capabilities. A previous object is detached from
  * the window and disposed. Returns TRUE if there is a new object, which the
- * caller has to add to the window. Returns FALSE if the previous object was
- * kept because of an error; without previous object errors terminate through
- * Cleanup.
+ * caller has to add to the window. Returns FALSE if the previous object, or
+ * the empty window, was kept because of an error, which has been reported to
+ * the user; without window errors terminate through Cleanup.
  */
 BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
 {
@@ -276,7 +276,8 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
         if (!vo->dto)
         {
             ULONG errnum = IoErr();
-            TEXT  errtext[300];
+            TEXT  errtext[400];
+            BOOL  cancelled = FALSE;
 
             if (errnum == DTERROR_UNKNOWN_DATATYPE)
             {
@@ -308,6 +309,7 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
                                 UnLock(lock);
                                 continue;
                             }
+                            cancelled = TRUE;
                         }
                         D(bug("[MultiView] %s calling ReleaseDataType(%x)\n", __func__, dtn));
                         ReleaseDataType(dtn);
@@ -316,12 +318,15 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
                 }
             }
 
+            /* NewDTObject() doesn't always tell the reason, e.g. for empty or damaged files */
+            if (!errnum) errnum = DTERROR_COULDNT_OPEN;
+
             if (errnum >= DTERROR_UNKNOWN_DATATYPE)
-                __sprintf(errtext, GetDTString(errnum), vo->filename);
+                __sprintf(errtext, GetDTString(errnum), vo->clipboard ? (STRPTR)"clipboard" : vo->filename);
             else
                 Fault(errnum, 0, errtext, 256);
 
-            if (!old_dto)
+            if (!old_dto && !win)
             {
                 /* Check if file is 0-length, fail silently (AOS confirmed) */
                 STRPTR msg = errtext;
@@ -343,12 +348,15 @@ BOOL OpenDTO(struct ViewObject *vo, struct Window *win)
 
                 Cleanup(msg);
             }
+
+            if (!cancelled) OutputMessage(errtext);
             vo->dto = old_dto;
             return FALSE;
         }
     } while (!vo->dto);
 
     strncpy(vo->filenamebuffer, (vo->filename ? vo->filename : (STRPTR)""), 299);
+    if (vo->filename) vo->filename = vo->filenamebuffer; /* the source may be a temporary buffer */
 
     SetAttrs(vo->vert_to_dto_ic_obj, ICA_TARGET, (IPTR)vo->dto, TAG_DONE);
     SetAttrs(vo->horiz_to_dto_ic_obj, ICA_TARGET, (IPTR)vo->dto, TAG_DONE);
@@ -458,7 +466,7 @@ BOOL ReloadDTO(struct ViewObject *vo, struct Window *win)
 
     D(bug("[MultiView] %s()\n", __func__));
 
-    /* vo->filename may already be something else, e.g. the name of a saved file */
+    /* vo->filename may already be something else, e.g. a directory that could not be opened */
     if (!vo->clipboard && GetDTAttrs(vo->dto, DTA_Name, (IPTR)&name, TAG_DONE) && name)
     {
         strncpy(vo->filenamebuffer, name, 299);
@@ -707,7 +715,7 @@ void FitToWindow(struct ViewObject *vo, struct Window *win)
 {
     D(bug("[MultiView] %s()\n", __func__));
 
-    if( vo->fit_win )
+    if( vo->dto && vo->fit_win )
     {
         int x, y;
         
@@ -823,11 +831,14 @@ void ExportObject(struct ViewObject *vo)
 
 /*
  * Load the current file into the editor set in the global variable "editor".
+ * Does nothing if there is no current file.
  */
 void EditObject(struct ViewObject *vo)
 {
     TEXT editorvarbuffer[300];
     TEXT command[700];
+
+    if (!vo->filename) return;
 
     if ( (GetVar("editor", (STRPTR) editorvarbuffer, 299, GVF_GLOBAL_ONLY)) != -1L )
     {

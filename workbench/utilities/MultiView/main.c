@@ -97,8 +97,9 @@ static void EndIScreenNotify(void);
 /*********************************************************************************************/
 
 /*
- * Displays a diagnostic message when msg is non-NULL. A Workbench-launched
- * process uses an Intuition requester when available; a CLI process prints it.
+ * Displays a diagnostic message when msg is non-NULL. An Intuition requester
+ * is used if the window is open or if the process was launched by Workbench;
+ * otherwise the message is printed.
  * No output is produced for a NULL message.
  */
 void OutputMessage(CONST_STRPTR msg)
@@ -109,15 +110,15 @@ void OutputMessage(CONST_STRPTR msg)
 
     if (msg)
     {
-        if ( IntuitionBase && !((struct Process *)FindTask(NULL))->pr_CLI )
+        if ( IntuitionBase && (viewwin.win || !((struct Process *)FindTask(NULL))->pr_CLI) )
         {
             es.es_StructSize   = sizeof(es);
             es.es_Flags        = 0;
             es.es_Title        = "MultiView";
-            es.es_TextFormat   = msg;
+            es.es_TextFormat   = "%s"; /* msg may contain a file name with '%' */
             es.es_GadgetFormat = MSG(MSG_OK);
 
-            EasyRequestArgs(viewwin.win, &es, NULL, NULL);
+            EasyRequestArgs(viewwin.win, &es, NULL, (RAWARG)&msg);
         }
         else
         {

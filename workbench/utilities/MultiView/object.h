@@ -15,7 +15,7 @@
 
 struct ViewObject
 {
-    Object             *dto;                    /* the datatype object being displayed */
+    Object             *dto;                    /* the datatype object being displayed, NULL if the window is empty */
 
     /* data source */
     STRPTR              filename;

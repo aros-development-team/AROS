@@ -280,6 +280,7 @@ void SetMenuFlags(struct ViewWindow *vw)
     ChangeItemState( vw->menus, MSG_MEN_PROJECT_EXPORT, (vo->exportcmd != NULL) ? TRUE : FALSE );
     ChangeItemState( vw->menus, MSG_MEN_PROJECT_SAVEAS_IFF, vo->supports_write_iff );
     ChangeItemState( vw->menus, MSG_MEN_PROJECT_PRINT, vo->supports_print );
+    ChangeItemState( vw->menus, MSG_MEN_EDIT_MARK, vo->dto != NULL );
     ChangeItemState( vw->menus, MSG_MEN_EDIT_COPY, vo->supports_copy );
     ChangeItemState( vw->menus, MSG_MEN_EDIT_SELECTALL, vo->supports_selectall );
     ChangeItemState( vw->menus, MSG_MEN_EDIT_CLEARSELECTED, vo->supports_clearselected );
@@ -492,8 +493,9 @@ static char *versToStr(char *version)
 /*
  * Display the About requester for the current datatype object, combining
  * MultiView and library version information with datatype name, group,
- * and optional class-specific details. Requires the current object and
- * DataTypesBase to remain valid. Release temporary strings, class-specific
+ * and optional class-specific details. If the window is empty, only the
+ * version information of MultiView and datatypes.library is shown.
+ * Requires DataTypesBase to remain valid. Release temporary strings, class-specific
  * data, and the requester argument buffers after the requester closes.
  * Allocation failures are not handled here.
  */
@@ -522,7 +524,9 @@ void About(struct ViewWindow *vw)
 
     fmtTemplate = AllocVec(tmplLen + i + 1, MEMF_ANY);
     CopyMem(internal_about_tmpl, fmtTemplate, tmplLen + 1);
-    if (classInfo)
+    if (!vo->dto)
+        *strstr(fmtTemplate, "\n\n") = '\0'; /* no datatype to describe */
+    else if (classInfo)
     {
         fmtTemplate[tmplLen++] = '\n';
         classInfo->aboutTemplate(&fmtTemplate[tmplLen]);
@@ -531,11 +535,11 @@ void About(struct ViewWindow *vw)
 
     abouttxt = AllocVec(count * sizeof(IPTR), MEMF_ANY | MEMF_CLEAR);
 
-    GetAttr(DTA_Name, vo->dto, (IPTR *)&abouttxt[6]);
+    if (vo->dto) GetAttr(DTA_Name, vo->dto, (IPTR *)&abouttxt[6]);
     if (abouttxt[6])
         abouttxt[6] = (IPTR)FilePart((CONST_STRPTR)abouttxt[6]);
 
-    if (GetDTAttrs(vo->dto, DTA_DataType, (IPTR)&dt, TAG_DONE))
+    if (vo->dto && GetDTAttrs(vo->dto, DTA_DataType, (IPTR)&dt, TAG_DONE))
     {
         if (dt)
         {
@@ -551,14 +555,14 @@ void About(struct ViewWindow *vw)
     abouttxt[5] = (IPTR) versToStr(DataTypesBase->lib_IdString);
 
     /* display version info about datatype object's class */
-    if ((tmpBase = FindClassBase(OCLASS(vo->dto)->cl_ID)) != NULL)
+    if (vo->dto && (tmpBase = FindClassBase(OCLASS(vo->dto)->cl_ID)) != NULL)
     {
         abouttxt[8] = (IPTR) tmpBase->lib_Node.ln_Name;
         abouttxt[9] = (IPTR) versToStr(tmpBase->lib_IdString);
     }
 
     /* display version info about datatype object's superclass */
-    if ((clSuper = FindClassSuper(OCLASS(vo->dto))) != NULL)
+    if (vo->dto && (clSuper = FindClassSuper(OCLASS(vo->dto))) != NULL)
     {
         if ((tmpBase = FindClassBase(clSuper->cl_ID)) != NULL)
         {

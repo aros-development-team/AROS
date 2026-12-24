@@ -273,9 +273,11 @@ static void AddDTOToWin(struct ViewWindow *vw)
 
 /*
  * Creates the MultiView window with its datatype, menus, scroll gadgets
- * and configured geometry. On AROS it offers the iconify title gadget only
- * when an icon object is available. Registers a Workbench AppWindow and
- * sets the event-loop signal masks; creation failures enter Cleanup.
+ * and configured geometry. Without datatype object the window is empty and
+ * by default fills the screen below the title bar. On AROS it offers the
+ * iconify title gadget only when an icon object is available. Registers a
+ * Workbench AppWindow and sets the event-loop signal masks; creation
+ * failures enter Cleanup.
  */
 static void MakeWindow(struct ViewWindow *vw)
 {
@@ -317,7 +319,8 @@ static void MakeWindow(struct ViewWindow *vw)
     vw->win = OpenWindowTags(0,
               ( vw->ownscr ? WA_CustomScreen
                           : WA_PubScreen )      , (IPTR)vw->scr         ,
-                            WA_Title            , (IPTR)vo->objnamebuffer   ,
+                            WA_Title            , (IPTR)( vo->dto ? (STRPTR)vo->objnamebuffer
+                                                                  : (STRPTR)"MultiView" ),
                             WA_CloseGadget      , TRUE                  ,
                             WA_DepthGadget      , TRUE                  ,
                             WA_DragBar          , TRUE                  ,
@@ -359,7 +362,7 @@ static void MakeWindow(struct ViewWindow *vw)
 
     if (!vw->win) Cleanup(MSG(MSG_CANT_CREATE_WIN));
 
-    AddDTOToWin(vw);
+    if (vo->dto) AddDTOToWin(vw);
         
     SetMenuStrip(vw->win, vw->menus);
     
@@ -401,7 +404,8 @@ static void KillWindow(struct ViewWindow *vw)
 
 /*
  * Creates screen visuals, gadgets, menus and window for the current datatype
- * object. Applies current datatype settings and initial picture fitting.
+ * object, or an empty window if there is none. Applies current datatype
+ * settings and initial picture fitting.
  */
 static void OpenView(struct ViewWindow *vw)
 {
@@ -414,12 +418,15 @@ static void OpenView(struct ViewWindow *vw)
     MakeMenus(vw);
     SetMenuFlags(vw);
     MakeWindow(vw);
-    SetDTAttrs (vo->dto, NULL, NULL,
-                PDTA_DestMode, (vo->force_map) ? PMODE_V42 : PMODE_V43,
-                PDTA_DitherQuality, (vo->pict_dither) ? 4 : 0,
-                TDTA_WordWrap, vo->text_wordwrap,
-                TAG_DONE);
-    FitToWindow(vo, vw->win);
+    if (vo->dto)
+    {
+        SetDTAttrs (vo->dto, NULL, NULL,
+                    PDTA_DestMode, (vo->force_map) ? PMODE_V42 : PMODE_V43,
+                    PDTA_DitherQuality, (vo->pict_dither) ? 4 : 0,
+                    TDTA_WordWrap, vo->text_wordwrap,
+                    TAG_DONE);
+        FitToWindow(vo, vw->win);
+    }
 }
 
 /*********************************************************************************************/
@@ -483,7 +490,8 @@ static void CloseView(struct ViewWindow *vw)
 
 /*
  * Recreates the font, datatype notification objects, current datatype,
- * and the window with everything it needs.
+ * and the window with everything it needs. The window is empty if neither a
+ * file nor the clipboard is selected.
  */
 void InitWin(struct ViewWindow *vw)
 {
@@ -493,7 +501,7 @@ void InitWin(struct ViewWindow *vw)
 
     LoadFont(vo);
     MakeICObjects(vo);
-    OpenDTO(vo, NULL);
+    if (vo->filename || vo->clipboard) OpenDTO(vo, NULL);
     OpenView(vw);
 }
 
@@ -529,10 +537,9 @@ void SwitchScreen(struct ViewWindow *vw)
 
     vw->switchscreen = FALSE;
 
-    if (!ReloadDTO(vo, vw->win))
+    if (vo->dto && !ReloadDTO(vo, vw->win))
     {
         SetMenuFlags(vw); /* restore checkmark */
-        DisplayBeep(vw->scr);
         return;
     }
 
@@ -549,20 +556,23 @@ void SwitchScreen(struct ViewWindow *vw)
 /*********************************************************************************************/
 
 /*
- * Loads the file selected in vo->filename and shows it in the open window in
- * place of the previous object. Window title, menus and the new object are
+ * Loads the file 'name' and shows it in the open window in place of the
+ * previous object, if any. Window title, menus and the new object are
  * adopted to the current settings. If loading fails, the previous object
- * stays visible.
+ * stays visible or the window stays empty.
  */
-static void LoadObject(struct ViewWindow *vw)
+static void LoadObject(struct ViewWindow *vw, STRPTR name)
 {
     struct ViewObject *vo = vw->vo;
     BOOL clipboard = vo->clipboard;
+    STRPTR filename = vo->filename;
 
     vo->clipboard = FALSE;
+    vo->filename = name;
     if (!OpenDTO(vo, vw->win))
     {
         vo->clipboard = clipboard;
+        vo->filename = filename;
         return;
     }
 
@@ -599,7 +609,8 @@ static void LoadObject(struct ViewWindow *vw)
 /*
  * Converts cursor or AROS mouse-wheel directions and qualifier keys into
  * bounded datatype scrolling. Updates the matching scrollbar's PGA_Top
- * when the requested position differs from the current position.
+ * when the requested position differs from the current position. Does
+ * nothing if the window is empty.
  */
 static void ScrollTo(struct ViewWindow *vw, UWORD dir, UWORD quali)
 {
@@ -610,6 +621,8 @@ static void ScrollTo(struct ViewWindow *vw, UWORD dir, UWORD quali)
     BOOL inc;
 
     D(bug("[MultiView] %s()\n", __func__));
+
+    if (!vo->dto) return;
 
 #ifdef __AROS__
     switch(dir)
@@ -872,6 +885,7 @@ void HandleAppMessages(struct ViewWindow *vw)
 {
     struct ViewObject *vo = vw->vo;
     struct AppMessage *appmsg;
+    UBYTE namebuffer[300];
 
     while ( (vw->msgport) && (appmsg = (struct AppMessage *) GetMsg(vw->msgport)) )
     {
@@ -882,15 +896,14 @@ void HandleAppMessages(struct ViewWindow *vw)
 #else
         BOOL drop = appmsg->am_Type == AMTYPE_APPWINDOW;
 #endif
-        if (drop)
+        BOOL load = FALSE;
+
+        if (drop && appmsg->am_NumArgs >= 1)
         {
-            if (appmsg->am_NumArgs >= 1)
-            {
-                NameFromLock(appmsg->am_ArgList->wa_Lock, vo->filenamebuffer, 299);
-                AddPart(vo->filenamebuffer, appmsg->am_ArgList->wa_Name, 299);
-                vo->filename = vo->filenamebuffer;
-                D(bug("[Multiview] appwindow received message: filename = %s\n", vo->filename));
-            }
+            NameFromLock(appmsg->am_ArgList->wa_Lock, namebuffer, 299);
+            AddPart(namebuffer, appmsg->am_ArgList->wa_Name, 299);
+            load = TRUE;
+            D(bug("[Multiview] appwindow received message: filename = %s\n", namebuffer));
         }
 
         ReplyMsg ((struct Message *) appmsg);
@@ -900,9 +913,9 @@ void HandleAppMessages(struct ViewWindow *vw)
         if (drop)
         {
             ActivateWindow(vw->win);
-            if (vo->filename)
+            if (load)
             {
-                LoadObject(vw);
+                LoadObject(vw, namebuffer);
                 FitToWindow(vo, vw->win);
             }
         }
@@ -930,7 +943,7 @@ static BOOL HandleVanillaKey(struct ViewWindow *vw, UWORD code)
         case 13: /* RETURN */
             if (vo->supports_activate_field) DoTrigger(vo, vw->win, STM_ACTIVATE_FIELD);
             else if (vo->supports_search) DoTrigger(vo, vw->win, STM_SEARCH);
-            RefreshDTObjects (vo->dto, vw->win, NULL, TAG_DONE);
+            if (vo->dto) RefreshDTObjects (vo->dto, vw->win, NULL, TAG_DONE);
             break;
 
         case 9: /* TAB */
@@ -1085,13 +1098,14 @@ static BOOL HandleMenuItem(struct ViewWindow *vw, struct MenuItem *item)
 {
     struct ViewObject *vo = vw->vo;
     const STRPTR not_supported = "Sorry, not supported yet\n";
+    STRPTR name;
     BOOL quit = FALSE;
 
     switch((IPTR)GTMENUITEM_USERDATA(item))
     {
         case MSG_MEN_PROJECT_OPEN:
-            vo->filename = GetFileName(MSG_ASL_OPEN_TITLE, vo->filenamebuffer, vw->win);
-            if (vo->filename) LoadObject(vw);
+            name = GetFileName(MSG_ASL_OPEN_TITLE, vo->filenamebuffer, vw->win);
+            if (name) LoadObject(vw, name);
             break;
 
         case MSG_MEN_PROJECT_EXPORT:
@@ -1099,8 +1113,8 @@ static BOOL HandleMenuItem(struct ViewWindow *vw, struct MenuItem *item)
             break;
 
         case MSG_MEN_PROJECT_SAVEAS_IFF:
-            vo->filename = GetFileName(MSG_ASL_SAVE_TITLE, vo->filenamebuffer, vw->win);
-            if (vo->filename) DoWriteMethod(vo, vw->win, vo->filename, DTWM_IFF);
+            name = GetFileName(MSG_ASL_SAVE_TITLE, vo->filenamebuffer, vw->win);
+            if (name) DoWriteMethod(vo, vw->win, name, DTWM_IFF);
             break;
 
         case MSG_MEN_PROJECT_PRINT:
