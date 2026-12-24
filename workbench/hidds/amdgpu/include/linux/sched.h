@@ -21,9 +21,10 @@
 
 /*
  * A Linux task is an exec Task; the sleep/wake protocol maps onto a signal
- * of its own (wake_sig). set_current_state() clears the signal, schedule()
- * waits for it, wake_up_process() sends it - so a wakeup that lands between
- * the state change and the sleep is not lost, exactly as on Linux.
+ * of its own (wake_sig). set_current_state() allocates and clears the
+ * signal, schedule() waits for it, wake_up_process() sends it - so a wakeup
+ * that lands between the state change and the sleep is not lost, exactly as
+ * on Linux. The task gives the signal back once it runs again (0 = none).
  */
 #define TASK_COMM_LEN           16
 /*
@@ -33,6 +34,7 @@
 struct task_struct {
     struct Task *task;
     ULONG wake_sig;
+    BOOL wake_pending;          /* woken while it had no wake signal */
     char comm[TASK_COMM_LEN];
     int pid;
     struct list_head node;

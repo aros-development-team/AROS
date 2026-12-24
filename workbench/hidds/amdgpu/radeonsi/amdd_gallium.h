@@ -47,4 +47,17 @@ void amdd_screen_close(struct amdd_screen *s);
 struct pipe_resource *amdd_scanout_get(struct pipe_screen *screen, OOP_Object *bm, struct amdd_scanout *so);
 void amdd_screen_finish(struct pipe_screen *screen, struct pipe_context *pipe);
 
+/* radeonsi_decode.c */
+const struct HIDD_DecodeInterface *amdd_decoder(LONG profile, ULONG width, ULONG height,
+    struct HIDD_DecodeCaps *caps, ULONG *datasize);
+BOOL amdd_decoder_open(APTR data, APTR iface, LONG profile, ULONG width, ULONG height,
+    struct Hook *resolve);
+void amdd_decoder_close(APTR data);
+APTR amdd_target_alloc(ULONG videofmt, ULONG width, ULONG height);
+void amdd_target_free(APTR target);
+BOOL amdd_target_lock(APTR target, UBYTE **addr, ULONG *pitch, ULONG *offsets);
+void amdd_target_unlock(APTR target, BOOL written);
+void amdd_decode_init(void);
+void amdd_decode_exit(void);
+
 #endif /* AMDD_GALLIUM_H */

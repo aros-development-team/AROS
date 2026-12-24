@@ -62,6 +62,7 @@ struct Amdgpu_Plane
 
 struct Amdgpu_KMS
 {
+    int                         card;           /* the card driven, among the driver's (drm-aros/drm_drv.c) */
     int                         fd;             /* the hidd's drm file */
     struct SignalSemaphore      lock;           /* serialises drm calls */
 

@@ -2930,3 +2930,391 @@ diff -ruN mesa-26.3.0/src/gallium/drivers/llvmpipe/lp_fence.c mesa-26.3.0.aros/s
        mtx_destroy(&fence->mutex);
        cnd_destroy(&fence->signalled);
     }
+diff -ruN mesa-26.3.0/src/amd/vulkan/radv_device.c mesa-26.3.0.aros/src/amd/vulkan/radv_device.c
+--- mesa-26.3.0/src/amd/vulkan/radv_device.c	2026-11-09 15:57:02.000000000 -0600
++++ mesa-26.3.0.aros/src/amd/vulkan/radv_device.c	2026-12-23 21:01:17.611304165 -0600
+@@ -1354,7 +1354,12 @@
+ 
+       const char *path = drm_device->nodes[DRM_NODE_RENDER];
+ 
++#ifdef __AROS__
++      (void)path;
++      fd = drmOpenDevice(drm_device);
++#else
+       fd = open(path, O_RDWR | O_CLOEXEC);
++#endif
+       drmFreeDevice(&drm_device);
+       if (fd < 0)
+          return VK_ERROR_INITIALIZATION_FAILED;
+@@ -1366,8 +1371,13 @@
+    result = radv_amdgpu_winsys_create(fd, &pdev->info, instance->debug_flags, instance->perftest_flags, is_virtio,
+                                       &device->ws);
+ 
+-   if (fd != -1)
++   if (fd != -1) {
++#ifdef __AROS__
++      drmClose(fd);
++#else
+       close(fd);
++#endif
++   }
+ 
+    return result;
+ #endif
+diff -ruN mesa-26.3.0/src/amd/vulkan/radv_instance.c mesa-26.3.0.aros/src/amd/vulkan/radv_instance.c
+--- mesa-26.3.0/src/amd/vulkan/radv_instance.c	2026-11-09 15:57:02.000000000 -0600
++++ mesa-26.3.0.aros/src/amd/vulkan/radv_instance.c	2026-12-23 21:01:17.609676751 -0600
+@@ -27,6 +27,11 @@
+ #include "vk_instance.h"
+ #include "vk_log.h"
+ 
++#ifdef __AROS__
++#include "util/list.h"
++#include <xf86drm.h>
++#endif
++
+ static const struct debug_control_bitset radv_debug_options[] = {
+ #define OPT1(name, bit)                                                                                                \
+    {                                                                                                                   \
+@@ -247,6 +252,33 @@
+    }
+ }
+ 
++#ifdef __AROS__
++/* The runtime enumerates by the device nodes libdrm lists; there are
++ * none here, so the devices libdrm describes are created directly.
++ */
++static VkResult
++radv_enumerate_physical_devices(struct vk_instance *vk_instance)
++{
++   drmDevicePtr drm_devices[8];
++   VkResult result = VK_SUCCESS;
++   int count = drmGetDevices2(0, drm_devices, 8);
++
++   for (int i = 0; i < count && result == VK_SUCCESS; i++) {
++      struct vk_physical_device *pdev;
++
++      result = create_drm_physical_device(vk_instance, drm_devices[i], &pdev);
++      if (result == VK_SUCCESS)
++         list_addtail(&pdev->link, &vk_instance->physical_devices.list);
++      else if (result == VK_ERROR_INCOMPATIBLE_DRIVER)
++         result = VK_SUCCESS;
++   }
++   if (count > 0)
++      drmFreeDevices(drm_devices, count);
++
++   return result;
++}
++#endif
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ radv_CreateInstance(const VkInstanceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator,
+                     VkInstance *pInstance)
+@@ -323,6 +355,9 @@
+ 
+    instance->vk.physical_devices.try_create_for_drm = create_drm_physical_device;
+    instance->vk.physical_devices.destroy = radv_physical_device_destroy;
++#ifdef __AROS__
++   instance->vk.physical_devices.enumerate = radv_enumerate_physical_devices;
++#endif
+ 
+    if (RADV_DEBUG(instance, STARTUP))
+       fprintf(stderr, "radv: info: Created an instance.\n");
+diff -ruN mesa-26.3.0/src/amd/vulkan/radv_physical_device.c mesa-26.3.0.aros/src/amd/vulkan/radv_physical_device.c
+--- mesa-26.3.0/src/amd/vulkan/radv_physical_device.c	2026-11-09 15:57:02.000000000 -0600
++++ mesa-26.3.0.aros/src/amd/vulkan/radv_physical_device.c	2026-12-23 21:01:17.610857319 -0600
+@@ -43,6 +43,13 @@
+ #endif
+ #include "git_sha1.h"
+ 
++#ifdef __AROS__
++/* an fd here is a client of the in-process kernel driver (xf86drm.h) */
++#define radv_close_drm_fd(fd) drmClose(fd)
++#else
++#define radv_close_drm_fd(fd) close(fd)
++#endif
++
+ #if AMD_LLVM_AVAILABLE
+ #include <llvm-c/TargetMachine.h>
+ #endif
+@@ -884,7 +891,9 @@
+       .EXT_legacy_vertex_attributes = !pdev->use_llvm,
+       .EXT_line_rasterization = true,
+       .EXT_load_store_op_none = true,
++#ifndef __AROS__
+       .EXT_map_memory_placed = true,
++#endif
+       .EXT_memory_budget = true,
+       .EXT_memory_priority = true,
+       .EXT_mesh_shader = radv_taskmesh_enabled(pdev),
+@@ -894,7 +903,7 @@
+       .EXT_nested_command_buffer = true,
+       .EXT_non_seamless_cube_map = true,
+       .EXT_pci_bus_info = true,
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__AROS__)
+       .EXT_physical_device_drm = true,
+ #endif
+       .EXT_pipeline_creation_cache_control = true,
+@@ -2474,7 +2483,7 @@
+    p->identicalMemoryTypeRequirements = false;
+ 
+    /* VK_EXT_physical_device_drm */
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__AROS__)
+    if (pdev->available_nodes & (1 << DRM_NODE_PRIMARY)) {
+       p->drmHasPrimary = true;
+       p->drmPrimaryMajor = (int64_t)major(pdev->primary_devid);
+@@ -2532,9 +2541,9 @@
+    disk_cache_destroy(pdev->vk.disk_cache);
+    disk_cache_destroy(pdev->disk_cache_meta);
+    if (pdev->wsi_master_fd != -1)
+-      close(pdev->wsi_master_fd);
++      radv_close_drm_fd(pdev->wsi_master_fd);
+    if (pdev->wsi_syncobj_fd != -1)
+-      close(pdev->wsi_syncobj_fd);
++      radv_close_drm_fd(pdev->wsi_syncobj_fd);
+    simple_mtx_destroy(&pdev->drm_device_mtx);
+ #ifndef _WIN32
+    if (pdev->drm_device)
+@@ -2607,14 +2616,18 @@
+    enum radv_drm_device_type drm_device_type;
+    drmVersionPtr version;
+ 
++#ifdef __AROS__
++   fd = drmOpenDevice(drm_device);
++#else
+    fd = open(path, O_RDWR | O_CLOEXEC);
++#endif
+    if (fd < 0) {
+       return vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER, "Could not open device %s: %m", path);
+    }
+ 
+    version = drmGetVersion(fd);
+    if (!version) {
+-      close(fd);
++      radv_close_drm_fd(fd);
+ 
+       return vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+                        "Could not get the kernel driver version for device %s: %m", path);
+@@ -2625,7 +2638,7 @@
+ #ifdef HAVE_AMDGPU_VIRTIO
+       if (debug_get_bool_option("AMD_FORCE_VPIPE", false)) {
+          drm_device_type = RADV_DRM_DEVICE_AMDGPU_VPIPE;
+-         close(fd);
++         radv_close_drm_fd(fd);
+          fd = -1;
+       }
+ #endif
+@@ -2637,7 +2650,7 @@
+ #endif
+    {
+       drmFreeVersion(version);
+-      close(fd);
++      radv_close_drm_fd(fd);
+ 
+       return vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER, "Device '%s' is not using the AMDGPU kernel driver: %m",
+                        path);
+@@ -2716,7 +2729,7 @@
+ 
+          if (drm_ioctl_write(pdev->wsi_master_fd, DRM_AMDGPU_INFO, &request, sizeof(struct drm_amdgpu_info)) < 0 ||
+              !accel_working) {
+-            close(pdev->wsi_master_fd);
++            radv_close_drm_fd(pdev->wsi_master_fd);
+             pdev->wsi_master_fd = -1;
+          }
+       }
+@@ -2871,6 +2884,7 @@
+    pdev->available_nodes = drm_device->available_nodes;
+    pdev->bus_info = *drm_device->businfo.pci;
+ 
++#ifndef __AROS__
+    if ((drm_device->available_nodes & (1 << DRM_NODE_PRIMARY)) &&
+        stat(drm_device->nodes[DRM_NODE_PRIMARY], &primary_stat) != 0) {
+       result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED, "failed to stat DRM primary node %s",
+@@ -2886,6 +2900,10 @@
+       goto fail;
+    }
+    pdev->render_devid = render_stat.st_rdev;
++#else
++   /* no nodes to stat: the device IDs are those libdrm finds the card by */
++   pdev->primary_devid = pdev->render_devid = drmDeviceId(drm_device);
++#endif
+ 
+    if (radv_device_get_cache_uuid(pdev, pdev->cache_uuid)) {
+       result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED, "cannot generate UUID");
+@@ -2942,7 +2960,7 @@
+    *pdev_out = pdev;
+ 
+    if (fd != -1)
+-      close(fd);
++      radv_close_drm_fd(fd);
+    fd = -1;
+ 
+    return VK_SUCCESS;
+@@ -2951,7 +2969,7 @@
+    radv_physical_device_destroy(&pdev->vk);
+ fail_fd:
+    if (fd != -1)
+-      close(fd);
++      radv_close_drm_fd(fd);
+    return result;
+ #endif
+ }
+@@ -3240,7 +3258,12 @@
+ 
+       const char *path = drm_device->nodes[DRM_NODE_RENDER];
+ 
++#ifdef __AROS__
++      (void)path;
++      fd = drmOpenDevice(drm_device);
++#else
+       fd = open(path, O_RDWR | O_CLOEXEC);
++#endif
+       drmFreeDevice(&drm_device);
+       if (fd < 0)
+          return;
+@@ -3251,7 +3274,7 @@
+ 
+    r = ac_drm_device_initialize(fd, is_virtio, &drm_major, &drm_minor, &dev);
+    if (fd != -1)
+-      close(fd);
++      radv_close_drm_fd(fd);
+    if (r)
+       return;
+ 
+diff -ruN mesa-26.3.0/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c mesa-26.3.0.aros/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+--- mesa-26.3.0/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c	2026-11-09 15:57:02.000000000 -0600
++++ mesa-26.3.0.aros/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c	2026-12-22 15:13:34.317372956 -0600
+@@ -19,7 +19,9 @@
+ #include <unistd.h>
+ #include <xf86drm.h>
+ #include "drm-uapi/amdgpu_drm.h"
++#ifndef __AROS__
+ #include <sys/mman.h>
++#endif
+ #include "ac_linux_drm.h"
+ 
+ #include "util/os_drm.h"
+@@ -377,8 +379,13 @@
+       return;
+    }
+ 
+-   if (bo->cpu_map)
++   if (bo->cpu_map) {
++#ifdef __AROS__
++      drmMUnmap(ws->fd, bo->bo_handle);
++#else
+       munmap(bo->cpu_map, bo->base.size);
++#endif
++   }
+ 
+    if (ws->debug_all_bos)
+       radv_amdgpu_global_bo_list_del(ws, bo);
+@@ -736,6 +743,16 @@
+    }
+ #endif
+ 
++#ifdef __AROS__
++   /* the kernel driver's own mapping of the object: not at an address of
++    * our choosing */
++   if (use_fixed_addr)
++      return NULL;
++
++   void *data = drmMMap(radv_amdgpu_winsys(_ws)->fd, bo->bo_handle, NULL, NULL);
++   if (!data)
++      return NULL;
++#else
+    union drm_amdgpu_gem_mmap args;
+    memset(&args, 0, sizeof(args));
+    args.in.handle = bo->bo_handle;
+@@ -748,6 +765,7 @@
+                      radv_amdgpu_winsys(_ws)->fd, args.out.addr_ptr);
+    if (data == MAP_FAILED)
+       return NULL;
++#endif
+ 
+    bo->cpu_map = data;
+    return data;
+@@ -763,6 +781,10 @@
+       return;
+ 
+    assert(bo->cpu_map);
++#ifdef __AROS__
++   (void)replace;
++   drmMUnmap(radv_amdgpu_winsys(_ws)->fd, bo->bo_handle);
++#else
+    if (replace) {
+       (void)mmap(bo->cpu_map, bo->base.size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    } else {
+@@ -774,6 +796,7 @@
+ #endif
+          munmap(bo->cpu_map, bo->base.size);
+    }
++#endif
+    bo->cpu_map = NULL;
+ }
+ 
+diff -ruN mesa-26.3.0/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c mesa-26.3.0.aros/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
+--- mesa-26.3.0/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-11-09 15:57:02.000000000 -0600
++++ mesa-26.3.0.aros/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-22 15:13:34.317650154 -0600
+@@ -7,6 +7,9 @@
+ 
+ #include <assert.h>
+ #include <libsync.h>
++#ifdef __AROS__
++#include <xf86drm.h>
++#endif
+ #include <pthread.h>
+ #include <stdlib.h>
+ #include "drm-uapi/amdgpu_drm.h"
+@@ -1189,6 +1192,41 @@
+    if (!queue_syncobj)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
++#ifdef __AROS__
++   /* No sync files to merge the waits into the queue's syncobj: wait for
++    * them, and for what the queue has still to finish, here, then signal
++    * directly. */
++   if (sem_info->wait.syncobj_count) {
++      ret = ac_drm_cs_syncobj_wait(ctx->ws->dev, sem_info->wait.syncobj, sem_info->wait.syncobj_count, INT64_MAX,
++                                   DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
++      if (ret < 0)
++         return VK_ERROR_DEVICE_LOST;
++   }
++   if (sem_info->wait.timeline_syncobj_count) {
++      ret = ac_drm_cs_syncobj_timeline_wait(ctx->ws->dev, &sem_info->wait.syncobj[sem_info->wait.syncobj_count],
++                                            sem_info->wait.points, sem_info->wait.timeline_syncobj_count, INT64_MAX,
++                                            DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
++      if (ret < 0)
++         return VK_ERROR_DEVICE_LOST;
++   }
++   ret = ac_drm_cs_syncobj_wait(ctx->ws->dev, &queue_syncobj, 1, INT64_MAX, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
++   if (ret < 0)
++      return VK_ERROR_DEVICE_LOST;
++   ctx->queue_syncobj_wait[hw_ip][queue_idx] = false;
++
++   if (sem_info->signal.syncobj_count) {
++      ret = drmSyncobjSignal(ctx->ws->fd, sem_info->signal.syncobj, sem_info->signal.syncobj_count);
++      if (ret < 0)
++         return VK_ERROR_DEVICE_LOST;
++   }
++   for (unsigned i = 0; i < sem_info->signal.timeline_syncobj_count; ++i) {
++      ret = drmSyncobjTimelineSignal(ctx->ws->fd, &sem_info->signal.syncobj[i + sem_info->signal.syncobj_count],
++                                     &sem_info->signal.points[i], 1);
++      if (ret < 0)
++         return VK_ERROR_DEVICE_LOST;
++   }
++   return VK_SUCCESS;
++#else
+    if (sem_info->wait.syncobj_count || sem_info->wait.timeline_syncobj_count) {
+       int fd;
+       ret = ac_drm_cs_syncobj_export_sync_file(ctx->ws->dev, queue_syncobj, &fd);
+@@ -1263,6 +1301,7 @@
+          return VK_ERROR_DEVICE_LOST;
+    }
+    return VK_SUCCESS;
++#endif
+ }
+ 
+ static VkResult

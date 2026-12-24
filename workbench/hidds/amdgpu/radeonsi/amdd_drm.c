@@ -25,11 +25,23 @@
 
 const struct amdgpu_drm_entry *amdd_drm;
 
+/* A client of the card the driver's display is on: where it runs more than
+   one, that need not be the first */
 int drmOpen(const char *name, const char *busid)
 {
     (void)name; (void)busid;
     if (!amdd_drm)
         return -ENODEV;
+    if (amdd_host.size >= offsetof(struct amdd_host, display_busid) + sizeof(amdd_host.display_busid)
+        && amdd_host.display_busid
+        && amdd_drm->size >= offsetof(struct amdgpu_drm_entry, open_busid) + sizeof(amdd_drm->open_busid)
+        && amdd_drm->open_busid)
+    {
+        const char *display = amdd_host.display_busid();
+
+        if (display)
+            return amdd_drm->open_busid(display);
+    }
     return amdd_drm->open();
 }
 

@@ -35,10 +35,10 @@
 
 static IPTR open_call(IPTR a0, IPTR a1, IPTR a2, IPTR a3)
 {
-    return (IPTR)drmOpen("amdgpu", "");
+    return (IPTR)drmOpen("amdgpu", (const char *)a0);
 }
 
-static int entry_open(void)
+static int entry_open_busid(const char *busid)
 {
     struct Task *task = FindTask(NULL);
     struct StackSwapStruct sss;
@@ -46,7 +46,7 @@ static int entry_open(void)
     IPTR here = (IPTR)&sss, ret;
 
     if (here - (IPTR)task->tc_SPLower >= ENTRY_STACK_NEEDED)
-        return (int)open_call(0, 0, 0, 0);
+        return (int)open_call((IPTR)busid, 0, 0, 0);
 
     sss.stk_Lower = AllocMem(ENTRY_STACK_SIZE, MEMF_ANY);
     if (!sss.stk_Lower)
@@ -54,9 +54,40 @@ static int entry_open(void)
     sss.stk_Upper = (APTR)((IPTR)sss.stk_Lower + ENTRY_STACK_SIZE);
     sss.stk_Pointer = sss.stk_Upper;
     memset(&args, 0, sizeof(args));
+    args.Args[0] = (IPTR)busid;
     ret = NewStackSwap(&sss, open_call, &args);
     FreeMem(sss.stk_Lower, ENTRY_STACK_SIZE);
     return (int)ret;
+}
+
+static int entry_open(void)
+{
+    return entry_open_busid("");
+}
+
+/* drm-aros/drm_drv.c, drm-aros/amdgpu_aros.c */
+int amdgpu_aros_card_count(void);
+const char *amdgpu_aros_card_busid(int card);
+BOOL amdgpu_aros_has_3d(int card);
+
+static int entry_card_busid(int card, char *busid, int len)
+{
+    int i, n = amdgpu_aros_card_count();
+
+    for (i = 0; i < n; i++)
+    {
+        if (!amdgpu_aros_has_3d(i))
+            continue;
+        if (card-- == 0)
+        {
+            if (!busid || len <= 0)
+                return -EINVAL;
+            strncpy(busid, amdgpu_aros_card_busid(i), len - 1);
+            busid[len - 1] = 0;
+            return 0;
+        }
+    }
+    return -ENODEV;
 }
 
 static int entry_get_version(int fd, int *major, int *minor, int *patchlevel,
@@ -116,6 +147,8 @@ static const struct amdgpu_drm_entry drm_entry =
     .map          = entry_map,
     .unmap        = drmMUnmap,
     .dup          = drmDupFd,
+    .card_busid   = entry_card_busid,
+    .open_busid   = entry_open_busid,
 };
 
 const struct amdgpu_drm_entry *HIDDAmdgpuDrmEntry(void)
