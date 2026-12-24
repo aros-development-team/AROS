@@ -3,7 +3,7 @@
 # Fri Jan 19 23:58:18 2001
 #
 
-OBJS= arossupport.o main.o misc.o vars.o locale.o \
+OBJS= arossupport.o main.o window.o object.o misc.o vars.o locale.o \
 ARexx/MultiView.o ARexx/MultiView_rxif.o ARexx/MultiView_rxcl.o
 CFLAGS= nostackcheck #cpu=68020 define=MYDEBUG
 
@@ -15,10 +15,16 @@ MultiView: $(OBJS)
 arossupport.o: arossupport.c arossupport.h
 
 main.o: main.c global.h compilerspecific.h debug.h arossupport.h vars.h \
-	strings.h
+	object.h window.h strings.h
+
+window.o: window.c global.h compilerspecific.h debug.h arossupport.h vars.h \
+	object.h window.h strings.h
+
+object.o: object.c global.h compilerspecific.h debug.h arossupport.h vars.h \
+	object.h strings.h
 
 misc.o: misc.c global.h version.h compilerspecific.h debug.h vars.h \
-	strings.h
+	object.h window.h strings.h
 
 vars.o: vars.c global.h version.h vars.h vars.h strings.h
 

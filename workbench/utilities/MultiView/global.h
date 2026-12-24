@@ -203,29 +203,6 @@ struct DTClassInfo *FindClassInfo(ULONG classid);
 
 /*********************************************************************************************/
 
-enum
-{
-    GAD_UPARROW,
-    GAD_DOWNARROW,
-    GAD_LEFTARROW,
-    GAD_RIGHTARROW,
-    GAD_VERTSCROLL,
-    GAD_HORIZSCROLL,
-    NUM_GADGETS
-};
-
-enum
-{
-    IMG_UPARROW,
-    IMG_DOWNARROW,
-    IMG_LEFTARROW,
-    IMG_RIGHTARROW,
-    IMG_SIZE,
-    NUM_IMAGES
-};
-
-/*********************************************************************************************/
-
 #include "vars.h"
 
 #undef CATCOMP_STRINGS
@@ -239,30 +216,21 @@ enum
 
 /* main.c */
 
-extern char *cmdexport;
+struct Window;
+struct ViewWindow;
 
 void OutputMessage(CONST_STRPTR msg);
 void Cleanup(CONST_STRPTR msg);
-void AddDTOToWin(void);
-void WinCleanup(void);
-void InitWin(void);
 
 /* misc.c */
 
-void InitMenus(struct NewMenu *newm);
-struct Menu * MakeMenus(struct NewMenu *newm);
-void KillMenus(void);
-void SetMenuFlags(void);
+void InitMenus(void);
+void MakeMenus(struct ViewWindow *vw);
+void KillMenus(struct ViewWindow *vw);
+void SetMenuFlags(struct ViewWindow *vw);
 
-STRPTR GetFileName(ULONG msgtextid);
-void About(void);
-
-ULONG DoTrigger(ULONG what);
-ULONG DoWriteMethod(STRPTR name, ULONG mode);
-ULONG DoPrintMethod(VOID);
-ULONG DoLayout(ULONG initial);
-ULONG DoScaleMethod(ULONG xsize, ULONG ysize, BOOL aspect);
-void DoZoom(WORD zoomer);
+STRPTR GetFileName(ULONG msgtextid, CONST_STRPTR initialname, struct Window *win);
+void About(struct ViewWindow *vw);
 
 /*********************************************************************************************/
 

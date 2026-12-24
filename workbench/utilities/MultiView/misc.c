@@ -6,17 +6,12 @@
 
 #include "global.h"
 #include "version.h"
+#include "window.h"
 
 #include <string.h>
 
 #include "compilerspecific.h"
 #include "debug.h"
-
-/*********************************************************************************************/
-
-static struct MenuItem * FindMenuItem( struct Menu *menu, ULONG msgid );
-static void ChangeItemState( ULONG msgid, BOOL state );
-static void SetItemChecked( ULONG msgid, BOOL state );
 
 /*********************************************************************************************/
 
@@ -29,7 +24,7 @@ static const char internal_about_tmpl[] = "%s %ld.%ld (%s)\n%s %s\n\n%s %s\n%s %
 
 /*********************************************************************************************/
 
-struct NewMenu nm[] =
+static struct NewMenu nm[] =
 {
     {NM_TITLE, (STRPTR)MSG_MEN_PROJECT                                                  },      /* 0 */
      {NM_ITEM, (STRPTR)MSG_MEN_PROJECT_OPEN                                             },
@@ -58,7 +53,7 @@ struct NewMenu nm[] =
     {NM_END}
 };
 
-struct NewMenu nmpict[] =
+static struct NewMenu nmpict[] =
 {
     {NM_TITLE, (STRPTR)MSG_MEN_PICT                                                      },
      {NM_ITEM, (STRPTR)MSG_MEN_PICT_ZOOM_IN                                              },
@@ -73,7 +68,7 @@ struct NewMenu nmpict[] =
     {NM_END}
 };
 
-struct NewMenu nmtext[] =
+static struct NewMenu nmtext[] =
 {
     {NM_TITLE, (STRPTR)MSG_MEN_TEXT                                                      },
      {NM_ITEM, (STRPTR)MSG_MEN_TEXT_WORDWRAP             , 0, CHECKIT | MENUTOGGLE       },
@@ -118,7 +113,7 @@ static struct MenuItem * FindMenuItem( struct Menu *menu, ULONG msgid )
  * Set or clear ITEMENABLED on the entry identified by msgid in menus.
  * Leave the menu unchanged if the entry is absent.
  */
-static void ChangeItemState( ULONG msgid, BOOL state )
+static void ChangeItemState( struct Menu *menus, ULONG msgid, BOOL state )
 {
     struct MenuItem *item;
 
@@ -137,7 +132,7 @@ static void ChangeItemState( ULONG msgid, BOOL state )
  * Set or clear CHECKED on the entry identified by msgid in menus.
  * Leave the menu unchanged if the entry is absent.
  */
-static void SetItemChecked( ULONG msgid, BOOL state )
+static void SetItemChecked( struct Menu *menus, ULONG msgid, BOOL state )
 {
     struct MenuItem *item;
 
@@ -158,7 +153,7 @@ static void SetItemChecked( ULONG msgid, BOOL state )
  * with NM_END; separators are left unchanged. Call once on the original
  * ID-based array after locale initialization, before creating menus.
  */
-void InitMenus(struct NewMenu *newm)
+static void InitMenu(struct NewMenu *newm)
 {
     struct NewMenu *actnm;
 
@@ -189,12 +184,24 @@ void InitMenus(struct NewMenu *newm)
 /*********************************************************************************************/
 
 /*
+ * Localize all menus. Call once after locale initialization.
+ */
+void InitMenus(void)
+{
+    InitMenu(nm);
+    InitMenu(nmpict);
+    InitMenu(nmtext);
+}
+
+/*********************************************************************************************/
+
+/*
  * Create and lay out menus from the initialized NewMenu array using vi
  * and the new-look layout. Return the allocated menu strip; the caller
  * owns it. On creation or layout failure, call Cleanup, freeing the new
  * strip first if layout fails. Cleanup does not return to this call.
  */
-struct Menu * MakeMenus(struct NewMenu *newm)
+static struct Menu * MakeMenu(struct NewMenu *newm, APTR vi)
 {
     struct Menu *menu;
     struct TagItem menu_tags[] =
@@ -219,21 +226,33 @@ struct Menu * MakeMenus(struct NewMenu *newm)
 /*********************************************************************************************/
 
 /*
- * Detach the menu strip from win, if present, and free the allocated
- * main, picture, and text menus. Clear their global pointers.
+ * Create the main, picture and text menus of the window.
  */
-void KillMenus(void)
+void MakeMenus(struct ViewWindow *vw)
+{
+    vw->menus = MakeMenu(nm, vw->vi);
+    vw->pictmenus = MakeMenu(nmpict, vw->vi);
+    vw->textmenus = MakeMenu(nmtext, vw->vi);
+}
+
+/*********************************************************************************************/
+
+/*
+ * Detach the menu strip from win, if present, and free the allocated
+ * main, picture, and text menus. Clear their pointers.
+ */
+void KillMenus(struct ViewWindow *vw)
 {
     D(bug("[MultiView] %s()\n", __func__));
 
-    if (win) ClearMenuStrip(win);
-    if (menus) FreeMenus(menus);
-    if (pictmenus) FreeMenus(pictmenus);
-    if (textmenus) FreeMenus(textmenus);
+    if (vw->win) ClearMenuStrip(vw->win);
+    if (vw->menus) FreeMenus(vw->menus);
+    if (vw->pictmenus) FreeMenus(vw->pictmenus);
+    if (vw->textmenus) FreeMenus(vw->textmenus);
     
-    menus = NULL;
-    pictmenus = NULL;
-    textmenus = NULL;
+    vw->menus = NULL;
+    vw->pictmenus = NULL;
+    vw->textmenus = NULL;
 }
 
 /*********************************************************************************************/
@@ -246,8 +265,9 @@ void KillMenus(void)
  * Requires initialized menus and visual information; text objects are
  * queried for TDTA_WordWrap.
  */
-void SetMenuFlags(void)
+void SetMenuFlags(struct ViewWindow *vw)
 {
+    struct ViewObject *vo = vw->vo;
     struct Menu *menu;
     struct MenuItem *item;
     IPTR val;
@@ -255,43 +275,43 @@ void SetMenuFlags(void)
 
     D(bug("[MultiView] %s()\n", __func__));
 
-    if (win) ClearMenuStrip(win);
+    if (vw->win) ClearMenuStrip(vw->win);
 
-    ChangeItemState( MSG_MEN_PROJECT_EXPORT, (cmdexport != NULL) ? TRUE : FALSE );
-    ChangeItemState( MSG_MEN_PROJECT_SAVEAS_IFF, dto_supports_write_iff );
-    ChangeItemState( MSG_MEN_PROJECT_PRINT, dto_supports_print );
-    ChangeItemState( MSG_MEN_EDIT_COPY, dto_supports_copy );
-    ChangeItemState( MSG_MEN_EDIT_SELECTALL, dto_supports_selectall );
-    ChangeItemState( MSG_MEN_EDIT_CLEARSELECTED, dto_supports_clearselected );
+    ChangeItemState( vw->menus, MSG_MEN_PROJECT_EXPORT, (vo->exportcmd != NULL) ? TRUE : FALSE );
+    ChangeItemState( vw->menus, MSG_MEN_PROJECT_SAVEAS_IFF, vo->supports_write_iff );
+    ChangeItemState( vw->menus, MSG_MEN_PROJECT_PRINT, vo->supports_print );
+    ChangeItemState( vw->menus, MSG_MEN_EDIT_COPY, vo->supports_copy );
+    ChangeItemState( vw->menus, MSG_MEN_EDIT_SELECTALL, vo->supports_selectall );
+    ChangeItemState( vw->menus, MSG_MEN_EDIT_CLEARSELECTED, vo->supports_clearselected );
 
-    item = FindMenuItem(menus, MSG_MEN_SETTINGS);       /* Search last menu, then append dt group dependent menu */
+    item = FindMenuItem(vw->menus, MSG_MEN_SETTINGS);       /* Search last menu, then append dt group dependent menu */
     menu = (struct Menu *)item;
     if (menu)
     {
-        if (dto_subclass_gid == GID_PICTURE)
+        if (vo->subclass_gid == GID_PICTURE)
         {
             D(bug("[MultiView] is picture.datatype\n"));
-            menu->NextMenu = pictmenus;
-            SetItemChecked( MSG_MEN_PICT_FIT_WIN, pdt_fit_win );
-            SetItemChecked( MSG_MEN_PICT_KEEP_ASPECT, pdt_keep_aspect );
-            SetItemChecked( MSG_MEN_PICT_FORCE_MAP, pdt_force_map );
-            SetItemChecked( MSG_MEN_PICT_DITHER, pdt_pict_dither );
+            menu->NextMenu = vw->pictmenus;
+            SetItemChecked( vw->menus, MSG_MEN_PICT_FIT_WIN, vo->fit_win );
+            SetItemChecked( vw->menus, MSG_MEN_PICT_KEEP_ASPECT, vo->keep_aspect );
+            SetItemChecked( vw->menus, MSG_MEN_PICT_FORCE_MAP, vo->force_map );
+            SetItemChecked( vw->menus, MSG_MEN_PICT_DITHER, vo->pict_dither );
         }
-        else if (dto_subclass_gid == GID_TEXT)
+        else if (vo->subclass_gid == GID_TEXT)
         {
             D(bug("[MultiView] is text.datatype\n"));
-            menu->NextMenu = textmenus;
-            ret = GetDTAttrs(dto, TDTA_WordWrap, (IPTR)&val, TAG_DONE);
-            item = FindMenuItem(menus, MSG_MEN_TEXT_WORDWRAP);
+            menu->NextMenu = vw->textmenus;
+            ret = GetDTAttrs(vo->dto, TDTA_WordWrap, (IPTR)&val, TAG_DONE);
+            item = FindMenuItem(vw->menus, MSG_MEN_TEXT_WORDWRAP);
             if (ret && item)
             {
                 if (val) item->Flags |= CHECKED; else item->Flags &= ~CHECKED;
             }
-            SetItemChecked( MSG_MEN_TEXT_WORDWRAP, tdt_text_wordwrap );
-            ChangeItemState( MSG_MEN_TEXT_WORDWRAP, ret );
-            ChangeItemState( MSG_MEN_TEXT_SEARCH, dto_supports_search );
-            ChangeItemState( MSG_MEN_TEXT_SEARCH_PREV, dto_supports_search_prev );
-            ChangeItemState( MSG_MEN_TEXT_SEARCH_NEXT, dto_supports_search_next );
+            SetItemChecked( vw->menus, MSG_MEN_TEXT_WORDWRAP, vo->text_wordwrap );
+            ChangeItemState( vw->menus, MSG_MEN_TEXT_WORDWRAP, ret );
+            ChangeItemState( vw->menus, MSG_MEN_TEXT_SEARCH, vo->supports_search );
+            ChangeItemState( vw->menus, MSG_MEN_TEXT_SEARCH_PREV, vo->supports_search_prev );
+            ChangeItemState( vw->menus, MSG_MEN_TEXT_SEARCH_NEXT, vo->supports_search_next );
         }
         else
         {
@@ -307,23 +327,23 @@ void SetMenuFlags(void)
             {TAG_DONE               }
         };
         
-        LayoutMenusA(menus, vi, menu_tags);
+        LayoutMenusA(vw->menus, vw->vi, menu_tags);
     }
     
-    if (win) SetMenuStrip(win, menus);
+    if (vw->win) SetMenuStrip(vw->win, vw->menus);
 }
 
 /*********************************************************************************************/
 
 /*
  * Open a file requester with the localized title selected by msgtextid,
- * initializing the drawer and file from filenamebuffer. Return the path
+ * initializing the drawer and file from initialname. Return the path
  * assembled in a static 300-byte buffer, or NULL if the requester is
  * cancelled or cannot be opened. The returned storage is not owned by
  * the caller and may be overwritten by the next call. The AddPart
  * result is not checked.
  */
-STRPTR GetFileName(ULONG msgtextid)
+STRPTR GetFileName(ULONG msgtextid, CONST_STRPTR initialname, struct Window *win)
 {
     static UBYTE         pathbuffer[300];
     static UBYTE         filebuffer[300];
@@ -338,8 +358,8 @@ STRPTR GetFileName(ULONG msgtextid)
         filebuffer[299] = 0;
         pathbuffer[299] = 0;
         
-        strncpy(filebuffer, FilePart(filenamebuffer), 299);
-        CopyMem(filenamebuffer, pathbuffer, 299);
+        strncpy(filebuffer, FilePart(initialname), 299);
+        CopyMem(initialname, pathbuffer, 299);
         filepart = FilePart(pathbuffer);
         *filepart = 0;
 
@@ -475,8 +495,9 @@ static char *versToStr(char *version)
  * data, and the requester argument buffers after the requester closes.
  * Allocation failures are not handled here.
  */
-void About(void)
+void About(struct ViewWindow *vw)
 {
+    struct ViewObject *vo = vw->vo;
     struct Library      *tmpBase;
     struct IClass       *clSuper;
     struct DataType     *dt = NULL;
@@ -491,7 +512,7 @@ void About(void)
 
     tmplLen = strlen(internal_about_tmpl);
     
-    if ((classInfo = FindClassInfo(dto_subclass_gid)) != NULL)
+    if ((classInfo = FindClassInfo(vo->subclass_gid)) != NULL)
     {
         i += classInfo->templen + 1;
         count += classInfo->entries;
@@ -508,11 +529,11 @@ void About(void)
 
     abouttxt = AllocVec(count * sizeof(IPTR), MEMF_ANY | MEMF_CLEAR);
 
-    GetAttr(DTA_Name, dto, (IPTR *)&abouttxt[6]);
+    GetAttr(DTA_Name, vo->dto, (IPTR *)&abouttxt[6]);
     if (abouttxt[6])
         abouttxt[6] = (IPTR)FilePart((CONST_STRPTR)abouttxt[6]);
 
-    if (GetDTAttrs(dto, DTA_DataType, (IPTR)&dt, TAG_DONE))
+    if (GetDTAttrs(vo->dto, DTA_DataType, (IPTR)&dt, TAG_DONE))
     {
         if (dt)
         {
@@ -528,14 +549,14 @@ void About(void)
     abouttxt[5] = (IPTR) versToStr(DataTypesBase->lib_IdString);
 
     /* display version info about datatype object's class */
-    if ((tmpBase = FindClassBase(OCLASS(dto)->cl_ID)) != NULL)
+    if ((tmpBase = FindClassBase(OCLASS(vo->dto)->cl_ID)) != NULL)
     {
         abouttxt[8] = (IPTR) tmpBase->lib_Node.ln_Name;
         abouttxt[9] = (IPTR) versToStr(tmpBase->lib_IdString);
     }
 
     /* display version info about datatype object's superclass */
-    if ((clSuper = FindClassSuper(OCLASS(dto))) != NULL)
+    if ((clSuper = FindClassSuper(OCLASS(vo->dto))) != NULL)
     {
         if ((tmpBase = FindClassBase(clSuper->cl_ID)) != NULL)
         {
@@ -559,11 +580,11 @@ void About(void)
     abouttxt[4]   = (IPTR)DataTypesBase->lib_Node.ln_Name;
 
     if (classInfo)
-        classInfo->aboutFunc(dto, (char **)&abouttxt[12]);
+        classInfo->aboutFunc(vo->dto, (char **)&abouttxt[12]);
     else
         abouttxt[12] = (IPTR)"";
 
-    EasyRequestArgs(win, &es, NULL, (RAWARG)abouttxt);
+    EasyRequestArgs(vw->win, &es, NULL, (RAWARG)abouttxt);
   
     if (classInfo)
         classInfo->aboutDispose((char **)&abouttxt[12]);
@@ -574,229 +595,3 @@ void About(void)
     FreeVec((APTR)abouttxt[11]);
     FreeVec(abouttxt);
 }
-
-/*********************************************************************************************/
-
-/*
- * Send DTM_TRIGGER to the current datatype object in win, using what
- * as the trigger function and no trigger data. Return the result from
- * DoDTMethodA.
- */
-ULONG DoTrigger(ULONG what)
-{
-    struct dtTrigger msg;
-
-    D(bug("[MultiView] %s()\n", __func__));
-
-    msg.MethodID          = DTM_TRIGGER;
-    msg.dtt_GInfo         = NULL;
-    msg.dtt_Function      = what;
-    msg.dtt_Data          = NULL;
-
-    return DoDTMethodA(dto, win, NULL, (Msg)&msg);
-}
-
-/*********************************************************************************************/
-
-/*
- * Send DTM_WRITE with the specified datatype write mode. If name is
- * non-NULL, open it with MODE_NEWFILE, pass the handle to the method,
- * and close it afterward. If name is NULL, pass BNULL instead. Return
- * the method result, or FALSE if the file cannot be opened. Report an
- * open failure or a zero method result when writing to a named file.
- */
-ULONG DoWriteMethod(STRPTR name, ULONG mode)
-{
-    struct dtWrite msg;
-    BPTR fh;
-    ULONG retval;
-
-    D(bug("[MultiView] %s()\n", __func__));
-
-    fh = BNULL;
-    if (name)
-    {
-        fh = Open( name, MODE_NEWFILE );
-        if (!fh)
-        {
-            D(bug("[MultiView] Cannot open %s\n", name));
-            OutputMessage(MSG(MSG_SAVE_FAILED));
-            return FALSE;
-        }
-    }
-
-    
-    
-    msg.MethodID          = DTM_WRITE;
-    msg.dtw_GInfo         = NULL;
-    msg.dtw_FileHandle    = fh;
-    msg.dtw_Mode          = mode;
-    msg.dtw_AttrList      = NULL;
-
-    D(bug("[MultiView] Saving %s mode %ld\n", name ? name : (STRPTR)"[nothing]", mode));
-    retval = DoDTMethodA(dto, win, NULL, (Msg)&msg);
-    if (fh)
-    {
-        Close( fh );
-        if( !retval )
-        {
-            D(bug("[MultiView] Error during write !\n"));
-            OutputMessage(MSG(MSG_SAVE_FAILED));
-        }
-    }
-    return retval;
-}
-
-/*********************************************************************************************/
-
-/*
- * Send DTM_PRINT for the current object using printer.device unit 0.
- * Disable window IDCMP events and show the busy pointer during the
- * method call, then restore the event flags and clear the pointer.
- * Release the device, I/O request, and message port. Return the method
- * result, or PDERR_CANCEL if the print resources cannot be acquired.
- */
-ULONG DoPrintMethod(VOID)
-{
-    struct dtPrint msg;
-    struct MsgPort *mp;
-    struct IORequest *pio;
-    ULONG retval = PDERR_CANCEL;
-
-    D(bug("[MultiView] %s()\n", __func__));
-
-    if ((mp = CreateMsgPort())) {
-        if ((pio = CreateIORequest(mp, sizeof(union printerIO)))) {
-            if (0 == OpenDevice("printer.device", 0, pio, 0)) {
-                ULONG IDCMPFlags;
-
-                msg.MethodID          = DTM_PRINT;
-                msg.dtp_GInfo         = NULL;
-                msg.dtp_PIO           = (union printerIO *)pio;
-                msg.dtp_AttrList      = NULL;
-                D(bug("[MultiView] Printing...\n"));
-
-                /* We're not using PrintDTObjectA() here at this
-                 * time, because we don't plan on waiting for the
-                 * IDCMP_IDCMPUPDATE (DTA_PrinterStatus) message.
-                 *
-                 * So we just use the busy pointer while printing.
-                 */
-                IDCMPFlags = win->IDCMPFlags;
-                ModifyIDCMP(win, 0);
-                SetWindowPointer(win, WA_BusyPointer, TRUE);
-                retval = DoDTMethodA(dto, win, NULL, (Msg)&msg);
-                ModifyIDCMP(win, IDCMPFlags);
-                ClearPointer(win);
-
-                CloseDevice(pio);
-            }
-            DeleteIORequest(pio);
-        }
-        DeleteMsgPort(mp);
-    }
-
-    return retval;
-}
-
-/*********************************************************************************************/
-
-/*
- * Erase the window's interior and send GM_LAYOUT to the current object
- * with initial as gpl_Initial. Return the method result. Requires a
- * valid window, RastPort, and datatype object.
- */
-ULONG DoLayout(ULONG initial)
-{
-    ULONG res = 0;
-    struct gpLayout msg;
-
-    D(bug("[MultiView] %s()\n", __func__));
-
-    D(bug("=> erase\n"));
-    EraseRect(win->RPort, win->BorderLeft,
-                          win->BorderTop,
-                          win->Width - 1 - win->BorderRight,
-                          win->Height - 1 - win->BorderBottom);
-
-#if 1
-    msg.MethodID        = GM_LAYOUT;
-    msg.gpl_GInfo       = NULL;
-    msg.gpl_Initial     = initial;
-
-#if 0
-    D(bug("=> doasynclayout libcall\n"));
-    res = DoAsyncLayout(dto, &msg);
-#else
-    D(bug("=> GM_Layout method\n"));
-    res = DoDTMethodA(dto, win, 0, (Msg)&msg);
-#endif
-    D(bug("layout result %ld\n", res));
-#else
-    RemoveDTObject(win, dto);
-    AddDTObject(win, NULL, dto, -1);
-#endif
-
-    D(bug("[MultiView] %s: done\n", __func__));
-    return res;
-}
-
-/*********************************************************************************************/
-
-/*
- * With GNU C, send PDTM_SCALE to the current object with the requested
- * width and height, setting PScale_KeepAspect when aspect is true.
- * Return the method result. Other compilers return zero without sending
- * the method.
- */
-ULONG DoScaleMethod(ULONG xsize, ULONG ysize, BOOL aspect)
-{
-    D(bug("[MultiView] %s()\n", __func__));
-
-#ifdef __GNUC__
-    struct pdtScale msg;
-    
-    D(bug(" scale width %d height %d\n", xsize, ysize));
-    msg.MethodID        = PDTM_SCALE;
-    msg.ps_NewWidth     = xsize;
-    msg.ps_NewHeight    = ysize;
-    msg.ps_Flags        = aspect ? PScale_KeepAspect : 0;
-    // D(bug("- method %08lx newwidth %ld newheight %ld flags %08lx\n", msg.MethodID, msg.ps_NewWidth, msg.ps_NewHeight, msg.ps_Flags));
-
-    return DoMethodA(dto, (Msg)&msg);
-#else
-    return 0;
-#endif
-}
-
-/*********************************************************************************************/
-
-/*
- * Scale from the original picture dimensions: multiply by a positive
- * zoomer or divide by its magnitude if negative, then perform initial
- * layout. The dimensions are stored as UWORD; the caller must supply
- * a nonzero factor whose computed dimensions fit. Scaling is requested
- * without PScale_KeepAspect; the scale result is not checked.
- */
-void DoZoom(WORD zoomer)
-{
-    UWORD curwidth, curheight;
-
-    D(bug("[MultiView] %s()\n", __func__));
-
-    if (zoomer > 0)
-    {
-        curwidth = pdt_origwidth * zoomer;
-        curheight = pdt_origheight * zoomer;
-    }
-    else
-    {
-        curwidth = pdt_origwidth / -zoomer;
-        curheight = pdt_origheight / -zoomer;
-    }
-    D(bug(" zoom %d width %d height %d\n", zoomer, curwidth, curheight));
-    DoScaleMethod(curwidth, curheight, 0);
-    DoLayout(TRUE);
-}
-
-/*********************************************************************************************/
