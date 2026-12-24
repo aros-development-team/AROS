@@ -152,6 +152,8 @@ extern void InitLocale(
                                     ("OpenLocale: locale 0x%lx\n", locale));
                                 if (locale)
                                 {
+                                    /* CloseLocale() frees it at zero */
+                                    locale->il_Count = 1;
                                     InitLocale(name, locale, lp,
                                         LocaleBase);
                                     break;

@@ -58,13 +58,11 @@
                 (struct Locale *)IntLB(LocaleBase)->lb_CurrentLocale)
             {
                 /* Close old .language, if any */
-                if (IntLB(locale)->lb_CurrentLocale->il_CurrentLanguage)
-                    CloseLibrary(IntLB(locale)->lb_CurrentLocale->
-                        il_CurrentLanguage);
+                if (IntL(locale)->il_CurrentLanguage)
+                    CloseLibrary(IntL(locale)->il_CurrentLanguage);
 
                 /* Close old dos.catalog */
-                CloseCatalog(IntLB(locale)->lb_CurrentLocale->
-                    il_DosCatalog);
+                CloseCatalog(IntL(locale)->il_DosCatalog);
 
                 FreeMem(locale, sizeof(struct IntLocale));
             }
