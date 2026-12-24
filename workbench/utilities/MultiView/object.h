@@ -76,6 +76,8 @@ struct ViewObject
     /* settings for text datatypes */
     BOOL                text_wordwrap;
 
+    BOOL                immediate;              /* play sounds and animations after loading */
+
     STRPTR              exportcmd;              /* NULL disables the export menu item */
 };
 
@@ -101,6 +103,7 @@ ULONG DoGeneralMethod(struct ViewObject *vo, struct Window *win, ULONG methodid)
 ULONG DoWriteMethod(struct ViewObject *vo, struct Window *win, STRPTR name, ULONG mode);
 ULONG DoPrintMethod(struct ViewObject *vo, struct Window *win);
 ULONG DoLayout(struct ViewObject *vo, struct Window *win, ULONG initial);
+void PlayImmediately(struct ViewObject *vo);
 void FitToWindow(struct ViewObject *vo, struct Window *win);
 void RefitToWindow(struct ViewObject *vo, struct Window *win);
 void DoZoom(struct ViewObject *vo, struct Window *win, WORD zoomer);

@@ -204,8 +204,8 @@ static void CloseLibs(void)
 
 /*
  * Maps parsed CLI options from args into filename, input-source flags,
- * font selection, clipboard unit, window type and coordinates, and
- * public-screen name.
+ * font selection, clipboard unit, window type and coordinates,
+ * public-screen name and immediate playing.
  * CLIPBOARD, BOOKMARK and WINDOW modes disable the initial file requester and
  * are mutually exclusive; if several switches are supplied, WINDOW wins over
  * BOOKMARK, and BOOKMARK over CLIPBOARD. An explicit filename is not cleared
@@ -273,6 +273,9 @@ static void GetArguments(IPTR *args)
 
     if (args[ARG_BACKDROP])
         viewwin.backdrop = TRUE;
+
+    if (args[ARG_IMMEDIATE])
+        viewobj.immediate = TRUE;
 
     if (args[ARG_PUBSCREEN])
         viewwin.pubscreen = (STRPTR)args[ARG_PUBSCREEN];
@@ -629,6 +632,7 @@ int main(int argc, char **argv)
     /* The window must be opened first, see InitIScreenNotify() */
     InitWin(&viewwin);
     InitIScreenNotify();
+    PlayImmediately(&viewobj);
 
     HandleAll();
     Cleanup(NULL);

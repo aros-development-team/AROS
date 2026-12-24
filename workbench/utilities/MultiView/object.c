@@ -701,6 +701,21 @@ ULONG DoLayout(struct ViewObject *vo, struct Window *win, ULONG initial)
 /*********************************************************************************************/
 
 /*
+ * Starts playing a newly loaded sound or animation if the user wants that.
+ * Must be called when the object has been added to the window and the previous
+ * object is gone. Other datatypes ignore the attribute.
+ */
+void PlayImmediately(struct ViewObject *vo)
+{
+    D(bug("[MultiView] %s()\n", __func__));
+
+    if (vo->dto && vo->immediate)
+        SetDTAttrs(vo->dto, NULL, NULL, DTA_Immediate, TRUE, TAG_DONE);
+}
+
+/*********************************************************************************************/
+
+/*
  * With GNU C, send PDTM_SCALE to the current object with the requested
  * width and height, setting PScale_KeepAspect when aspect is true.
  * Return the method result. Other compilers return zero without sending

@@ -609,6 +609,8 @@ static void LoadObject(struct ViewWindow *vw, STRPTR name)
                     TAG_DONE);
         DoLayout(vo, vw->win, TRUE);
     }
+
+    PlayImmediately(vo);
 }
 
 /*********************************************************************************************/
