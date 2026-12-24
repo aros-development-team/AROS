@@ -5,6 +5,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM      test-library-dummytest_auto \
 #MM      test-library-usereltest \
 #MM      test-library-norootreltest \
+#MM      test-library-pertaskparenttest \
 #MM      test-library-peropenertest \
 #MM      test-library-peropenertest_child \
 #MM      test-genmodule-library-cunit
@@ -31,6 +32,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM test-library-usereltest :  test-library-userellib
 #MM test-library-norootreltest : test-library-norootrellib test-library-userellib \
 #MM     test-library-pertasklib test-library-dummylib
+#MM test-library-pertaskparenttest : test-library-pertasklib
 
 #MM- test-library-clean : \
 #MM      test-library-dummytest-clean \
@@ -41,7 +43,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM      test-library-pertasklib-clean \
 #MM      test-library-userellib-clean \
 #MM      test-library-norootrellib-clean \
-#MM      test-library-norootreltest-clean
+#MM      test-library-norootreltest-clean \
+#MM      test-library-pertaskparenttest-clean
 
 TARGETDIR := $(AROS_TESTS)/Library
 CUNITEXEDIR := $(AROS_TESTS)/cunit/genmodule/library
@@ -75,6 +78,10 @@ USER_LDFLAGS := -L$(TARGETDIR)/$(AROS_DIR_DEVELOPER)/lib
 %build_prog mmake=test-library-norootreltest \
     progname=norootreltest targetdir=$(TARGETDIR) \
     uselibs="norootrel"
+
+# Opens pertask.library itself, from several tasks.
+%build_prog mmake=test-library-pertaskparenttest \
+    progname=pertaskparenttest targetdir=$(TARGETDIR)
 
 # Libraries
 
