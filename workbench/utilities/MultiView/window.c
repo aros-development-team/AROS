@@ -428,7 +428,11 @@ static void OpenView(struct ViewWindow *vw)
                     PDTA_DitherQuality, (vo->pict_dither) ? 4 : 0,
                     TDTA_WordWrap, vo->text_wordwrap,
                     TAG_DONE);
-        FitToWindow(vo, vw->win);
+        if (vo->fit_win && vo->subclass_gid == GID_PICTURE)
+        {
+            FitToWindow(vo, vw->win);
+            DoLayout(vo, vw->win, TRUE);
+        }
     }
 }
 
@@ -886,7 +890,6 @@ static void RestoreWindow(struct ViewWindow *vw)
  */
 void HandleAppMessages(struct ViewWindow *vw)
 {
-    struct ViewObject *vo = vw->vo;
     struct AppMessage *appmsg;
     UBYTE namebuffer[300];
 
@@ -916,11 +919,7 @@ void HandleAppMessages(struct ViewWindow *vw)
         if (drop)
         {
             ActivateWindow(vw->win);
-            if (load)
-            {
-                LoadObject(vw, namebuffer);
-                FitToWindow(vo, vw->win);
-            }
+            if (load) LoadObject(vw, namebuffer);
         }
 
     } /* while ((appmsg = (struct AppMessage *) GetMsg(msgport))) */
@@ -1373,7 +1372,7 @@ BOOL HandleWindowMessages(struct ViewWindow *vw)
 
             case IDCMP_NEWSIZE:
                 D(bug("IDCMP NEWSIZE\n"));
-                FitToWindow(vw->vo, vw->win);
+                RefitToWindow(vw->vo, vw->win);
                 break;
 
             case IDCMP_IDCMPUPDATE:

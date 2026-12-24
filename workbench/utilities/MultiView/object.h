@@ -68,6 +68,8 @@ struct ViewObject
     WORD                zoom;
     BOOL                fit_win;
     BOOL                keep_aspect;
+    WORD                fitwidth;               /* window size of the last fitting */
+    WORD                fitheight;
     BOOL                force_map;
     BOOL                pict_dither;
 
@@ -100,6 +102,7 @@ ULONG DoWriteMethod(struct ViewObject *vo, struct Window *win, STRPTR name, ULON
 ULONG DoPrintMethod(struct ViewObject *vo, struct Window *win);
 ULONG DoLayout(struct ViewObject *vo, struct Window *win, ULONG initial);
 void FitToWindow(struct ViewObject *vo, struct Window *win);
+void RefitToWindow(struct ViewObject *vo, struct Window *win);
 void DoZoom(struct ViewObject *vo, struct Window *win, WORD zoomer);
 
 void MarkObject(struct ViewObject *vo);

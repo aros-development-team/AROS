@@ -731,6 +731,7 @@ static ULONG DoScaleMethod(struct ViewObject *vo, ULONG xsize, ULONG ysize, BOOL
 /*
  * When picture fitting is enabled, scales the current datatype content
  * to the window client dimensions, honoring the aspect-ratio setting.
+ * The new size becomes visible with the next layout.
  */
 void FitToWindow(struct ViewObject *vo, struct Window *win)
 {
@@ -744,9 +745,28 @@ void FitToWindow(struct ViewObject *vo, struct Window *win)
         y = win->Height - (win->BorderTop + win->BorderBottom + 4);
         D(bug("=> width %ld height %ld\n", x, y));
         DoScaleMethod(vo, x, y, vo->keep_aspect);
-//      DoLayout(TRUE); seems to be done by intuition ?
+        vo->fitwidth = win->Width;
+        vo->fitheight = win->Height;
     }
     D(bug("[MultiView] %s: done\n", __func__));
+}
+
+/*********************************************************************************************/
+
+/*
+ * Fits a picture to a window which was resized. Intuition does a layout
+ * before it sends IDCMP_NEWSIZE, i.e. still with the old picture size. That's
+ * why another layout is needed after scaling. Does nothing if the picture is
+ * already fitted to this window size, e.g. if several messages were queued.
+ */
+void RefitToWindow(struct ViewObject *vo, struct Window *win)
+{
+    if (vo->dto && vo->fit_win && vo->subclass_gid == GID_PICTURE &&
+        (vo->fitwidth != win->Width || vo->fitheight != win->Height))
+    {
+        FitToWindow(vo, win);
+        DoLayout(vo, win, TRUE);
+    }
 }
 
 /*********************************************************************************************/
