@@ -95,7 +95,7 @@ def prepare(root, output):
                  'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
                  'io_reply_port', 'io_wait_drained', 'io_release', 'io_unlink_reply', 'io_copy_idle', 'io_refresh_reply_port',
                  'io_copies', 'io_copy_owner', 'io_submit_map', 'audio_copy_done', 'io_wait_polls',
-                 'io_wait_done', 'io_collect', 'io_wait_cancel', 'io_wait', 'm68k_WaitIO')
+                 'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel', 'io_wait', 'm68k_WaitIO')
     dev_code = ''.join(function(devices, n) for n in dev_names)
 
     heap_code = ''.join(function(memory, n) for n in (

@@ -2472,8 +2472,9 @@ For asynchronous replies, `WaitIO` checks completion with the guest lock
 released, obtains the lock and calls native `WaitIO` to remove the
 completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
 under the same lock and marks a reply that it takes from under a waiter as
-free, so a single waiter returns the result without removing the node again.
-Two waiters on one request are not covered, see the limitations. If
+free, so a waiter returns the result without removing the node again. A
+waiter marks the reply that it collects in the same way for a second waiter,
+except on `audio.device`, see the limitations. If
 the Process port is lost in between, the waiter leaves the reply there.
 
 On an idle open or bound copy, `WaitIO()` returns the program's signed `io_Error` at
@@ -2645,7 +2646,7 @@ finishes, and submissions on it check the waiting and draining marks. An
 already-dequeued native reply can be returned by a collector while
 Paula work is still in progress. The program lock arbitrates between a
 program's `GetMsg()` and the `WaitIO()` of a single waiter removing the same
-reply, not between two waiters.
+reply, not between two waiters on an audio request.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
 native collectors. Waiting for deferred native I/O can
@@ -3489,15 +3490,46 @@ Further limitations visible in the code:
   it. Selected voices restart from their registers only if all four channels
   can be allocated together. If that allocation is refused, the channel
   stays silent with its bit set in `DMACONR`, as after a refused first start.
-- Two tasks must not wait at the same time in `WaitIO()` or `DoIO()` for the
-  same request, opened or copied. Only `timer.device` refuses the second
-  waiter. On other devices both can collect the reply. The second then
-  removes a node that is no longer on the port's list, which can damage
-  memory.
+- When two tasks wait at the same time in `WaitIO()` or `DoIO()` for the same
+  request, opened or copied, `timer.device` refuses the second waiter. On
+  `audio.device` both can collect the reply. The second then removes a node
+  that is no longer on the port's list, which can damage memory. On other
+  devices one removes the reply and both return the result. Until both have
+  returned, the program must not close the request or use it again. If it
+  sends it again too early, the outcome for the late waiter depends on the
+  new command:
+  - If it is in flight and the late waiter has not yet seen the first
+    completion, the late waiter waits for it. This is typical of a waiter
+    that polls because the reply port belongs to another task.
+  - If it is in flight and the late waiter has seen the first completion but
+    did not yet have the program lock, the late waiter returns `IOERR_NOCMD`
+    and leaves the request alone. Only a late `WaitIO()` waits instead, if
+    another task waits for the new command.
+  - If it has completed, the late waiter collects its reply. A task in
+    `WaitPort()` does not find that reply.
+  - If it is a `DoIO()` still inside `BeginIO()`, the late waiter can return
+    early, as described in the next entry.
+  - If `GetMsg()` has taken its reply, the late waiter can remove the node a
+    second time, which can damage memory. `GetMsg()` marks a reply only
+    while a waiter is recorded, and the first waiter cleared that record.
+  - A late waiter that is being removed with `RemTask()` can abort it.
 - `WaitIO()` can return early if another task is still inside `DoIO()` for
   the same request on a device other than `timer.device` and `audio.device`.
   Until the device's `BeginIO()` returns, the quick flag that `DoIO()` set
-  makes the request look complete. A console read is not affected.
+  makes the request look complete. The early return also clears the waiting
+  mark of that `DoIO()`. Until the `DoIO()` has returned, the program must
+  not use the request again or close it: the bridge no longer refuses that,
+  so a request that the device has queued can be linked twice or freed, which
+  can damage memory. A console read is not affected. Two results of the same
+  window:
+  - `WaitIO()` can return `IOERR_NOCMD` although nothing was sent again. This
+    happens if the device clears the quick flag between the two tests that
+    `WaitIO()` makes, or if a third task's early return has cleared the
+    waiting mark. Only the result is wrong, the request is left alone.
+  - A task that is stopped by `RemTask()` in this `WaitIO()` marks the request
+    free. If the device has already set the message type and then queues the
+    request, it looks complete while it is in flight. `DoIO()` can then
+    return early, and sending the request again can damage memory.
 - A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.

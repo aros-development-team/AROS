@@ -394,11 +394,11 @@ static ULONG Wait(ULONG mask)
     hook();
     return mask;
 }
-static BOOL task_stopped;
+static BOOL task_stopped, stop_later;
 static BOOL m68k_task_removed(const struct M68KEmuContext *ctx) { return task_stopped; }
 static const BOOL *m68k_task_stop_flag(const struct M68KEmuContext *ctx)
 {
-    return task_stopped ? &task_stopped : NULL;
+    return task_stopped || stop_later ? &task_stopped : NULL;
 }
 static void m68k_exec_detach(const struct M68KEmuContext *ctx, const struct Task *t) { abort(); }
 /* No running CPU: a timer wait takes the native path. */
@@ -572,9 +572,17 @@ static LONG OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULON
     return 0;
 }
 
+static void (*check_hook)(void);    /* runs once, after a request was seen in flight */
 static struct IORequest *CheckIO(struct IORequest *io)
 {
-    return (io->io_Flags & IOF_QUICK) || io->io_Message.mn_Node.ln_Type != NT_MESSAGE ? io : NULL;
+    void (*hook)(void) = check_hook;
+
+    if ((io->io_Flags & IOF_QUICK) || io->io_Message.mn_Node.ln_Type != NT_MESSAGE)
+        return io;
+    check_hook = NULL;
+    if (hook)
+        hook();
+    return NULL;
 }
 
 static BOOL take_in_flight(const struct IORequest *io)
@@ -3496,6 +3504,212 @@ static void test_console_unit(void)
     finish(&ctx, "context teardown frees the remaining units");
 }
 
+static BOOL peer_sends_again;
+
+static void peer_sends(void)
+{
+    send_io(peer_ctx, peer_cpu, taken_addr);
+}
+
+/* The peer waits for the same request, and is the first to run again. */
+static void peer_collects_first(void)
+{
+    const struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    complete(m->native, IOERR_UNITBUSY);
+    peer_result = wait_io(peer_ctx, peer_cpu, taken_addr);
+    /* The other waiter has seen the completion and queues for the lock. */
+    if (peer_sends_again)
+        obtain_hook = peer_sends;
+}
+
+/* Two tasks wait for one console read, sent on the open itself or on a
+   copy. The first waits in WaitIO() or DoIO(), the peer in WaitIO(). */
+static void test_two_waiters(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open for two waiters");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    reads_wait = TRUE;
+    for (unsigned i = 0; i < 8; i++)
+    {
+        const ULONG addr = (i & 2) ? COPY : REQ;
+        LONG err;
+
+        peer_sends_again = (i & 4) != 0;
+        taken_addr = addr;
+        aborts = 0;
+        peer_result = 1;
+        command(&ctx, addr, CMD_READ);
+        memory[addr + IO_MSGTYPE] = 0x5a;
+        if (!(i & 1))
+            send_io(&ctx, &cpu, addr);
+        wait_hook = peer_collects_first;
+        err = (i & 1) ? do_io(&ctx, &cpu, addr) : wait_io(&ctx, &cpu, addr);
+        const struct M68KIoMap *m = io_find(&ctx, addr);
+        const struct MsgPort *port = m->native->io_Message.mn_ReplyPort;
+        CHECK(peer_result == IOERR_UNITBUSY && !bad_unlinks && !bad_waits &&
+              memory[addr + IO_MSGTYPE] == 0x5a,
+              "one waiter removes the reply and neither changes the program's node");
+        if (peer_sends_again)
+        {
+            CHECK(err == IOERR_NOCMD && m->queued && m->pending && m->submitter &&
+                  !CheckIO(m->native) && !check_io(&ctx, &cpu, addr),
+                  "the late waiter leaves the request that was sent again alone");
+            complete(m->native, 0);
+            CHECK(!wait_io(&ctx, &cpu, addr), "the new command is collected");
+        }
+        else
+            CHECK(err == IOERR_UNITBUSY && (BYTE)memory[addr + IO_ERROR] == err,
+                  "both waiters return the result");
+        cpu.a[1] = addr;
+        m68k_AbortIO(&ctx, &cpu);
+        CHECK(check_io(&ctx, &cpu, addr) == addr && !aborts && !bad_unlinks && !m->waiting &&
+              wait_io(&ctx, &cpu, addr) == (peer_sends_again ? 0 : IOERR_UNITBUSY) &&
+              !m->queued && !m->submitter && IsListEmpty(&port->mp_MsgList),
+              "poll, abort and a later wait find an idle request");
+    }
+
+    /* Another task's DoIO() is still inside the device's BeginIO(). */
+    struct M68KIoMap *open = io_find(&ctx, REQ);
+    open->native->io_Flags = IOF_QUICK;
+    open->native->io_Message.mn_Node.ln_Type = 0;
+    open->waiting = TRUE;
+    wait_io(&ctx, &cpu, REQ);
+    CHECK(!open->native->io_Message.mn_Node.ln_Type, "a waiter leaves the node of a running command alone");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "two waiters leave nothing behind");
+}
+
+/* The peer collects the reply, and the program sends the request again
+   while the late waiter queues for the lock. */
+enum { LATE_REPLY, LATE_STOP, LATE_POLLED_STOP };
+static unsigned late_case;
+
+static void reply_after_check(void)
+{
+    complete(io_find(peer_ctx, taken_addr)->native, 0);
+}
+
+static void late_send(void)
+{
+    send_io(peer_ctx, peer_cpu, taken_addr);
+    if (late_case == LATE_REPLY)
+        check_hook = reply_after_check;
+    else
+        task_stopped = TRUE;
+}
+
+static void late_first_reply(void)
+{
+    delay_hook = NULL;
+    complete(io_find(peer_ctx, taken_addr)->native, IOERR_UNITBUSY);
+    peer_result = wait_io(peer_ctx, peer_cpu, taken_addr);
+    task_stopped = late_case == LATE_POLLED_STOP;
+    obtain_hook = late_send;
+}
+
+static void test_late_waiter(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    struct Task other = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open for a late waiter");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    reads_wait = TRUE;
+    for (unsigned i = 0; i < 12; i++)
+    {
+        const ULONG addr = (i & 1) ? COPY : REQ;
+        const BOOL synchronous = (i & 2) != 0;
+        struct MsgPort *port;
+        const struct M68KIoMap *m;
+        LONG err;
+
+        late_case = i >> 2;
+        /* DoIO() neither polls nor looks at the stop flag. */
+        if (synchronous && late_case != LATE_REPLY)
+            continue;
+        taken_addr = addr;
+        aborts = 0;
+        stop_later = late_case != LATE_REPLY;
+        command(&ctx, addr, CMD_READ);
+        if (!synchronous)
+            send_io(&ctx, &cpu, addr);
+        if (late_case == LATE_POLLED_STOP)
+        {
+            shadow_lookup(&ctx, PORT);
+            io_find(&ctx, addr)->native->io_Message.mn_ReplyPort->mp_SigTask = &other;
+            delay_hook = late_first_reply;
+        }
+        else
+            wait_hook = late_first_reply;
+        err = synchronous ? do_io(&ctx, &cpu, addr) : wait_io(&ctx, &cpu, addr);
+        m = io_find(&ctx, addr);
+        port = m->native->io_Message.mn_ReplyPort;
+        port->mp_SigTask = &task;
+        CHECK(!wait_hook && !delay_hook && !obtain_hook && !check_hook && peer_result == IOERR_UNITBUSY &&
+              !aborts && !bad_unlinks && !bad_waits, "the late waiter ran after the request was sent again");
+        task_stopped = stop_later = FALSE;
+        CHECK(err == IOERR_NOCMD && m->queued && m->pending && m->submitter && !m->result_pending &&
+              m->native->io_Message.mn_Node.ln_Type == (late_case == LATE_REPLY ? NT_REPLYMSG : NT_MESSAGE),
+              "a late waiter leaves the new command alone");
+        if (late_case != LATE_REPLY)
+            complete(m->native, 0);
+        CHECK(!wait_io(&ctx, &cpu, addr) && IsListEmpty(&port->mp_MsgList) && !bad_unlinks,
+              "the new reply is collected once");
+    }
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a late waiter leaves nothing behind");
+}
+
+static void device_queues_quick(void)
+{
+    struct IORequest *io = io_find(peer_ctx, REQ)->native;
+
+    io->io_Flags = 0;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+}
+
+static void device_replies(void)
+{
+    struct IORequest *io = io_find(peer_ctx, REQ)->native;
+
+    io->io_Error = IOERR_UNITBUSY;
+    ReplyMsg(&io->io_Message);
+}
+
+/* The device queues another task's DoIO() after a peer saw the quick flag. */
+static void test_wait_on_quick_doio(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open for a peer's DoIO");
+    peer_ctx = &ctx;
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    m->native->io_Flags = IOF_QUICK;
+    m->native->io_Message.mn_Node.ln_Type = 0;
+    m->waiting = TRUE;
+    obtain_hook = device_queues_quick;
+    wait_hook = device_replies;
+    CHECK(wait_io(&ctx, &cpu, REQ) == IOERR_UNITBUSY && !obtain_hook && !wait_hook && !bad_waits,
+          "the peer waits for the command that the device queued");
+    wait_hook = NULL;
+    m->waiting = FALSE;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "the peer's wait leaves nothing behind");
+}
+
 static void test_other_kinds(void)
 {
     struct M68KEmuContext ctx;
@@ -3733,6 +3947,9 @@ int main(void)
     test_open_without_handle();
     test_copy_during_close();
     test_peer_takes_awaited_reply();
+    test_two_waiters();
+    test_late_waiter();
+    test_wait_on_quick_doio();
     test_other_kinds();
     test_console_open();
     test_console_close(FALSE);

@@ -740,9 +740,10 @@ static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL te
     abort();
 }
 
-static LONG io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+static LONG io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL *mine)
 {
     (void)ctx;
+    *mine = TRUE;
     return WaitIO(m->native);
 }
 

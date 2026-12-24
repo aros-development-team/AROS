@@ -797,6 +797,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     struct Task task2 = { "inflight2", TRUE, 0, 0 };
     struct IORequest io1, io2;
     struct M68KIoMap map2;
+    BOOL mine;
     struct MsgPort *twin1, *twin2;
     ULONG mport1, mport2;
     BOOL own = FALSE;
@@ -852,7 +853,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delayed_io = &io2;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&ctx, &map2) == 0, "io_wait completes on a disarmed port twin");
+    CHECK(io_wait(&ctx, &map2, &mine) == 0, "io_wait completes on a disarmed port twin");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) until the reply arrived");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on a PA_IGNORE port");
     CHECK(task1.dead_signals == 0 && task2.sigs == 0,
@@ -870,7 +871,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delay_ticks_left = 2;
     delay_calls = 0;
     gil_releases = gil_obtains = 0;
-    CHECK(io_wait(&ctx, &map2) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
+    CHECK(io_wait(&ctx, &map2, &mine) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
           "io_wait polls a PA_IGNORE port whose other flag bits are set");
     CHECK(gil_releases == 1 && gil_obtains == 1,
           "a live poll releases the program lock once through reply collection");
@@ -1005,6 +1006,7 @@ static void test_iowait_other_task_on_armed_port(void)
     struct Task waiter = { "waiter", TRUE, 0, 0 };
     struct IORequest io;
     struct M68KIoMap map;
+    BOOL mine;
     struct MsgPort *twin;
     ULONG mport;
     BOOL own = FALSE;
@@ -1033,7 +1035,7 @@ static void test_iowait_other_task_on_armed_port(void)
     delayed_io = &io;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&ctx, &map) == 0, "io_wait from another task completes cleanly");
+    CHECK(io_wait(&ctx, &map, &mine) == 0, "io_wait from another task completes cleanly");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) while waiting on another task's port");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on another task's port");
     CHECK(owner.sigs == (1UL << 21), "reply on armed port still signalled its owning task");
