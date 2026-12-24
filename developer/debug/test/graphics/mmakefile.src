@@ -9,6 +9,7 @@ FILES := screenppm \
     areatest2 \
     bltbitmapalpha \
     bltbitmap_count \
+    clipblit_minterm \
     copper \
     gfx \
     gfxinfo \

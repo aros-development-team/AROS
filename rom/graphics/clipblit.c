@@ -127,8 +127,16 @@
 
     if(li_locked) UnlockLayerInfo(srcRP->Layer->LayerInfo);
 
+    /* An area blitted onto itself (programs clear, fill and invert that way)
+       and one whose result does not depend on the source need no care about
+       the order, only their minterm. MoveRaster() below knows none. */
+    if(srcRP == destRP &&
+            ((xSrc == xDest && ySrc == yDest) || !(((minterm >> 2) ^ minterm) & 0x30))) {
+        internal_ClipBlit(srcRP, xSrc, ySrc, destRP, xDest, yDest, xSize, ySize,
+                          minterm, GfxBase);
+    }
     /* check for overlapping blits */
-    if(srcRP == destRP) {
+    else if(srcRP == destRP) {
         struct Rectangle Rect;
 
         /* Combine source and destination rectangles to check for overlapping areas */
