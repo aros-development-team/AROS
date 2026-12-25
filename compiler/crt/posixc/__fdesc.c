@@ -327,23 +327,33 @@ static int __getfdslot_from(int wanted_fd, int startfd)
            number stays reserved for the other table until that one closes
            it too. */
         for (;;) {
+            fd_owner_t owner;
+
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            if (error != EBUSY || FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC)
+            if (error != EBUSY)
                 break;
+
+            /* The number can be released, or change owner, between any two
+               of these calls: each answer is acted on by itself. */
+            owner = FD_GetOwner(wanted_fd);
+            if (owner == FD_OWNER_NONE)
+                continue;   /* released in between: reserve it */
+
+            if (owner != FD_OWNER_POSIXC) {
+                /* fd.library numbers are system-wide. A number held there
+                   by another subsystem is as a rule a socket of another
+                   process, which must not stop this process from using the
+                   number: dup2() and the shell's "exec 5>file" name their
+                   target. The descriptor then lives in this table only
+                   (fdesc.fdlocal, set in __setfdesc()). */
+                error = 0;
+                break;
+            }
+
             error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
             if (error != EBADF)
                 break;
             /* the other table released the number in between: reserve it */
-        }
-        /* fd.library numbers are system-wide. A number held there by
-           another subsystem is as a rule a socket of another process, which
-           must not stop this process from using the number: dup2() and the
-           shell's "exec 5>file" name their target. The descriptor then lives
-           in this table only (fdesc.fdlocal, set in __setfdesc()). */
-        if (error == EBUSY) {
-            fd_owner_t owner = FD_GetOwner(wanted_fd);
-            if (owner != FD_OWNER_NONE && owner != FD_OWNER_POSIXC)
-                error = 0;
         }
         if (error) {
             FD_UNLOCK(PosixCBase);
