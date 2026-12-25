@@ -128,6 +128,13 @@ struct AslBase_intern;
 #define ASLLV_DeltaFactor       (ASLLV_Dummy + 16)
 #define ASLLV_DoSaveMode        (ASLLV_Dummy + 17)
 
+/* Position and size in the units used by the connected scroller. These are
+   pixels or, if the list is too high for the 16 bit wide values of propgclass,
+   lines. */
+#define ASLLV_ScrollerTop       (ASLLV_Dummy + 18)
+#define ASLLV_ScrollerTotal     (ASLLV_Dummy + 19)
+#define ASLLV_ScrollerVisible   (ASLLV_Dummy + 20)
+
 /* ButtonClass */
 
 #define ASLBT_Dummy             (PGA_Top + 300)

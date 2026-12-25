@@ -69,17 +69,17 @@ static const struct TagItem arrowdec_to_prop [] =
 
 static const struct TagItem prop_to_lv [] =
 {
-    {PGA_Top            , ASLLV_TopPixel},
-    {TAG_DONE                           }
+    {PGA_Top            , ASLLV_ScrollerTop },
+    {TAG_DONE                               }
 };
 
 static const struct TagItem lv_to_prop [] =
 {
-    {ASLLV_TopPixel     , PGA_Top           },
-    {ASLLV_TotalPixels  , PGA_Total         },
-    {ASLLV_VisiblePixels, PGA_Visible       },
-    {ASLLV_DeltaFactor  , ASLSC_DeltaFactor },
-    {TAG_DONE                               }
+    {ASLLV_ScrollerTop      , PGA_Top           },
+    {ASLLV_ScrollerTotal    , PGA_Total         },
+    {ASLLV_ScrollerVisible  , PGA_Visible       },
+    {ASLLV_DeltaFactor      , ASLSC_DeltaFactor },
+    {TAG_DONE                                   }
 
 };
 
