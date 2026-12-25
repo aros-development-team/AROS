@@ -19,6 +19,7 @@
             static const FMTPRINTF_TYPE flagc[] = {FMTPRINTF_STR('#'), FMTPRINTF_STR('0'), FMTPRINTF_STR('-'), FMTPRINTF_STR(' '), FMTPRINTF_STR('+') };
             size_t width=0, preci=ULONG_MAX, flags=0; /* Specifications */
             FMTPRINTF_TYPE type, subtype = FMTPRINTF_STR('i');
+            FMTPRINTF_TYPE hhtype=0;
 #ifdef AROS_HAVE_LONG_LONG
             FMTPRINTF_TYPE lltype=0;
 #endif
@@ -80,6 +81,26 @@
 
             if (*ptr == FMTPRINTF_STR('h') || *ptr == FMTPRINTF_STR('l') || *ptr == FMTPRINTF_STR('L') || *ptr == FMTPRINTF_STR('z'))
                 subtype=*ptr++;
+            else if (*ptr == FMTPRINTF_STR('t'))                       /* ptrdiff_t */
+            {
+                subtype = FMTPRINTF_STR('l');
+                ptr++;
+            }
+            else if (*ptr == FMTPRINTF_STR('j'))                       /* intmax_t */
+            {
+                subtype = FMTPRINTF_STR('l');
+#ifdef AROS_HAVE_LONG_LONG
+                if (sizeof(long long) > sizeof(long))
+                    lltype = 1;
+#endif
+                ptr++;
+            }
+
+            if (subtype == FMTPRINTF_STR('h') && *ptr == FMTPRINTF_STR('h'))
+            {
+                hhtype = 1;                                            /* char sized argument */
+                ptr++;
+            }
 
             if (*ptr == FMTPRINTF_STR('l') || *ptr == FMTPRINTF_STR('q'))
             {
@@ -147,7 +168,11 @@
                         else if (subtype == FMTPRINTF_STR('z'))
                             v2 = va_arg(args, size_t);
                         else
+                        {
                             v2 = va_arg(args, signed int);
+                            if (hhtype)
+                                v2 = (signed char)v2;
+                        }
 
                         if (v2 < 0)
                         {
@@ -177,7 +202,11 @@
                         else if (subtype == FMTPRINTF_STR('z'))
                             v = va_arg(args, size_t);
                         else
+                        {
                             v = va_arg(args, unsigned int);
+                            if (hhtype)
+                                v = (unsigned char)v;
+                        }
 
                         if (flags & ALTERNATEFLAG)
                         {
