@@ -321,19 +321,40 @@ static WORD mouseitem(Class *cl, Object *o, WORD mousex, WORD mousey)
 
 /***********************************************************************************/
 
+/* propgclass stores PGA_Top, PGA_Total and PGA_Visible as UWORD. If the height
+   of the list in pixels doesn't fit, the scroller has to work with lines. */
+
+static LONG scrollerunit(struct AslListViewData *data)
+{
+    return (data->totalpixels > 0xFFFF) ? data->lineheight : 1;
+}
+
+/***********************************************************************************/
+
+static LONG scrollertop(struct AslListViewData *data)
+{
+    LONG unit = scrollerunit(data);
+
+    /* Round up, so that the scroller is at its end when the list is */
+    return (data->toppixel + unit - 1) / unit;
+}
+
+/***********************************************************************************/
+
 static void notifyall(Class *cl, Object *o, struct GadgetInfo *gi, STACKULONG flags)
 {
     struct AslListViewData      *data = INST_DATA(cl, o);
+    LONG                        unit = scrollerunit(data);
     struct TagItem              tags[] =
     {
-        {ASLLV_Top          , data->top             },
-        {ASLLV_TopPixel     , data->toppixel        },
-        {ASLLV_Total        , data->total           },
-        {ASLLV_TotalPixels  , data->totalpixels     },
-        {ASLLV_Visible      , data->visible         },
-        {ASLLV_VisiblePixels, data->visiblepixels   },
-        {ASLLV_DeltaFactor  , data->lineheight      },
-        {TAG_DONE                                   }
+        {ASLLV_Top              , data->top                 },
+        {ASLLV_ScrollerTop      , scrollertop(data)         },
+        {ASLLV_Total            , data->total               },
+        {ASLLV_ScrollerTotal    , data->totalpixels / unit  },
+        {ASLLV_Visible          , data->visible             },
+        {ASLLV_ScrollerVisible  , data->visiblepixels / unit},
+        {ASLLV_DeltaFactor      , data->lineheight / unit   },
+        {TAG_DONE                                           }
     };
     struct opUpdate              opu;
 
@@ -358,9 +379,9 @@ static void notifytop(Class *cl, Object *o, struct GadgetInfo *gi, STACKULONG fl
     struct AslListViewData      *data = INST_DATA(cl, o);
     struct TagItem              tags[] =
     {
-        {ASLLV_Top      , data->top     },
-        {ASLLV_TopPixel , data->toppixel},
-        {TAG_DONE                       }
+        {ASLLV_Top          , data->top         },
+        {ASLLV_ScrollerTop  , scrollertop(data) },
+        {TAG_DONE                               }
     };
     struct opUpdate             opu;
 
@@ -394,11 +415,22 @@ IPTR AslListView__OM_SET(Class * cl, Object * o, struct opSet * msg)
         switch(tag->ti_Tag)
         {
             case ASLLV_Top:
-                tidata *= data->lineheight;
-                /* fall through */
-
             case ASLLV_TopPixel:
-                newtop = tidata;
+            case ASLLV_ScrollerTop:
+                newtop = (LONG)tidata;
+                if (tag->ti_Tag == ASLLV_Top)
+                {
+                    newtop *= data->lineheight;
+                }
+                else if (tag->ti_Tag == ASLLV_ScrollerTop)
+                {
+                    /* The scroller also reports back the values which it got
+                       from us. Ignore them, because they may be rounded. */
+                    if (newtop == scrollertop(data)) break;
+
+                    newtop *= scrollerunit(data);
+                }
+
                 if (newtop + data->visiblepixels > data->totalpixels)
                 {
                     newtop = data->totalpixels - data->visiblepixels;
@@ -1043,7 +1075,7 @@ IPTR AslListView__GM_RENDER(Class *cl, Object *o, struct gpRender *msg)
     {
         if (data->rendersingleitem == -1)
         {
-            WORD abs_scroll = (data->scroll >= 0) ? data->scroll : -data->scroll;
+            LONG abs_scroll = (data->scroll >= 0) ? data->scroll : -data->scroll;
 
             if ((abs_scroll == 0) || (abs_scroll > data->visiblepixels / 2))
             {

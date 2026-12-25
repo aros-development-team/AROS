@@ -469,8 +469,8 @@ struct AslListViewData
     LONG                visiblepixels;
     LONG                toppixel;
     LONG                totalpixels;
+    LONG                scroll;
     WORD                rendersingleitem;
-    WORD                scroll;
     BYTE                layouted;
     BYTE                doubleclicked;
     BYTE                dosavemode;
