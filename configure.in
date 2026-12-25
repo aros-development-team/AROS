@@ -307,6 +307,10 @@ case "$host_os" in
     aros*)
         aros_host_arch="aros"
         aros_host_cflags="$aros_host_cflags $aros_host_cc_pipe"
+        # The build system hands the programs it builds for the build
+        # machine *nix style paths
+        aros_host_cflags="$aros_host_cflags -nix"
+        aros_host_ldflags="$aros_host_ldflags -nix"
         case "$host_cpu" in
             *aarch64*)
                 aros_host_cpu="aarch64"
