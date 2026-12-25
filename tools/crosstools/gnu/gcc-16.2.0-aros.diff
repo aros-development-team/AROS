@@ -842,6 +842,60 @@ diff -ruN gcc-16.2.0/gcc/config/riscv/aros-noa.h gcc-16.2.0.aros/gcc/config/risc
 +   libriscvatomic, which is linked ahead of libgcc.  */
 +#undef  LIBGCC_SPEC
 +#define LIBGCC_SPEC "-lriscvatomic -lgcc"
+diff -ruN gcc-16.2.0/gcc/config/riscv/aros.h gcc-16.2.0.aros/gcc/config/riscv/aros.h
+--- gcc-16.2.0/gcc/config/riscv/aros.h
++++ gcc-16.2.0.aros/gcc/config/riscv/aros.h
+@@ -0,0 +1,25 @@
++/* Definitions for RISC-V AROS.
++   Copyright (C) 2026 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++/* AROS programs are relocatable objects and are never relaxed by the
++   linker.  The relocations that only exist to allow relaxation make up
++   most of a program's relocation table, so they are not asked for unless
++   -mrelax is given.  */
++#undef  SUBTARGET_DRIVER_SELF_SPECS
++#define SUBTARGET_DRIVER_SELF_SPECS "%{!mrelax:%{!mno-relax:-mno-relax}}"
+diff -ruN gcc-16.2.0/gcc/config/riscv/riscv.h gcc-16.2.0.aros/gcc/config/riscv/riscv.h
+--- gcc-16.2.0/gcc/config/riscv/riscv.h
++++ gcc-16.2.0.aros/gcc/config/riscv/riscv.h
+@@ -116,6 +116,11 @@
+ #define ARCH_UNSET_CLEANUP_SPECS  \
+   "%{march=unset:%<march=*} "  \
+ 
++/* Specs a target's own header adds to DRIVER_SELF_SPECS.  */
++#ifndef SUBTARGET_DRIVER_SELF_SPECS
++#define SUBTARGET_DRIVER_SELF_SPECS ""
++#endif
++
+ #undef DRIVER_SELF_SPECS
+ #define DRIVER_SELF_SPECS					\
+ ARCH_UNSET_CLEANUP_SPECS \
+@@ -124,7 +129,8 @@
+ "%{-print-supported-extensions:%:riscv_arch_help()} "		\
+ "%{march=*:%:riscv_expand_arch(%*)} "				\
+ "%{!march=*|march=unset:%{mcpu=*:%:riscv_expand_arch_from_cpu(%*)}} " \
+-"%{march=unset:%{!mcpu=*:%eAt least one valid -mcpu option must be given after -march=unset}} "
++"%{march=unset:%{!mcpu=*:%eAt least one valid -mcpu option must be given after -march=unset}} " \
++SUBTARGET_DRIVER_SELF_SPECS
+ 
+ #define LOCAL_LABEL_PREFIX	"."
+ #define USER_LABEL_PREFIX	""
 diff -ruN gcc-16.2.0/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc gcc-16.2.0.aros/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
 --- gcc-16.2.0/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
 +++ gcc-16.2.0.aros/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
@@ -1203,7 +1257,7 @@ diff -ruN gcc-16.2.0/gcc/config.gcc gcc-16.2.0.aros/gcc/config.gcc
  	tmake_file="${tmake_file} microblaze/t-microblaze"
          ;;
 +riscv*-*-aros*)
-+	tm_file="elfos.h ${tm_file} ${aros_tm_file} riscv/elf.h aros.h"
++	tm_file="elfos.h ${tm_file} ${aros_tm_file} riscv/elf.h aros.h riscv/aros.h"
 +	tmake_file="${tmake_file} riscv/t-riscv t-aros"
 +	tm_defines="${tm_defines} TARGET_DEFAULT_ASYNC_UNWIND_TABLES=1"
 +	case $target in

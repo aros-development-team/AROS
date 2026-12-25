@@ -10798,7 +10798,7 @@ case "$target_cpu" in
         if test "$gcc_default_mode" = ""; then
             gcc_default_mode="lp64d"
         fi
-                        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+                                                riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany -mno-relax"
         ;;
     *riscv*)
                 if test "$gcc_default_cpu" = ""; then
@@ -10807,7 +10807,7 @@ case "$target_cpu" in
         if test "$gcc_default_mode" = ""; then
             gcc_default_mode="ilp32d"
         fi
-        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany -mno-relax"
         ;;
 esac
 

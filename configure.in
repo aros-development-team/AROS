@@ -1425,7 +1425,10 @@ case "$target_cpu" in
         fi
         dnl medany (PC-relative) code model: medlow can not reach the
         dnl kernel link address at 0x80200000
-        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+        dnl no linker relaxation: AROS programs are relocatable objects
+        dnl which are never relaxed, and the relocations kept for it are
+        dnl most of a program's relocation table
+        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany -mno-relax"
         ;;
     *riscv*)
         dnl 32bit has no profile to name, so the extensions are spelled out
@@ -1435,7 +1438,7 @@ case "$target_cpu" in
         if test "$gcc_default_mode" = ""; then
             gcc_default_mode="ilp32d"
         fi
-        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany -mno-relax"
         ;;
 esac
 
