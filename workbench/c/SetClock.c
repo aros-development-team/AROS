@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: SetClock - set/save the date from/to the BBU clock.
 */
@@ -63,7 +63,7 @@
 #include <proto/locale.h>
 #include <proto/timer.h>
 
-const char version[] = "$VER: SetClock 42.0 (" ADATE ")";
+const char version[] = "$VER: SetClock 42.1 (" ADATE ")";
 const char exthelp[] =
     "SetClock : Set or save the date from/to the battery backed-up clock\n"
     "\tLOAD     Load the time from the battery-backed-up clock\n"
@@ -108,6 +108,7 @@ int main(int argc, char **av)
                         {
                             struct Locale *l;
                             struct Process *me = (struct Process *)FindTask(NULL);
+                            APTR oldwindowptr = me->pr_WindowPtr;
 
                             /* Suppress 'Please insert volume' requesters because we can run without ENV: assign */
                             me->pr_WindowPtr = (APTR)-1;
@@ -119,6 +120,9 @@ int main(int argc, char **av)
                             l = OpenLocale("ENV:SYS/locale.prefs");
                             if (!l)
                                 l = OpenLocale("SYS:Prefs/Env-Archive/SYS/locale.prefs");
+
+                            /* The shell runs us in its own process, so the setting would stay */
+                            me->pr_WindowPtr = oldwindowptr;
 
                             D(Printf("Preferences locale: 0x%p\n", l));
 
