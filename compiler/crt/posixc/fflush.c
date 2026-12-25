@@ -79,16 +79,23 @@
                 __fcb_unlock(fdesc->fcb);
             }
         }
+
+        return 0;
     }
     else
     {
         fdesc *fdesc = __getfdesc(stream->fd);
 
-        if (!fdesc || !(stream->flags & __POSIXC_STDIO_WRITE))
+        if (!fdesc)
         {
             errno = EBADF;
             return EOF;
         }
+
+        /* Nothing is buffered for a stream that is only read: the file
+           position is that of the underlying handle already. */
+        if (!(stream->flags & __POSIXC_STDIO_WRITE))
+            return 0;
 
         __fcb_lock(fdesc->fcb);
         if (Flush(fdesc->fcb->handle))

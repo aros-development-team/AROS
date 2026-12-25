@@ -70,8 +70,8 @@
         __flock_release(desc->fcb);
         FreeVec(desc->fcb);
     }
-    __free_fdesc(desc);
     __setfdesc(dir->fd, NULL);
+    __free_fdesc(desc);
 
     FreeDosObject(DOS_FIB, dir->priv);
     free(dir);

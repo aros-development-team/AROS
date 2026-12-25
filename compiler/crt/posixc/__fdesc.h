@@ -43,6 +43,10 @@ typedef struct _fcb
        zero-filled when data is written there; reads at the position see
        EOF. Maintained by the __dos64 helpers under io_lock. */
     QUAD seekpastend;
+    /* Date to give the file when it is closed, NULL when none: utimes() on
+       a file that is open for writing here. DOS stamps a written file when
+       it is closed, which would replace the date that was set. */
+    struct DateStamp *closedate;
 
 } fcb;
 
@@ -103,6 +107,10 @@ typedef struct _fdesc
 {
     fcb  *fcb;
     int  fdflags;
+    int  fdlocal;     /* the number is not reserved in fd.library for this
+                         descriptor: another subsystem holds it there (a
+                         socket of another process), and this descriptor
+                         stands for the number in this table only. */
     APTR allocpool;   /* pool this fdesc was allocated from; a descriptor
                          table can cross posixc.library instances during
                          vfork/launcher handoff, so free it to the allocator

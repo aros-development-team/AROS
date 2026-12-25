@@ -28,6 +28,10 @@
 #include "__dos64.h"
 #include "__upath.h"
 
+#include <sys/stat.h>
+
+ULONG prot_u2a(mode_t protect);
+
 static int __fdlib_available(struct PosixCIntBase *PosixCBase)
 {
     if (PosixCBase->PosixCFDBase == NULL)
@@ -150,7 +154,9 @@ fdesc *__getfdesc(register int fd)
        the owner's hooks instead of acting on a wrong file. */
     if (fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
-        if (FD_GetOwner(fd) != FD_OWNER_POSIXC)
+        /* A descriptor that was put on a number another subsystem holds
+           (see __getfdslot()) is this table's meaning of the number. */
+        if (!(local && local->fdlocal) && FD_GetOwner(fd) != FD_OWNER_POSIXC)
             return NULL;
     }
 
@@ -196,7 +202,10 @@ void __setfdesc(register int fd, fdesc *desc)
 
     /* Publish the slot pointer under the table guard so a concurrent grow
        (which reallocates the array) cannot write into a stale array. */
+    fdesc *old;
+
     FD_LOCK(PosixCBase);
+    old = FD_ARRAY(PosixCBase)[fd];
     FD_ARRAY(PosixCBase)[fd] = desc;
     FD_UNLOCK(PosixCBase);
 
@@ -207,8 +216,13 @@ void __setfdesc(register int fd, fdesc *desc)
     if (fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
         if (desc)
-            FD_SetData(fd, FD_OWNER_POSIXC, desc);
-        else
+        {
+            /* Not reserved for posixc: the number is held by another
+               subsystem and the descriptor is local to this table. */
+            if (FD_SetData(fd, FD_OWNER_POSIXC, desc) != 0)
+                desc->fdlocal = 1;
+        }
+        else if (!(old && old != FD_RESERVED && old->fdlocal))
             FD_Free(fd, FD_OWNER_POSIXC);
     }
 }
@@ -320,6 +334,16 @@ static int __getfdslot_from(int wanted_fd, int startfd)
             if (error != EBADF)
                 break;
             /* the other table released the number in between: reserve it */
+        }
+        /* fd.library numbers are system-wide. A number held there by
+           another subsystem is as a rule a socket of another process, which
+           must not stop this process from using the number: dup2() and the
+           shell's "exec 5>file" name their target. The descriptor then lives
+           in this table only (fdesc.fdlocal, set in __setfdesc()). */
+        if (error == EBUSY) {
+            fd_owner_t owner = FD_GetOwner(wanted_fd);
+            if (owner != FD_OWNER_NONE && owner != FD_OWNER_POSIXC)
+                error = 0;
         }
         if (error) {
             FD_UNLOCK(PosixCBase);
@@ -529,7 +553,17 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
         if (flags & O_CREAT)
         {
             BPTR tmp = Open((char *)pathname, MODE_NEWFILE);
-            if (tmp != BNULL) Close(tmp);
+            if (tmp != BNULL)
+            {
+                Close(tmp);
+                /* The new file gets the permissions asked for, less the
+                   umask - not the execute bit a new AmigaDOS file has. A
+                   mode without owner write is left alone: the file is
+                   opened for writing right below. */
+                if ((mode & ~PosixCBase->umask) & S_IWUSR)
+                    SetProtection((char *)pathname,
+                                  prot_u2a(mode & ~PosixCBase->umask & 07777));
+            }
             /* File is closed as O_CREAT does not define access
              * mode. This is handled by R/W modes.
              */
@@ -614,7 +648,10 @@ fdesc *__alloc_fdesc(void)
 
     desc = AllocPooled(FD_POOL(PosixCBase), sizeof(fdesc));
     if (desc)
+    {
         desc->allocpool = FD_POOL(PosixCBase);
+        desc->fdlocal = 0;
+    }
 
     D(bug("Allocated fdesc %x from %x pool\n", desc, FD_POOL(PosixCBase)));
 
@@ -750,6 +787,7 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
                 return 0;
 
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
+            FD_ARRAY(PosixCBase)[i]->fdlocal = __src_fd_array[i]->fdlocal;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
             /* The source (parent) may still be using this fcb, a thread of
                it even waiting in a read on it: count the new descriptor
