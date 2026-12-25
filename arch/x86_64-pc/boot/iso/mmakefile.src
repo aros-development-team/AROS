@@ -92,8 +92,18 @@ $(TARGET_ISO): $(ISO_DEPS)
 	%mkdirs_q $(AROSDIR)/S
 	$(Q)$(CP) $(SRCDIR)/workbench/s/Startup-Sequence $(AROSDIR)/S/Startup-Sequence
 	$(Q)$(MKDIR) -p "$(DISTDIR)"
+ifeq ($(BOOTLOADER_USMKRESCUE),yes)
+	$(Q)$(ISOCMD) \
+                -o $@.grub \
+                $(ISOOPTIONS) \
+                $(AROSDIR)
+	$(Q)sh "$(SRCDIR)/$(CURDIR)/partition-iso.sh" "$(XORRISO)" "$@.grub" "$@" \
+                "$(TOOLDIR)/lib/grub/i386-pc/boot_hybrid.img"
+	$(Q)$(RM) "$@.grub"
+else
 	$(Q)$(ISOCMD) \
                 -o $@ \
                 $(ISOOPTIONS) \
                 $(AROSDIR)
+endif
 
