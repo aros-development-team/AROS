@@ -82,6 +82,8 @@ struct NepClassHid
     struct PsdPipe     *nch_EPInPipe;     /* Endpoint 1 pipe */
     struct PsdEndpoint *nch_EPOut;        /* Endpoint 2 */
     struct PsdPipe     *nch_EPOutPipe;    /* Endpoint 2 pipe */
+    UWORD               nch_EPInMaxPkt;   /* Max packet size of EP1 */
+    UWORD               nch_EPOutMaxPkt;  /* Max packet size of EP2 */
     UBYTE              *nch_EPInBuf;      /* Packet buffer for EP1 */
     UBYTE              *nch_EPOutBuf;     /* Packet buffer for EP2 */
     struct Task        *nch_ReadySigTask; /* Task to send ready signal to */
