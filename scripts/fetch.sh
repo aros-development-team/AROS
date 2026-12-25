@@ -471,56 +471,140 @@ patch_cached()
     fi
 }
 
+# Identify the PID space this script runs in: the host name, plus on Linux
+# the PID namespace. The same host name does not mean the same PIDs (WSL
+# distributions, MSYS/Cygwin on the same Windows PC, containers), so on
+# Linux an undeterminable namespace yields no identity at all, and a lock
+# is then never judged stale.
+fetchlock_pidspace()
+{
+    local host ns=""
+    host=$(uname -n 2>/dev/null) || return 0
+    test -n "$host" || return 0
+    if test "$(uname -s 2>/dev/null)" = "Linux"; then
+        ns=$(readlink /proc/self/ns/pid 2>/dev/null)
+        test -n "$ns" || return 0
+    fi
+    echo "$host $ns"
+}
+
+# True only if no process with PID $1 exists. ps(1) sees every user's
+# processes (kill -0 fails with EPERM for another user's live process);
+# without ps nothing can be concluded, so the process counts as alive.
+fetchlock_pid_dead()
+{
+    command -v ps >/dev/null 2>&1 || return 1
+    ! ps -p "$1" >/dev/null 2>&1
+}
+
+# Remove the lockfile only if it still holds PID $2. Reclaiming is
+# serialised by a mkdir mutex, so of several fetches waiting on the same
+# dead lock exactly one removes it: while the dead lockfile exists no new
+# lock can be created, and nothing but a reclaimer under the mutex removes
+# a lockfile it does not own, so "still holds $2" checked under the mutex
+# stays true until the rm. A mutex left by a fetch killed mid-reclaim (a
+# reclaim takes milliseconds) is dropped once it is a minute old.
+fetchlock_reclaim()
+{
+    local lockfile="$1" deadpid="$2" mutex="$1.reclaim" got
+    if ! mkdir "$mutex" 2>/dev/null; then
+        if test -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)"; then
+            rmdir "$mutex" 2>/dev/null
+        fi
+        sleep 1
+        return 0
+    fi
+    got=$(tr -d '\0' < "$lockfile" 2>/dev/null)
+    if test "$got" = "$deadpid"; then
+        rm -f "$lockfile"
+        got=$(tr -d '\0' < "${lockfile}.host" 2>/dev/null)
+        case "$got" in "$deadpid "*) rm -f "${lockfile}.host" ;; esac
+    fi
+    rmdir "$mutex" 2>/dev/null
+}
+
 fetchlock()
 {
     local location="$1" archive="$2" localbuild="$3" ;
-    local notified=0;
+    local notified=0 corrupt=0;
+    local lockfile="${location}/${archive}.fetch"
+    local pidspace=$(fetchlock_pidspace)
+
+    mkdir -p "$location" 2>/dev/null
+    test -d "$location" || return 0
 
     for (( ; ; ))
     do
-        if ! test -f "$location"; then
-            local lockfile="${location}/${archive}.fetch"
-            if ! test -f "$lockfile"; then
-                trap "fetchunlock $location $archive" INT
-                echo "$$" > "$lockfile"
-                break
-            else
-                local pid=$(tr -d '\0' < "$lockfile")
-                case "$pid" in
-                    ""|*[!0-9]*)
-                        # No valid PID recorded (empty or corrupt lockfile):
-                        # waiting on it can never succeed, so reclaim the lock.
-                        echo "fetch.sh: removing corrupt lockfile (no valid PID): $lockfile"
-                        fetchunlock "$location" "$archive"
-                        continue
-                        ;;
-                esac
-                if [ -n "$localbuild" ]; then
-                    if ! kill -0 "$pid" 2>/dev/null; then
-                        echo "fetch.sh: removing stale lockfile (no process with PID: $pid)"
-                        fetchunlock "$location" "$archive"
-                        continue
-                    fi
-                fi
-
-                if test "$notified" -ne 1; then
-                    echo "fetch.sh: waiting for process with PID: $pid to finish downloading..."
-                    notified=1
-                fi
-                sleep 1
-            fi
-        else
+        # Create the lock atomically, already holding the PID: write a
+        # private file, then hard-link it to the lockfile name, which fails
+        # if the lockfile exists. The lockfile holds only the PID, as older
+        # versions of this script expect.
+        local got=0
+        echo "$$" > "${lockfile}.$$" 2>/dev/null
+        ln "${lockfile}.$$" "$lockfile" 2>/dev/null && got=1
+        rm -f "${lockfile}.$$"
+        if test "$got" -eq 0 && ! test -e "$lockfile"; then
+            # No lock, yet the link failed: a filesystem without hard links.
+            # Fall back to an exclusive create (noclobber). If that fails
+            # too, the directory is not writable and nothing can be locked.
+            ( set -C; echo "$$" > "$lockfile" ) 2>/dev/null && got=1
+            test "$got" -eq 1 || test -e "$lockfile" || break
+        fi
+        if test "$got" -eq 1; then
+            trap "fetchunlock $location $archive" INT
+            # Record which PID space holds the lock, so that a later fetch
+            # in the same PID space can tell a lock left by a killed fetch.
+            echo "$$ $pidspace" > "${lockfile}.host"
             break
         fi
+
+        local pid=$(tr -d '\0' < "$lockfile" 2>/dev/null)
+        case "$pid" in
+            ""|*[!0-9]*)
+                # No valid PID: an older fetch.sh may be between creating
+                # its lockfile and writing it, so reclaim only if it is
+                # still unreadable a second later.
+                if test "$corrupt" -eq 1; then
+                    echo "fetch.sh: removing corrupt lockfile (no valid PID): $lockfile"
+                    fetchlock_reclaim "$lockfile" "$pid"
+                    corrupt=0
+                    continue
+                fi
+                corrupt=1
+                sleep 1
+                continue
+                ;;
+        esac
+        corrupt=0
+
+        # A PID can only be checked in the PID space that wrote it (the
+        # sources directory may be shared between hosts, WSL distributions,
+        # MSYS/Cygwin and containers).
+        local owner=$(tr -d '\0' < "${lockfile}.host" 2>/dev/null)
+        if [ -n "$localbuild" ] || { [ -n "$pidspace" ] && [ "$owner" = "$pid $pidspace" ]; }; then
+            if fetchlock_pid_dead "$pid"; then
+                echo "fetch.sh: removing stale lockfile (no process with PID: $pid)"
+                fetchlock_reclaim "$lockfile" "$pid"
+                continue
+            fi
+        fi
+
+        if test "$notified" -ne 1; then
+            echo "fetch.sh: waiting for process with PID: $pid to finish downloading..."
+            notified=1
+        fi
+        sleep 1
     done
 }
 
+# Release our own lock: never remove one held by another fetch.
 fetchunlock()
 {
     local location="$1" archive="$2";
+    local lockfile="${location}/${archive}.fetch"
 
-    if test -f "${location}/${archive}.fetch"; then
-        rm -f "${location}/${archive}.fetch"
+    if test "$(tr -d '\0' < "$lockfile" 2>/dev/null)" = "$$"; then
+        rm -f "$lockfile" "${lockfile}.host"
     fi
 }
 
