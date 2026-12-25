@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Create an assign.
 */
@@ -92,26 +92,7 @@
     
     if (dl != NULL)
     {
-        if (dl->dol_Lock)
-        {
-            UnLock(dl->dol_Lock);
-        }
-
-        if (dl->dol_misc.dol_assign.dol_List != NULL)
-        {
-            struct AssignList *al, *oal;
-
-            for (al = dl->dol_misc.dol_assign.dol_List; al; )
-            {
-                UnLock(al->al_Lock);
-                oal = al;
-                al = al->al_Next;
-                FreeVec(oal);
-            }
-        }
-        
-        FreeVec(dl->dol_misc.dol_assign.dol_AssignName);
-        FreeDosEntry(dl);
+        assign_free(dl, DOSBase);
     }
     
     UnLockDosList(LDF_ALL | LDF_WRITE);

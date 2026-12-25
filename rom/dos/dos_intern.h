@@ -55,6 +55,8 @@ struct IntDosBase
     struct ErrorString          errors  __attribute__((aligned(4)));
     struct SignalSemaphore      segsem;
     struct List                 segdata;
+    struct SignalSemaphore      devprocsem;
+    struct DevProcUse           *devprocs;      /* DevProcs that refer to an assign (devproc.c) */
     struct Library              *securityBase;  /* security.library, only when resident in ROM */
 #ifdef __arm__
     ULONG                       arm_Arch; /* ARM-specific info for ELF loader */
@@ -124,6 +126,13 @@ LONG RootDir(struct DevProc *dvp, struct DosLibrary *DOSBase);
 typedef LONG (*SoftlinkFunc)(CONST_STRPTR name, LONG accessMode, APTR handle, LONG soft_nesting, struct DosLibrary *DOSBase);
 LONG FollowSoftlink(BPTR cur, struct DevProc *dvp, CONST_STRPTR name, SoftlinkFunc func,
     LONG accessMode, APTR handle, LONG soft_nesting, struct DosLibrary *DOSBase);
+
+/* DevProcs and the assigns they refer to (devproc.c) */
+BOOL devproc_use(const struct DevProc *dp, struct DosList *dl, struct DosLibrary *DOSBase);
+BPTR devproc_setlock(const struct DevProc *dp, BPTR lock, struct DosLibrary *DOSBase);
+void devproc_free(struct DevProc *dp, struct DosLibrary *DOSBase);
+void assign_unlock(BPTR lock, struct DosLibrary *DOSBase);
+void assign_free(struct DosList *dl, struct DosLibrary *DOSBase);
 
 /* Packet I/O */
 struct DosPacket *allocdospacket(void);
