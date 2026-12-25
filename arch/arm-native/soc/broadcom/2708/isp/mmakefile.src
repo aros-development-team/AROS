@@ -5,7 +5,7 @@ include $(SRCDIR)/config/aros.cfg
 # memory-to-memory interface: Bayer in, YUV and statistics out.
 #
 #MM- workbench-raspi-aarch64 : workbench-devs-isp-bcm2708
-#MM workbench-devs-isp-bcm2708 : includes linklibs linklibs-vcmmal
+#MM workbench-devs-isp-bcm2708 : includes linklibs linklibs-vcmmal kernel-mbox-bcm2708-includes
 
 USER_LDFLAGS := -static
 
