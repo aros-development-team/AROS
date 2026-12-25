@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2019, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <libraries/iffparse.h>
@@ -45,6 +45,7 @@ const struct TypeMapping PartTypes[] =
     { 0xa5, MAKE_ID('B','S','D','\1'), &GPT_Type_NetBSD_FFS  }, /* NetBSD */
     { 0xa6, MAKE_ID('B','S','D','\2'), NULL                  }, /* OpenBSD */
     { 0xaf, MAKE_ID('H','F','S','+' ), &GPT_Type_HFSPlus     },
+    { 0xcd, MAKE_ID('C','D','V','D' ), NULL                  }, /* ISO 9660 */
     { 0xdb, MAKE_ID('C','P','M','\2'), NULL                  }, /* CPM/M */
     { 0xeb, MAKE_ID('B','E','F','S' ), NULL                  }, /* BeOS FS */
     { 0xec, MAKE_ID('S','K','Y','\0'), NULL                  }, /* SkyOS FS */
