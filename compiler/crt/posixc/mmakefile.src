@@ -25,6 +25,7 @@ POSIXC := \
     __threadhook \
     __usergrp \
     __upath \
+    __utimens \
     __vfork \
     access \
     alphasort \
@@ -102,6 +103,7 @@ POSIXC := \
     ftruncate \
     ftruncate64 \
     funlockfile \
+    futimens \
     fwrite \
     getc_unlocked \
     getchar \
@@ -252,6 +254,7 @@ POSIXC := \
     updatestdio \
     usleep \
     utime \
+    utimensat \
     utimes \
     vdprintf \
     vfprintf \
