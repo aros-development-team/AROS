@@ -292,7 +292,7 @@ AddLong71(ADDARGS)
 
         endpoint = src[ offseti ];
 
-        startpoint += (LONG)(((LONGLONG)(endpoint - startpoint) * offsetf) >> 32);
+        startpoint = InterpolateLong(startpoint, endpoint, offsetf);
 
         if(StopAtZero &&
                 ((lastpoint < 0 && startpoint >= 0) ||
@@ -342,8 +342,8 @@ AddLongs71(ADDARGS)
         endpointL = src[ offseti * 2 + 0 ];
         endpointR = src[ offseti * 2 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -423,14 +423,14 @@ Add7171(ADDARGS71)
         endpointC   = src[ offseti * 8 + 6 ];
         endpointLFE = src[ offseti * 8 + 7 ];
 
-        startpointL   += (LONG)(((LONGLONG)(endpointL   - startpointL)   * offsetf) >> 32);
-        startpointR   += (LONG)(((LONGLONG)(endpointR   - startpointR)   * offsetf) >> 32);
-        startpointRL  += (LONG)(((LONGLONG)(endpointRL  - startpointRL)  * offsetf) >> 32);
-        startpointRR  += (LONG)(((LONGLONG)(endpointRR  - startpointRR)  * offsetf) >> 32);
-        startpointSL  += (LONG)(((LONGLONG)(endpointSL  - startpointSL)  * offsetf) >> 32);
-        startpointSR  += (LONG)(((LONGLONG)(endpointSR  - startpointSR)  * offsetf) >> 32);
-        startpointC   += (LONG)(((LONGLONG)(endpointC   - startpointC)   * offsetf) >> 32);
-        startpointLFE += (LONG)(((LONGLONG)(endpointLFE - startpointLFE) * offsetf) >> 32);
+        startpointL   = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR   = InterpolateLong(startpointR, endpointR, offsetf);
+        startpointRL  = InterpolateLong(startpointRL, endpointRL, offsetf);
+        startpointRR  = InterpolateLong(startpointRR, endpointRR, offsetf);
+        startpointSL  = InterpolateLong(startpointSL, endpointSL, offsetf);
+        startpointSR  = InterpolateLong(startpointSR, endpointSR, offsetf);
+        startpointC   = InterpolateLong(startpointC, endpointC, offsetf);
+        startpointLFE = InterpolateLong(startpointLFE, endpointLFE, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -714,7 +714,7 @@ AddLong71B(ADDARGS)
 
         endpoint = src[ offseti ];
 
-        startpoint += (LONG)(((LONGLONG)(endpoint - startpoint) * offsetf) >> 32);
+        startpoint = InterpolateLong(startpoint, endpoint, offsetf);
 
         if(StopAtZero &&
                 ((lastpoint < 0 && startpoint >= 0) ||
@@ -764,8 +764,8 @@ AddLongs71B(ADDARGS)
         endpointL = src[ offseti * 2 + 0 ];
         endpointR = src[ offseti * 2 + 1 ];
 
-        startpointL += (LONG)(((LONGLONG)(endpointL - startpointL) * offsetf) >> 32);
-        startpointR += (LONG)(((LONGLONG)(endpointR - startpointR) * offsetf) >> 32);
+        startpointL = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR = InterpolateLong(startpointR, endpointR, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||
@@ -845,14 +845,14 @@ Add7171B(ADDARGS71)
         endpointC   = src[ offseti * 8 + 6 ];
         endpointLFE = src[ offseti * 8 + 7 ];
 
-        startpointL   += (LONG)(((LONGLONG)(endpointL   - startpointL)   * offsetf) >> 32);
-        startpointR   += (LONG)(((LONGLONG)(endpointR   - startpointR)   * offsetf) >> 32);
-        startpointRL  += (LONG)(((LONGLONG)(endpointRL  - startpointRL)  * offsetf) >> 32);
-        startpointRR  += (LONG)(((LONGLONG)(endpointRR  - startpointRR)  * offsetf) >> 32);
-        startpointSL  += (LONG)(((LONGLONG)(endpointSL  - startpointSL)  * offsetf) >> 32);
-        startpointSR  += (LONG)(((LONGLONG)(endpointSR  - startpointSR)  * offsetf) >> 32);
-        startpointC   += (LONG)(((LONGLONG)(endpointC   - startpointC)   * offsetf) >> 32);
-        startpointLFE += (LONG)(((LONGLONG)(endpointLFE - startpointLFE) * offsetf) >> 32);
+        startpointL   = InterpolateLong(startpointL, endpointL, offsetf);
+        startpointR   = InterpolateLong(startpointR, endpointR, offsetf);
+        startpointRL  = InterpolateLong(startpointRL, endpointRL, offsetf);
+        startpointRR  = InterpolateLong(startpointRR, endpointRR, offsetf);
+        startpointSL  = InterpolateLong(startpointSL, endpointSL, offsetf);
+        startpointSR  = InterpolateLong(startpointSR, endpointSR, offsetf);
+        startpointC   = InterpolateLong(startpointC, endpointC, offsetf);
+        startpointLFE = InterpolateLong(startpointLFE, endpointLFE, offsetf);
 
         if(StopAtZero &&
                 ((lastpointL < 0 && startpointL >= 0) ||

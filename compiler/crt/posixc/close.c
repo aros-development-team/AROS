@@ -9,6 +9,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libraries/fd.h>
 #include "__fdesc.h"
 
@@ -106,17 +107,44 @@
             }
             else
             {
+                char *datename = NULL;
+
+                /* The date that utimes() set while the file was open */
+                if (fdesc->fcb->closedate != NULL
+                    && (datename = AllocVec(1024, MEMF_ANY)) != NULL
+                    && !NameFromFH(fdesc->fcb->handle, datename, 1024))
+                {
+                    FreeVec(datename);
+                    datename = NULL;
+                }
+
                 Close(fdesc->fcb->handle);
+
+                if (datename != NULL)
+                {
+                    SetFileDate(datename, fdesc->fcb->closedate);
+                    FreeVec(datename);
+                }
             }
         }
+        else if (fdesc->fcb->flags & (O_WRONLY | O_RDWR))
+        {
+            /* The handle belongs to someone else and stays open: what was
+               written through it must not stay behind in its buffer, to
+               come out after what its owner writes next. */
+            Flush(fdesc->fcb->handle);
+        }
+
 
         __fcb_unlock(fdesc->fcb);
         __flock_release(fdesc->fcb);
+        FreeVec(fdesc->fcb->closedate);
         FreeVec(fdesc->fcb);
     }
 
-    __free_fdesc(fdesc);
+    /* __setfdesc() looks at the descriptor it takes out of the table */
     __setfdesc(fd, NULL);
+    __free_fdesc(fdesc);
 
     return 0;
 } /* close */

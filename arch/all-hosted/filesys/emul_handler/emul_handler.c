@@ -372,6 +372,80 @@ static LONG create_hardlink(struct emulbase *emulbase, struct filehandle *handle
 
 /*********************************************************************************************/
 
+/*
+ * Convert a relative AmigaDOS link target to the host's form: every empty
+ * path component is a step to the parent directory. dst must have room for
+ * three times the length of src plus one.
+ */
+static void linktarget_a2u(char *dst, const char *src)
+{
+    while (*src)
+    {
+        const char *end = strchr(src, '/');
+        size_t len = end ? (size_t)(end - src) : strlen(src);
+
+        if (len == 0)
+        {
+            *dst++ = '.';
+            *dst++ = '.';
+        }
+        else
+        {
+            CopyMem(src, dst, len);
+            dst += len;
+        }
+
+        if (!end)
+            break;
+        *dst++ = '/';
+        src = end + 1;
+    }
+    *dst = '\0';
+}
+
+/*
+ * Append a relative host link target to the AmigaDOS path in dst, which
+ * names the directory the link is in (empty, or ending in a separator).
+ * ".." and empty components step to the parent directory. Returns FALSE
+ * when the result does not fit into size bytes.
+ */
+static BOOL linktarget_u2a(char *dst, ULONG size, const char *src)
+{
+    ULONG pos = strlen(dst);
+
+    while (*src)
+    {
+        const char *end = strchr(src, '/');
+        size_t len = end ? (size_t)(end - src) : strlen(src);
+        BOOL parent = (len == 0) || (len == 2 && src[0] == '.' && src[1] == '.');
+        BOOL skip = (len == 1 && src[0] == '.') || (len == 0 && !end);
+        BOOL sep = pos && dst[pos - 1] != '/' && dst[pos - 1] != ':';
+
+        if (!skip)
+        {
+            if (pos + (sep ? 1 : 0) + (parent ? 1 : len) >= size)
+                return FALSE;
+
+            if (sep)
+                dst[pos++] = '/';
+            if (parent)
+                dst[pos++] = '/';
+            else
+            {
+                CopyMem(src, dst + pos, len);
+                pos += len;
+            }
+        }
+
+        if (!end)
+            break;
+        src = end + 1;
+    }
+    dst[pos] = '\0';
+
+    return TRUE;
+}
+
 static LONG create_softlink(struct emulbase * emulbase,
                             struct filehandle *handle, const char *name, const char *ref)
 {
@@ -383,10 +457,14 @@ static LONG create_softlink(struct emulbase * emulbase,
     error = makefilename(emulbase, &dest, NULL, handle, name);
     if (!error)
     {
-        char *src = AllocVecPooled(emulbase->mempool, strlen(ref)+1);
+        char *src = AllocVecPooled(emulbase->mempool, strlen(ref) * 3 + 1);
         if (src)
         {
-            strcpy(src, ref);
+            /* A target on another volume has no host form; it is kept as given */
+            if (strchr(ref, ':') == NULL)
+                linktarget_a2u(src, ref);
+            else
+                strcpy(src, ref);
             DLINK(bug("[emul] Link host name: %s\n", dest));
             error = DoSymLink(emulbase, src, dest);
             DLINK(bug("[emul] Error: %d\n", error));
@@ -411,11 +489,11 @@ static LONG rename_object(struct emulbase * emulbase, struct filehandle *fh,
   
   char *filename = NULL , *newfilename = NULL;
  
-  /* FIXME: fh2 is unused! */
+  /* Each name is relative to its own lock */
   ret = makefilename(emulbase, &filename, NULL, fh, file);
   if (!ret)
   {
-        ret = makefilename(emulbase, &newfilename, NULL, fh, newname);
+        ret = makefilename(emulbase, &newfilename, NULL, fh2, newname);
         if (!ret)
         {
             ret = DoRename(emulbase, filename, newfilename);
@@ -475,17 +553,16 @@ static LONG read_softlink(struct emulbase *emulbase, struct filehandle *fh, CONS
                 }
                 else
                 {
-                    /* copy buffer to create resolved link path in it */
+                    /* build the path of the target in the buffer */
                     char* target = AllocVecPooled(emulbase->mempool, targetlen+1);
                     if (target)
                     {
                         strcpy(target, buffer);
-                        if (shrink(target))
-                        {
-                            strcpy(buffer, ln);
-                            strcat(buffer, target);
+                        strcpy(buffer, ln);
+                        if (linktarget_u2a(buffer, *size, target))
                             *size = strlen(buffer);
-                        }
+                        else
+                            *size = -2;
 
                         FreeVecPooled(emulbase->mempool, target);
                     }

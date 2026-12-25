@@ -26,6 +26,7 @@
 #include <exec/semaphores.h>
 #include <oop/oop.h>
 #include <utility/tagitem.h>
+#include <graphics/gfx.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -64,7 +65,7 @@ const struct vkl_command *vkl_find_command(const char *name);
 
 /* ---- drivers ---- */
 
-#define VKL_MAX_ICDS        4
+#define VKL_MAX_ICDS        8
 #define VKL_MAX_PHYSDEVS    16
 
 struct vkl_icd
@@ -73,13 +74,17 @@ struct vkl_icd
     OOP_Object                 *display;    /* the display it came from, or NULL */
     PFN_vkGetInstanceProcAddr   gipa;
     BOOL                        software;
+    BOOL                        compute;    /* offered to applications that draw to no surface */
 };
 
+/* entries are added, never removed or moved, until the library is expunged */
 extern struct vkl_icd vkl_icds[VKL_MAX_ICDS];
 extern ULONG vkl_icd_count;
 
 BOOL vkl_icds_init(void);
 void vkl_icds_exit(void);
+struct vkl_icd *vkl_icd_for_bitmap(struct BitMap *bm);
+struct vkl_icd *vkl_icd_software(void);
 
 /* ---- instance ---- */
 
@@ -92,6 +97,7 @@ struct vkl_icd_instance
     struct vkl_icd             *icd;
     VkInstance                  handle;     /* the driver's instance */
     PFN_vkGetDeviceProcAddr     gdpa;
+    BOOL                        presents;   /* the driver of a surface of the instance */
 };
 
 #define VKL_INSTANCE_MAGIC  0x564B4C49      /* 'VKLI' */
@@ -100,13 +106,23 @@ struct vkl_instance
 {
     const struct vkl_dispatch  *loader;     /* first: &icd[0].disp */
     ULONG                       magic;
-    ULONG                       icdCount;
+    ULONG                       icdCount;   /* grows when a surface brings its driver in */
     BOOL                        khrSurface; /* the WSI extensions enabled */
     BOOL                        arosSurface;
     struct SignalSemaphore      lock;
     struct MinList              surfaces;
     struct vkl_icd_instance     icd[VKL_MAX_ICDS];
+
+    /* what the instance was created with, for the drivers that join later */
+    VkInstanceCreateInfo        info;
+    VkApplicationInfo           appInfo;
+    APTR                        infoMem;
+    VkAllocationCallbacks       alloc;
+    BOOL                        hasAlloc;
 };
+
+/* the instance's own instance of a driver, made when there is none yet */
+struct vkl_icd_instance *vkl_instance_icd(struct vkl_instance *inst, struct vkl_icd *icd);
 
 #define VKL_DISPATCH(h)             (*(const struct vkl_dispatch * const *)(h))
 #define VKL_INSTANCE(h)             ((struct vkl_instance *)(h))

@@ -1,0 +1,44 @@
+include $(SRCDIR)/config/aros.cfg
+
+# glslang (https://github.com/KhronosGroup/glslang), the Vulkan shader
+# compiler, for the build machine. Target components that embed compiled
+# shaders depend on tools-crosstools-glslang and run $(GLSLANG).
+#
+# configure decides whether the target has a use for it and whether the build
+# machine already has a usable copy; it is built here only when GLSLANG_BUILD
+# is yes, and tools-crosstools-glslang is empty otherwise.
+#
+# It is built without the SPIR-V optimiser, which needs SPIRV-Tools and which
+# compiling shaders to SPIR-V does not use.
+
+GLSLANG_VERSION      := 15.2.0
+GLSLANG_REPOSITORIES := https://github.com/KhronosGroup/glslang/archive/refs/tags
+GLSLANG_ARCHBASE     := $(GLSLANG_VERSION)
+GLSLANG_ARCHSUFFIX   := tar.gz
+GLSLANG_PORTDIR      := $(HOSTDIR)/Ports/host/glslang
+GLSLANG_SRCDIR       := $(GLSLANG_PORTDIR)/glslang-$(GLSLANG_VERSION)
+
+#MM- tools-crosstools-glslang : tools-crosstools-glslang-$(GLSLANG_BUILD)
+#MM- tools-crosstools-glslang-yes : host-glslang-quick
+
+%fetch mmake=host-glslang-fetch archive=$(GLSLANG_ARCHBASE) destination=$(GLSLANG_PORTDIR) \
+    location=$(PORTSSOURCEDIR)/glslang archive_origins=$(GLSLANG_REPOSITORIES) \
+    suffixes=$(GLSLANG_ARCHSUFFIX)
+
+#MM host-glslang-cmake : host-glslang-fetch
+
+GLSLANG_CMAKEOPTIONS := \
+    -DENABLE_OPT=OFF \
+    -DGLSLANG_TESTS=OFF \
+    -DBUILD_EXTERNAL=OFF \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DENABLE_GLSLANG_BINARIES=ON \
+    -DCMAKE_INSTALL_LIBDIR=lib
+
+# CROSSTOOLSDIR is kept out of the search paths: with llvm it holds the
+# target's C++ library, which the host compiler would otherwise pick up.
+%build_with_cmake mmake=host-glslang package=glslang compiler=host \
+    srcdir=$(GLSLANG_SRCDIR) prefix="$(CROSSTOOLSDIR)" \
+    extraoptions="$(GLSLANG_CMAKEOPTIONS)" usecrosstoolsdir=no
+
+%common

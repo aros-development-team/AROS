@@ -814,6 +814,88 @@ diff -ruN gcc-16.2.0/gcc/config/m68k/t-aros gcc-16.2.0.aros/gcc/config/m68k/t-ar
 @@ -0,0 +1,2 @@
 +# Custom multilibs for AROS
 +M68K_MLIB_CPU += && match(MLIB, "^68")
+diff -ruN gcc-16.2.0/gcc/config/riscv/aros-noa.h gcc-16.2.0.aros/gcc/config/riscv/aros-noa.h
+--- gcc-16.2.0/gcc/config/riscv/aros-noa.h	1970-01-01 00:00:00.000000000 +0000
++++ gcc-16.2.0.aros/gcc/config/riscv/aros-noa.h	2026-12-20 12:00:00.000000000 +0000
+@@ -0,0 +1,24 @@
++/* Definitions for RISC-V AROS toolchains built without the A extension.
++   Copyright (C) 2026 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++/* Without the A extension, atomic operations become calls to the
++   __atomic_* and __sync_* functions.  AROS provides them in
++   libriscvatomic, which is linked ahead of libgcc.  */
++#undef  LIBGCC_SPEC
++#define LIBGCC_SPEC "-lriscvatomic -lgcc"
+diff -ruN gcc-16.2.0/gcc/config/riscv/aros.h gcc-16.2.0.aros/gcc/config/riscv/aros.h
+--- gcc-16.2.0/gcc/config/riscv/aros.h
++++ gcc-16.2.0.aros/gcc/config/riscv/aros.h
+@@ -0,0 +1,25 @@
++/* Definitions for RISC-V AROS.
++   Copyright (C) 2026 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++/* AROS programs are relocatable objects and are never relaxed by the
++   linker.  The relocations that only exist to allow relaxation make up
++   most of a program's relocation table, so they are not asked for unless
++   -mrelax is given.  */
++#undef  SUBTARGET_DRIVER_SELF_SPECS
++#define SUBTARGET_DRIVER_SELF_SPECS "%{!mrelax:%{!mno-relax:-mno-relax}}"
+diff -ruN gcc-16.2.0/gcc/config/riscv/riscv.h gcc-16.2.0.aros/gcc/config/riscv/riscv.h
+--- gcc-16.2.0/gcc/config/riscv/riscv.h
++++ gcc-16.2.0.aros/gcc/config/riscv/riscv.h
+@@ -116,6 +116,11 @@
+ #define ARCH_UNSET_CLEANUP_SPECS  \
+   "%{march=unset:%<march=*} "  \
+ 
++/* Specs a target's own header adds to DRIVER_SELF_SPECS.  */
++#ifndef SUBTARGET_DRIVER_SELF_SPECS
++#define SUBTARGET_DRIVER_SELF_SPECS ""
++#endif
++
+ #undef DRIVER_SELF_SPECS
+ #define DRIVER_SELF_SPECS					\
+ ARCH_UNSET_CLEANUP_SPECS \
+@@ -124,7 +129,8 @@
+ "%{-print-supported-extensions:%:riscv_arch_help()} "		\
+ "%{march=*:%:riscv_expand_arch(%*)} "				\
+ "%{!march=*|march=unset:%{mcpu=*:%:riscv_expand_arch_from_cpu(%*)}} " \
+-"%{march=unset:%{!mcpu=*:%eAt least one valid -mcpu option must be given after -march=unset}} "
++"%{march=unset:%{!mcpu=*:%eAt least one valid -mcpu option must be given after -march=unset}} " \
++SUBTARGET_DRIVER_SELF_SPECS
+ 
+ #define LOCAL_LABEL_PREFIX	"."
+ #define USER_LABEL_PREFIX	""
 diff -ruN gcc-16.2.0/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc gcc-16.2.0.aros/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
 --- gcc-16.2.0/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
 +++ gcc-16.2.0.aros/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
@@ -1175,7 +1257,7 @@ diff -ruN gcc-16.2.0/gcc/config.gcc gcc-16.2.0.aros/gcc/config.gcc
  	tmake_file="${tmake_file} microblaze/t-microblaze"
          ;;
 +riscv*-*-aros*)
-+	tm_file="elfos.h ${tm_file} ${aros_tm_file} riscv/elf.h aros.h"
++	tm_file="elfos.h ${tm_file} ${aros_tm_file} riscv/elf.h aros.h riscv/aros.h"
 +	tmake_file="${tmake_file} riscv/t-riscv t-aros"
 +	tm_defines="${tm_defines} TARGET_DEFAULT_ASYNC_UNWIND_TABLES=1"
 +	case $target in
@@ -1201,6 +1283,36 @@ diff -ruN gcc-16.2.0/gcc/config.gcc gcc-16.2.0.aros/gcc/config.gcc
  powerpc*-*-linux*)
  	tm_file="${tm_file} elfos.h gnu-user.h linux.h freebsd-spec.h rs6000/sysv4.h"
  	extra_options="${extra_options} rs6000/sysv4.opt"
+@@ -4927,6 +5000,29 @@
+ 		fi
+ 		tm_defines="${tm_defines} TARGET_RISCV_DEFAULT_ARCH=${with_arch}"
+ 
++		# AROS: without the A extension (or both Zaamo and Zalrsc), gcc
++		# emits calls for atomic operations it can't inline;
++		# libriscvatomic provides them, linked before libgcc.
++		case ${target} in
++		riscv*-*-aros*)
++			aros_arch_base=`echo "${with_arch}" | sed -e 's/_.*//'`
++			aros_noa=yes
++			case "${aros_arch_base}" in
++			rv32*[ag]* | rv64*[ag]* | rva* | rvb*)
++				aros_noa=no
++				;;
++			esac
++			case "_${with_arch}_" in
++			*_zaamo_zalrsc_* | *_zaamo_*_zalrsc_*)
++				aros_noa=no
++				;;
++			esac
++			if test x"${aros_noa}" = xyes; then
++				tm_file="${tm_file} riscv/aros-noa.h"
++			fi
++			;;
++		esac
++
+ 		# Make sure --with-abi is valid.  If it was not specified,
+ 		# pick a default based on the ISA, preferring soft-float
+ 		# unless the D extension is present.
 diff -ruN gcc-16.2.0/gcc/config.host gcc-16.2.0.aros/gcc/config.host
 --- gcc-16.2.0/gcc/config.host	2026-08-07 07:46:05.819684556 +0000
 +++ gcc-16.2.0.aros/gcc/config.host	2020-12-27 16:58:14.310000000 +0000

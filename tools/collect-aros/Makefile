@@ -1,4 +1,4 @@
-# Copyright © 2000-2025 The AROS Development Team. All rights reserved.
+# Copyright © 2000-2026 The AROS Development Team. All rights reserved.
 # $Id$
 #
 # Makefile to build collect-aros.
@@ -33,7 +33,7 @@ COLLECTAROSBIN ?= $(COLLECT-AROS)
 
 ifeq ($(AROS_HOST_ARCH),aros)
 COLLECT_CFLAGS += -D_HAVE_LIBIBERTY_
-HOST_LDFLAGS += -lbfd -liberty -lz
+HOST_LDFLAGS += -lbfd -lsframe -liberty -lz -lzstd
 COLLECT-AROS-BACKEND   := backend-bfd.c
 endif
 ifeq ($(AROS_HOST_ARCH),mingw32)

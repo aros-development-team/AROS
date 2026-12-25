@@ -89,7 +89,7 @@ do {                                                                           \
     (_tm)->tm_mday = __crt_tim + 1;                                            \
     (_tm)->tm_isdst = 0;                                                       \
     (_tm)->tm_gmtoff = 0;                                                      \
-    (_tm)->tm_zone = NULL;                                                     \
+    (_tm)->tm_zone = "UTC";                                                    \
 } while (0)
 
 /* Fill the broken-down local time _tm from _tt, applying the locale GMT offset.
@@ -102,6 +102,9 @@ do {                                                                           \
     __CRT_GMTIME((_base), &__crt_local, (_tm));                                \
     (_tm)->tm_isdst = 0;                                                       \
     (_tm)->tm_gmtoff = -__crt_off;                                             \
+    /* No name is known for the local zone. Programs take tm_zone for a       \
+       string, as it is on other systems: never NULL. */                      \
+    (_tm)->tm_zone = "";                                                       \
 } while (0)
 
 /* True if _tm has an in-range weekday and month for asctime() formatting. */

@@ -358,6 +358,8 @@ struct coherent_block {
     size_t size;
 };
 static LIST_HEAD(coherent_blocks);
+/* the list is used from several CPUs at once: Forbid() alone stops only one */
+static DEFINE_SPINLOCK(coherent_lock);
 
 void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t gfp, unsigned long attrs)
 {
@@ -372,26 +374,27 @@ void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, g
     if (cb) {
         cb->cpu = cpu;
         cb->size = PAGE_ALIGN(size);
-        Forbid();
+        spin_lock(&coherent_lock);
         list_add(&cb->node, &coherent_blocks);
-        Permit();
+        spin_unlock(&coherent_lock);
     }
     return cpu;
 }
 
 void dma_free_attrs(struct device *dev, size_t size, void *cpu_addr, dma_addr_t dma_handle, unsigned long attrs)
 {
-    struct coherent_block *cb;
+    struct coherent_block *cb, *found = NULL;
 
-    Forbid();
+    spin_lock(&coherent_lock);
     list_for_each_entry(cb, &coherent_blocks, node) {
         if (cb->cpu == cpu_addr) {
             list_del(&cb->node);
-            kfree(cb);
+            found = cb;
             break;
         }
     }
-    Permit();
+    spin_unlock(&coherent_lock);
+    kfree(found);
     page_block_free(cpu_addr);
 }
 
@@ -403,8 +406,8 @@ void compat_dma_sync_all_coherent(void)
 {
     struct coherent_block *cb;
 
-    Forbid();
+    spin_lock(&coherent_lock);
     list_for_each_entry(cb, &coherent_blocks, node)
         compat_dma_sync(NULL, cb->cpu, cb->size, DMA_TO_DEVICE, true);
-    Permit();
+    spin_unlock(&coherent_lock);
 }

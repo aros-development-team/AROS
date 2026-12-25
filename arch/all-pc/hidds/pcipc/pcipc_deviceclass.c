@@ -603,6 +603,35 @@ BOOL PCIPCDev__Hidd_PCIDevice__SetVectorAttribs(
     return FALSE;
 }
 
+#define PCICMF_INTXDISABLE  (1 << 10)
+
+/*
+ * Lets the device assert its INTx pin, or stops it. A device on message
+ * interrupts must not also drive its pin: the pin's interrupt may be
+ * enabled for whatever else shares it, and nothing serves the device's
+ * level there.
+ */
+static void PCIPCDev_SetINTx(OOP_Class *cl, OOP_Object *o, BOOL enable)
+{
+    union {
+        struct pHidd_PCIDevice_ReadConfigWord rcw;
+        struct pHidd_PCIDevice_WriteConfigWord wcw;
+    } cmeth;
+    UWORD cmd, want;
+
+    cmeth.rcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_ReadConfigWord;
+    cmeth.rcw.reg = PCICS_COMMAND;
+    cmd = (UWORD)OOP_DoMethod(o, &cmeth.rcw.mID);
+
+    want = enable ? (cmd & ~PCICMF_INTXDISABLE) : (cmd | PCICMF_INTXDISABLE);
+    if (want != cmd) {
+        cmeth.wcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_WriteConfigWord;
+        cmeth.wcw.reg = PCICS_COMMAND;
+        cmeth.wcw.val = want;
+        OOP_DoMethod(o, &cmeth.wcw.mID);
+    }
+}
+
 BOOL PCIPCDev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
                                              struct pHidd_PCIDevice_ObtainVectors *msg)
 {
@@ -713,6 +742,8 @@ BOOL PCIPCDev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
                 cmeth.wcw.val = new_ctl;
                 OOP_DoMethod(o, &cmeth.wcw.mID);
 
+                PCIPCDev_SetINTx(cl, o, FALSE);
+
                 DMSI(bug("[PCIPC:Device] %s: Enabled MSI-X %u vecs @ base IRQ %u (IDT vec %u)\n",
                          __func__, vectcnt, apicIRQBase, (apicIRQBase + HW_IRQ_BASE));)
                 return TRUE;
@@ -789,6 +820,7 @@ BOOL PCIPCDev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
             cmeth.wcw.reg = capmsi + PCIMSI_FLAGS;
             msiflags = (UWORD)OOP_DoMethod(o, &cmeth.wcw.mID);
             if (msiflags & PCIMSIF_ENABLE) {
+                PCIPCDev_SetINTx(cl, o, FALSE);
                 return TRUE;
             }
         }
@@ -860,22 +892,8 @@ VOID PCIPCDev__Hidd_PCIDevice__ReleaseVectors(
         }
     }
 
-    /* Re-enable INTx for legacy fallback after MSI off */
-    {
-        union { struct pHidd_PCIDevice_WriteConfigWord wcw; } cmeth;
-        UWORD cmd;
-
-        cmeth.wcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_ReadConfigWord;
-        cmeth.wcw.reg = PCICS_COMMAND;
-        cmd = (UWORD)OOP_DoMethod(o, &cmeth.wcw.mID);
-
-        cmd &= ~(1 << 10);                                                          /* clear Interrupt Disable bit */
-
-        cmeth.wcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_WriteConfigWord;
-        cmeth.wcw.reg = PCICS_COMMAND;
-        cmeth.wcw.val = cmd;
-        OOP_DoMethod(o, &cmeth.wcw.mID);
-    }
+    /* The pin carries the device's interrupts again */
+    PCIPCDev_SetINTx(cl, o, TRUE);
 
     D(bug("[PCIPC:Device] %s: MSI/MSI-X vectors released for %02x:%02x.%x\n",
         __func__, data->bus, data->dev, data->func));

@@ -1064,6 +1064,7 @@ IPTR MonitorClass__OM_DISPOSE(Class *cl, Object *o, Msg msg)
     OOP_AttrBase HiddDisplayAttrBase = GetPrivIBase(IntuitionBase)->HiddDisplayAttrBase;
     OOP_AttrBase HiddDMEnumAttrBase = GetPrivIBase(IntuitionBase)->HiddDMEnumAttrBase;
     struct IMonitorNode *data = INST_DATA(cl, o);
+    struct SharedPointer *oldpointer;
     struct TagItem tags[] =
     {
         {aHidd_Gfx_ActiveCallBack, 0},
@@ -1091,6 +1092,14 @@ IPTR MonitorClass__OM_DISPOSE(Class *cl, Object *o, Msg msg)
     }
 
     ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->MonitorListSem);
+
+    /* The pointer it showed, released off the list: ReleaseSharedPointer()
+       takes the IBase lock, which is always taken before MonitorListSem
+       (int_RethinkDisplay()). */
+    oldpointer = data->pointer;
+    data->pointer = NULL;
+    if (oldpointer)
+        ReleaseSharedPointer(oldpointer, IntuitionBase);
 
     if (data->gamma)
         FreeMem(data->gamma, 256 * 3);
@@ -1992,7 +2001,18 @@ IPTR MonitorClass__MM_SetPointerShape(Class *cl, Object *obj, struct msSetPointe
     res = SetDisplayPointerShape(data->handle->display, msg->pointer, bm, IntuitionBase);
     DEBUG_POINTER(bug("[Monitor] %s: SetCursorShape() returned %d\n", __func__, res));
     if (res) {
+        /* The monitor shows this pointer from now on, also to the input
+           handler (SetPointerPos()): it keeps it while it does - whoever set
+           it (a screen, a window, the default pointer) may release it before
+           the next one comes. The old one is released last: this may free
+           it, and the input handler, which takes no lock, can preempt us at
+           any point and must not find it in data->pointer any more. */
+        struct SharedPointer *oldpointer = data->pointer;
+
+        ObtainSharedPointer(msg->pointer, IntuitionBase);
         data->pointer = msg->pointer;
+        if (oldpointer)
+            ReleaseSharedPointer(oldpointer, IntuitionBase);
         /* Fix up sprite position incase the hotspot changed */
         SetPointerPos(data, IntuitionBase);
     }

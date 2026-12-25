@@ -332,7 +332,9 @@ static void StarterFunc(void)
     if (threadnew == threads_used)
     {
         // AllocVec: memory from a thread's C runtime goes away with the thread
-        if (!(threads[threadnew] = AllocVec(sizeof(ThreadInfo), MEMF_ANY)))
+        // cleared before the slot counts: other threads read every slot
+        // below threads_used without the semaphore (GetThreadId())
+        if (!(threads[threadnew] = AllocVec(sizeof(ThreadInfo), MEMF_ANY | MEMF_CLEAR)))
         {
             ReleaseSemaphore(&thread_sem);
             _pthread_free_affinity(affinity);

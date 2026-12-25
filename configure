@@ -577,6 +577,66 @@ as_tr_cpp="eval sed '$as_sed_cpp'" # deprecated
 as_sed_sh="y%*+%pp%;s%[^_$as_cr_alnum]%_%g"
 as_tr_sh="eval sed '$as_sed_sh'" # deprecated
 
+as_awk_strverscmp='
+  # Use only awk features that work with 7th edition Unix awk (1978).
+  # My, what an old awk you have, Mr. Solaris!
+  END {
+    while (length(v1) && length(v2)) {
+      # Set d1 to be the next thing to compare from v1, and likewise for d2.
+      # Normally this is a single character, but if v1 and v2 contain digits,
+      # compare them as integers and fractions as strverscmp does.
+      if (v1 ~ /^[0-9]/ && v2 ~ /^[0-9]/) {
+	# Split v1 and v2 into their leading digit string components d1 and d2,
+	# and advance v1 and v2 past the leading digit strings.
+	for (len1 = 1; substr(v1, len1 + 1) ~ /^[0-9]/; len1++) continue
+	for (len2 = 1; substr(v2, len2 + 1) ~ /^[0-9]/; len2++) continue
+	d1 = substr(v1, 1, len1); v1 = substr(v1, len1 + 1)
+	d2 = substr(v2, 1, len2); v2 = substr(v2, len2 + 1)
+	if (d1 ~ /^0/) {
+	  if (d2 ~ /^0/) {
+	    # Compare two fractions.
+	    while (d1 ~ /^0/ && d2 ~ /^0/) {
+	      d1 = substr(d1, 2); len1--
+	      d2 = substr(d2, 2); len2--
+	    }
+	    if (len1 != len2 && ! (len1 && len2 && substr(d1, 1, 1) == substr(d2, 1, 1))) {
+	      # The two components differ in length, and the common prefix
+	      # contains only leading zeros.  Consider the longer to be less.
+	      d1 = -len1
+	      d2 = -len2
+	    } else {
+	      # Otherwise, compare as strings.
+	      d1 = "x" d1
+	      d2 = "x" d2
+	    }
+	  } else {
+	    # A fraction is less than an integer.
+	    exit 1
+	  }
+	} else {
+	  if (d2 ~ /^0/) {
+	    # An integer is greater than a fraction.
+	    exit 2
+	  } else {
+	    # Compare two integers.
+	    d1 += 0
+	    d2 += 0
+	  }
+	}
+      } else {
+	# The normal case, without worrying about digits.
+	d1 = substr(v1, 1, 1); v1 = substr(v1, 2)
+	d2 = substr(v2, 1, 1); v2 = substr(v2, 2)
+      }
+      if (d1 < d2) exit 1
+      if (d1 > d2) exit 2
+    }
+    # Beware Solaris /usr/xgp4/bin/awk (at least through Solaris 10),
+    # which mishandles some comparisons of empty strings to integers.
+    if (length(v2)) exit 1
+    if (length(v1)) exit 2
+  }
+'
 
 test -n "$DJDIR" || exec 7<&0 </dev/null
 exec 6>&1
@@ -659,6 +719,8 @@ DBUS_LIBFLAGS
 DBUS_CFLAGS
 nouveau_toolchainsupport
 jpegxl_toolchainsupport
+aros_build_glslang
+aros_host_glslang
 target_rust_version
 aros_enable_rust
 java_target
@@ -866,6 +928,7 @@ aros_kernel_ld
 aros_kernel_cxx
 aros_kernel_cc
 aros_kernel_cpp
+GLSLANG
 target_llvm_runtimes_style
 target_llvm_version
 gcc_float_cpu
@@ -1054,6 +1117,7 @@ with_bootloader
 with_iconset
 with_theme
 with_mesagl
+enable_glslang
 enable_includes
 with_resolution
 with_serial_debug
@@ -1756,6 +1820,8 @@ Optional Features:
   --enable-java           Enable Java support (default=no)
   --enable-rust           Build a Rust cross compiler (rustc, a std for the
                           target, cargo) into the crosstools (default=no)
+  --enable-glslang        Provide glslang, the Vulkan shader compiler, to the
+                          target's build (default=auto)
   --enable-includes=dir   Alternative system include directory
   --enable-palm-debug-hack
                           Enable palm debug output hack in palm native
@@ -6146,6 +6212,10 @@ case "$host_os" in
     aros*)
         aros_host_arch="aros"
         aros_host_cflags="$aros_host_cflags $aros_host_cc_pipe"
+        # The build system hands the programs it builds for the build
+        # machine *nix style paths
+        aros_host_cflags="$aros_host_cflags -nix"
+        aros_host_ldflags="$aros_host_ldflags -nix"
         case "$host_cpu" in
             *aarch64*)
                 aros_host_cpu="aarch64"
@@ -6253,6 +6323,22 @@ re-running configure" "$LINENO" 5
 fi
         { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $LOC" >&5
 printf "%s\n" "$LOC" >&6; }
+        # Response files use $(file ...), introduced in GNU make 4.0.
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for GNU make 4 or newer for MetaMake" >&5
+printf %s "checking for GNU make 4 or newer for MetaMake... " >&6; }
+        aros_host_make=
+        for aros_make in make gmake; do
+            case `"$aros_make" --version 2>/dev/null` in
+                "GNU Make "[0-3].*) ;;
+                "GNU Make "*) aros_host_make=$aros_make; break ;;
+            esac
+        done
+        if test -z "$aros_host_make"
+then :
+  as_fn_error $? "GNU make 4 or newer is required as make or gmake" "$LINENO" 5
+fi
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_host_make" >&5
+printf "%s\n" "$aros_host_make" >&6; }
         aros_host_arch="darwin"
         host_cc_elf=no
         if [ -z ${SED+x} ]; then
@@ -10601,9 +10687,9 @@ fi
     { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_android_antapk" >&5
 printf "%s\n" "$aros_android_antapk" >&6; }
 
-    target_extra_cfg+="$export_newline""# Android$export_newline""AROS_ANDROID_ANTAPK           := $aros_android_antapk$export_newline"
-    host_extra_cfg+="$export_newline""# Android-specific$export_newline""ANDROID                       := $android_tool$export_newline""ANT		                      := $ant$export_newline"
-    aros_target_options+="$export_newline""# Enable Android Gfx Driver$export_newline""OPT_HOST_ANDROIDGFX           := yes$export_newline"
+    target_extra_cfg="$target_extra_cfg""$export_newline""# Android$export_newline""AROS_ANDROID_ANTAPK           := $aros_android_antapk$export_newline"
+    host_extra_cfg="$host_extra_cfg""$export_newline""# Android-specific$export_newline""ANDROID                       := $android_tool$export_newline""ANT		                      := $ant$export_newline"
+    aros_target_options="$aros_target_options""$export_newline""# Enable Android Gfx Driver$export_newline""OPT_HOST_ANDROIDGFX           := yes$export_newline"
 
         if test "$host_os" = "mingw32"; then
         android_tool="cmd //c $android_tool"
@@ -10637,10 +10723,10 @@ case "$target_cpu" in
         aarch64_isa_extra="ISA_AARCH64_FLAGS             = "
         case "$aros_toolchain" in
             *llvm*)
-                aarch64_isa_extra+="--target=aarch64-unknown-aros -fno-pic -fno-pie "
+                aarch64_isa_extra="$aarch64_isa_extra""--target=aarch64-unknown-aros -fno-pic -fno-pie "
             ;;
         esac
-        aarch64_isa_extra+="-mcmodel=large $""(CFLAGS_NO_OUTLINE_ATOMICS)"
+        aarch64_isa_extra="$aarch64_isa_extra""-mcmodel=large $""(CFLAGS_NO_OUTLINE_ATOMICS)"
         ;;
     *armhf*)
         if test "$gcc_default_endian" = ""; then
@@ -10659,7 +10745,7 @@ case "$target_cpu" in
         gcc_float_abi=softfp
         ;;
     *m68k*)
-        target_extra_cfg+="$export_newline""AROSROM_MODULE_CFLAGS          = $""(CFLAGS_NO_BUILTIN)$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_newline""AROSROM_MODULE_CFLAGS          = $""(CFLAGS_NO_BUILTIN)$export_newline"
         m68k_isa_extra="ISA_FLOAT_FLAGS               = -msoft-float""$export_newline""ISA_MC68000_FLAGS             = -march=68000 $""(ISA_FLOAT_FLAGS)"
         m68k_020_isa_extra="ISA_MC68020_FLAGS             = -march=68020 $""(ISA_FLOAT_FLAGS)"
         m68k_030_isa_extra="ISA_MC68030_FLAGS             = -march=68030 $""(ISA_FLOAT_FLAGS)"
@@ -10688,20 +10774,20 @@ case "$target_cpu" in
         x86_64_isa_extra="ISA_X8664_FLAGS               = "
         case "$aros_toolchain" in
             *llvm*)
-                x86_isa_extra+="--target=i386-unknown-aros "
-                x86_64_isa_extra+="--target=x86_64-unknown-aros "
+                x86_isa_extra="$x86_isa_extra""--target=i386-unknown-aros "
+                x86_64_isa_extra="$x86_64_isa_extra""--target=x86_64-unknown-aros "
                 if test "$target_cpu" = "x86_64"; then
                     target_needs_collect32=yes
                     aros_target_cpu32=i386
                 fi
             ;;
             *)
-                x86_isa_extra+="-m32 "
-                x86_64_isa_extra+="-m64 "
+                x86_isa_extra="$x86_isa_extra""-m32 "
+                x86_64_isa_extra="$x86_64_isa_extra""-m64 "
             ;;
         esac
-        x86_isa_extra+="-march=i486"
-        x86_64_isa_extra+="-mcmodel=large"
+        x86_isa_extra="$x86_isa_extra""-march=i486"
+        x86_64_isa_extra="$x86_64_isa_extra""-mcmodel=large"
         ;;
     *powerpc*)
         ;;
@@ -10712,7 +10798,7 @@ case "$target_cpu" in
         if test "$gcc_default_mode" = ""; then
             gcc_default_mode="lp64d"
         fi
-                        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+                                                riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany -mno-relax"
         ;;
     *riscv*)
                 if test "$gcc_default_cpu" = ""; then
@@ -10721,7 +10807,7 @@ case "$target_cpu" in
         if test "$gcc_default_mode" = ""; then
             gcc_default_mode="ilp32d"
         fi
-        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany -mno-relax"
         ;;
 esac
 
@@ -11165,7 +11251,7 @@ printf "%s\n" "$darwin_sdk_path" >&6; }
                 aros_nominal_width=320
                 aros_nominal_height=480
                 aros_ios_sdk="$aros_xcode_path/Platforms/$aros_ios_platform.platform/Developer/SDKs/$aros_ios_platform$aros_sdk_version.sdk"
-                target_extra_cfg+="$export_newline""# Apple iOS specific$export_newline""IOS_PLATFORM            := $aros_ios_platform$export_newline""IOS_OS_VERSION          := $aros_ios_version$export_newline""IOS_SDK_PATH            := $aros_ios_sdk$export_newline"
+                target_extra_cfg="$target_extra_cfg""$export_newline""# Apple iOS specific$export_newline""IOS_PLATFORM            := $aros_ios_platform$export_newline""IOS_OS_VERSION          := $aros_ios_version$export_newline""IOS_SDK_PATH            := $aros_ios_sdk$export_newline"
                 kernel_tool_flags="$target_tool_flags -isysroot $aros_ios_sdk"
                 aros_kernel_includes="-isystem $aros_ios_sdk/usr/include"
                 need_x11=no
@@ -11609,14 +11695,15 @@ printf "%s\n" "$darwin_sdk_path" >&6; }
         aros_isa_flags="$""(ISA_RISCV_FLAGS)"
         aros_shared_default="no"
         llvm_target_cpu="RISCV"
+                        if test "$aros_toolchain" = "llvm"; then
+            as_fn_error $? "\"The RP2350 is built without the A extension: only the gnu toolchain links its atomic helpers (libriscvatomic) by default - use --with-toolchain=gnu\"" "$LINENO" 5
+        fi
         aros_kernel_toolchain=$aros_toolchain
         kernel_toolchain_c_compiler=$toolchain_c_compiler
         kernel_toolchain_cxx_compiler=$toolchain_cxx_compiler
-        if test "$aros_kernel_toolchain" = "llvm"; then
-            aros_kernel_llvmwrapper=yes
-        fi
-                                                gcc_default_cpu="rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
+                                                                                        gcc_default_cpu="rv32im_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp"
         gcc_default_mode="ilp32"
+        use_libatomic=no
                         aros_enable_mmu=no
                         PLATFORM_RISCVMMODE="#define __AROSPLATFORM_RISCV_MMODE__"
         case "$target_cpu" in
@@ -11697,7 +11784,7 @@ printf "%s\n" "no" >&6; }
 fi
 
 
-        host_extra_cfg+="$export_newline""GZIP                          := $GZIP"
+        host_extra_cfg="$host_extra_cfg""$export_newline""GZIP                          := $GZIP"
         { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking if we should compress EBF executables" >&5
 printf %s "checking if we should compress EBF executables... " >&6; }
         # Check whether --enable-ebf-packed-exes was given.
@@ -13209,7 +13296,141 @@ fi
 
 { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_mesagl" >&5
 printf "%s\n" "$aros_mesagl" >&6; }
-aros_target_options+="$export_newline""# Enable MesaGL$export_newline""OPT_MESAGL                    := $aros_mesagl$export_newline"
+aros_target_options="$aros_target_options""$export_newline""# Enable MesaGL$export_newline""OPT_MESAGL                    := $aros_mesagl$export_newline"
+
+# glslang compiles the Vulkan shaders that some target components embed while
+# they build. Only targets that build Vulkan drivers have a use for it; for
+# those the host's copy is used if it is recent enough, and one is built into
+# the crosstools otherwise.
+glslang_min_version="12.2"
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether the target uses glslang" >&5
+printf %s "checking whether the target uses glslang... " >&6; }
+# Check whether --enable-glslang was given.
+if test ${enable_glslang+y}
+then :
+  enableval=$enable_glslang; aros_target_glslang="$enableval"
+else case e in #(
+  e) aros_target_glslang="auto" ;;
+esac
+fi
+
+if test "x$aros_target_glslang" = "xauto"; then
+    aros_target_glslang="no"
+    case "$aros_target_cpu" in
+        i386|x86_64|aarch64|riscv64)
+            if test "x$aros_mesagl" != "x20.0.8"; then
+                aros_target_glslang="yes"
+            fi
+            ;;
+    esac
+elif test "x$aros_target_glslang" != "xno"; then
+    aros_target_glslang="yes"
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_target_glslang" >&5
+printf "%s\n" "$aros_target_glslang" >&6; }
+
+aros_host_glslang=""
+aros_build_glslang="no"
+if test "x$aros_target_glslang" = "xyes"; then
+    for ac_prog in glslangValidator glslang
+do
+  # Extract the first word of "$ac_prog", so it can be a program name with args.
+set dummy $ac_prog; ac_word=$2
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_GLSLANG+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) case $GLSLANG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_GLSLANG="$GLSLANG" # Let the user override the test with a path.
+  ;;
+  *)
+  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    for ac_exec_ext in '' $ac_executable_extensions; do
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_GLSLANG="$as_dir$ac_word$ac_exec_ext"
+    printf "%s\n" "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
+  done
+IFS=$as_save_IFS
+
+  ;;
+esac ;;
+esac
+fi
+GLSLANG=$ac_cv_path_GLSLANG
+if test -n "$GLSLANG"; then
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $GLSLANG" >&5
+printf "%s\n" "$GLSLANG" >&6; }
+else
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+fi
+
+
+  test -n "$GLSLANG" && break
+done
+
+    if test "x$GLSLANG" != "x"; then
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether $GLSLANG is version $glslang_min_version or later" >&5
+printf %s "checking whether $GLSLANG is version $glslang_min_version or later... " >&6; }
+        glslang_version=`$GLSLANG --version 2>/dev/null | sed -n '1s/^.*://p'`
+        as_arg_v1=$glslang_version
+as_arg_v2=$glslang_min_version
+awk "$as_awk_strverscmp" v1="$as_arg_v1" v2="$as_arg_v2" /dev/null
+case $? in #(
+  1) :
+    glslang_usable="no" ;; #(
+  0) :
+    glslang_usable="yes" ;; #(
+  2) :
+    glslang_usable="yes" ;; #(
+  *) :
+     ;;
+esac
+        if test "x$glslang_version" = "x"; then
+            glslang_usable="no"
+        fi
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $glslang_usable ($glslang_version)" >&5
+printf "%s\n" "$glslang_usable ($glslang_version)" >&6; }
+        if test "x$glslang_usable" = "xyes"; then
+            aros_host_glslang="$GLSLANG"
+        fi
+    fi
+    if test "x$aros_host_glslang" = "x"; then
+        if test "x$CMAKE" = "x"; then
+            CONFIG_WARNINGS="${CONFIG_WARNINGS}  * neither glslang $glslang_min_version or later nor cmake to build it found - components that compile Vulkan shaders while building will not be built
+"
+        else
+            aros_build_glslang="yes"
+            aros_host_glslang='$(CROSSTOOLSDIR)/bin/glslang'
+        fi
+    fi
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking which glslang to use" >&5
+printf %s "checking which glslang to use... " >&6; }
+if test "x$aros_build_glslang" = "xyes"; then
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: built for the host" >&5
+printf "%s\n" "built for the host" >&6; }
+elif test "x$aros_host_glslang" != "x"; then
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $aros_host_glslang" >&5
+printf "%s\n" "$aros_host_glslang" >&6; }
+else
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: none" >&5
+printf "%s\n" "none" >&6; }
+fi
 
 # Find out if we are cross-compiling (i.e. if we can't use the host compiler
 # for target code)
@@ -18579,7 +18800,7 @@ printf %s "checking for the kernel compiler's include path... " >&6; }
                 # to kernel compiler's include path as it may contain some of
                 # the headers we need.
                 if test -d "$aros_kernel_cc_includes"-fixed; then
-                    aros_kernel_cc_includes+=" -isystem $aros_kernel_cc_includes"-fixed
+                    aros_kernel_cc_includes="$aros_kernel_cc_includes"" -isystem $aros_kernel_cc_includes"-fixed
                 fi
                 case "$target_os" in
                     linux*)
@@ -18599,10 +18820,10 @@ printf %s "checking for the kernel compiler's include path... " >&6; }
                                 ;;
                         esac
                         if test -d "/usr/include/${kernelcpu}-linux-${targetabi}"; then
-                            aros_kernel_cc_includes+=" -isystem /usr/include/${kernelcpu}-linux-${targetabi}"
+                            aros_kernel_cc_includes="$aros_kernel_cc_includes"" -isystem /usr/include/${kernelcpu}-linux-${targetabi}"
                         else
                             if test -d "/usr/${kernelcpu}-linux-${targetabi}/include"; then
-                                aros_kernel_cc_includes+=" -isystem /usr/${kernelcpu}-linux-${targetabi}/include"
+                                aros_kernel_cc_includes="$aros_kernel_cc_includes"" -isystem /usr/${kernelcpu}-linux-${targetabi}/include"
                             fi
                         fi
                     ;;
@@ -19145,7 +19366,7 @@ fi
 fi
 
     if test "x-$have_alsa" = "x-yes" ; then
-        aros_target_options+="$export_newline""# Enable ALSA Audio Driver$export_newline""OPT_HOST_ALSA               := yes$export_newline"
+        aros_target_options="$aros_target_options""$export_newline""# Enable ALSA Audio Driver$export_newline""OPT_HOST_ALSA               := yes$export_newline"
     fi
 
         # Check whether --enable-x11_hidd was given.
@@ -19409,9 +19630,9 @@ fi
 "
 
         else
-                        aros_target_options+="$export_newline""# Enable X11 Gfx Driver$export_newline""OPT_HOST_X11GFX               := yes$export_newline"
+                        aros_target_options="$aros_target_options""$export_newline""# Enable X11 Gfx Driver$export_newline""OPT_HOST_X11GFX               := yes$export_newline"
             if test "x-$host_feature_glx" != "x-no" ; then
-                aros_target_options+="$export_newline""# Enable X11 HostGL 3D Passthrough$export_newline""OPT_HOST_X11_HOSTGL           := yes$export_newline"
+                aros_target_options="$aros_target_options""$export_newline""# Enable X11 HostGL 3D Passthrough$export_newline""OPT_HOST_X11_HOSTGL           := yes$export_newline"
             else
                 CONFIG_WARNINGS="${CONFIG_WARNINGS}  * GL/glx.h not found - 3D passthrough (HostGL) will not be available in the hosted X11 driver
 "
@@ -19933,7 +20154,7 @@ rm -f core conftest.err conftest.$ac_objext conftest.beam \
 "
 
         else
-                        aros_target_options+="$export_newline""# Enable SDL Gfx Driver$export_newline""OPT_HOST_SDLGFX               := yes$export_newline"
+                        aros_target_options="$aros_target_options""$export_newline""# Enable SDL Gfx Driver$export_newline""OPT_HOST_SDLGFX               := yes$export_newline"
             aros_host_sdl_cflags=$SDL_CFLAGS
             aros_host_sdl_libs=$SDL_LIBS
         fi
@@ -19956,7 +20177,7 @@ fi
             DBUS_LIBFLAGS=`pkg-config --libs dbus-1`
             KERNEL_DBUS_KOBJ=kernel-dbus-kobj
             KERNEL_DBUS_INCLUDES=kernel-dbus-includes
-            aros_target_options+="$export_newline""# Enable DBUS Support$export_newline""OPT_HOST_DBUS              := yes$export_newline"
+            aros_target_options="$aros_target_options""$export_newline""# Enable DBUS Support$export_newline""OPT_HOST_DBUS              := yes$export_newline"
         fi
         { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $dbus" >&5
 printf "%s\n" "$dbus" >&6; }
@@ -20026,85 +20247,85 @@ esac
 if test "$export_target_gcccpu" = "yes" ; then
     export_firstextraline="$export_newline# GCC CPU Config$export_newline"
     if ! test "$aros_gcc_cpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_CONFIG_CPU                = $aros_gcc_cpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_CONFIG_CPU                = $aros_gcc_cpu$export_newline"
         export_firstextraline=""
     else
-        target_extra_cfg+="$export_firstextraline""GCC_CONFIG_CPU                = $""(GCC_DEFAULT_CPU)$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_CONFIG_CPU                = $""(GCC_DEFAULT_CPU)$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_soft_cpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_SOFT_CPU                  := $gcc_soft_cpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_SOFT_CPU                  := $gcc_soft_cpu$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_float_cpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_FLOAT_CPU                 := $gcc_float_cpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_FLOAT_CPU                 := $gcc_float_cpu$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_default_cpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_CPU               := $gcc_default_cpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_CPU               := $gcc_default_cpu$export_newline"
         export_firstextraline=""
     else
         if test "$gcc_config_float_abi" = "hard" ; then
-            target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_CPU               := $""(GCC_FLOAT_CPU)$export_newline"
+            target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_CPU               := $""(GCC_FLOAT_CPU)$export_newline"
         else
-            target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_CPU               := $""(GCC_SOFT_CPU)$export_newline"
+            target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_CPU               := $""(GCC_SOFT_CPU)$export_newline"
         fi
         export_firstextraline=""
     fi
 
     if ! test "$gcc_config_fpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_CONFIG_FPU               = $gcc_config_fpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_CONFIG_FPU               = $gcc_config_fpu$export_newline"
         export_firstextraline=""
     else
-        target_extra_cfg+="$export_firstextraline""GCC_CONFIG_FPU                = $""(GCC_DEFAULT_FPU)$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_CONFIG_FPU                = $""(GCC_DEFAULT_FPU)$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_soft_fpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_SOFT_FPU                  := $gcc_soft_fpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_SOFT_FPU                  := $gcc_soft_fpu$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_float_fpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_FLOAT_FPU                 := $gcc_float_fpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_FLOAT_FPU                 := $gcc_float_fpu$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_default_fpu" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_FPU               := $gcc_default_fpu$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_FPU               := $gcc_default_fpu$export_newline"
         export_firstextraline=""
     else
         if test "$gcc_config_float_abi" = "hard" ; then
-            target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_FPU               := $""(GCC_FLOAT_FPU)$export_newline"
+            target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_FPU               := $""(GCC_FLOAT_FPU)$export_newline"
         else
-            target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_FPU               := $""(GCC_SOFT_FPU)$export_newline"
+            target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_FPU               := $""(GCC_SOFT_FPU)$export_newline"
         fi
         export_firstextraline=""
     fi
 
     if ! test "$gcc_config_float_abi" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_CONFIG_FLOAT_ABI          = $gcc_config_float_abi$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_CONFIG_FLOAT_ABI          = $gcc_config_float_abi$export_newline"
         export_firstextraline=""
     else
-        target_extra_cfg+="$export_firstextraline""GCC_CONFIG_FLOAT_ABI          = $""(GCC_DEFAULT_FLOAT_ABI)$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_CONFIG_FLOAT_ABI          = $""(GCC_DEFAULT_FLOAT_ABI)$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_soft_abi" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_SOFT_ABI                  := $gcc_soft_abi$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_SOFT_ABI                  := $gcc_soft_abi$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_float_abi" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_FLOAT_ABI                 := $gcc_float_abi$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_FLOAT_ABI                 := $gcc_float_abi$export_newline"
         export_firstextraline=""
     fi
     if ! test "$gcc_default_float_abi" = "" ; then
         if test "$gcc_default_float_abi" = "hard" ; then
-            target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_FLOAT_ABI         := $""(GCC_FLOAT_ABI)$export_newline"
+            target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_FLOAT_ABI         := $""(GCC_FLOAT_ABI)$export_newline"
         else
-            target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_FLOAT_ABI         := $""(GCC_SOFT_ABI)$export_newline"
+            target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_FLOAT_ABI         := $""(GCC_SOFT_ABI)$export_newline"
         fi
         export_firstextraline=""
     fi
 
     if ! test "$gcc_default_mode" = "" ; then
-        target_extra_cfg+="$export_firstextraline""GCC_DEFAULT_MODE              := $gcc_default_mode$export_newline"
+        target_extra_cfg="$target_extra_cfg""$export_firstextraline""GCC_DEFAULT_MODE              := $gcc_default_mode$export_newline"
         export_firstextraline=""
     fi
 fi
@@ -20450,6 +20671,10 @@ host_has_libelf=$have_libelf
 
 
 #Rust related
+
+
+
+# glslang
 
 
 

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2004-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -109,6 +109,22 @@
 
     if (pid == -1)
         tid = 0;
+
+    if (tid == 0)
+    {
+        int nochild;
+
+        /* POSIX: no child to wait for is an error, not a wait without end. */
+        Forbid();
+        nochild = IsListEmpty(&et->et_Children)
+            && IsListEmpty(&et->et_TaskMsgPort.mp_MsgList);
+        Permit();
+        if (nochild)
+        {
+            errno = ECHILD;
+            return -1;
+        }
+    }
 
     if(tid != 0 && ChildStatus(tid) == CHILD_NOTFOUND)
     {

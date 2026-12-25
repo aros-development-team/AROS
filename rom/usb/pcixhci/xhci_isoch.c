@@ -20,6 +20,10 @@
 #undef base
 #endif
 #define base (hc->hc_Device)
+
+#define XHCI_ISO_TBC(x)     (((ULONG)(x) & 0x3) << 7)
+#define XHCI_ISO_TLBPC(x)   (((ULONG)(x) & 0xF) << 16)
+
 #if defined(AROS_USE_LOGRES)
 #ifdef LogHandle
 #undef LogHandle
@@ -216,6 +220,17 @@ void xhciScheduleIsoTDs(struct PCIController *hc)
         if(!explicit_frame)
             trbflags |= TRBF_FLAG_SIA;
         trbflags |= TRBF_FLAG_FRAMEID(ioreq->iouh_Frame);
+
+        if(!(ioreq->iouh_Flags & UHFF_SUPERSPEED) && (ioreq->iouh_Flags & UHFF_HIGHSPEED) &&
+                (ioreq->iouh_Flags & UHFF_MULTI_2) && ioreq->iouh_MaxPktSize) {
+            ULONG burst = ((ioreq->iouh_Flags & UHFF_MULTI_3) == UHFF_MULTI_3) ? 3 : 2;
+            ULONG packets = (ioreq->iouh_Length + ioreq->iouh_MaxPktSize - 1) / ioreq->iouh_MaxPktSize;
+
+            if(!packets)
+                packets = 1;
+            trbflags |= XHCI_ISO_TBC((packets + burst - 1) / burst - 1);
+            trbflags |= XHCI_ISO_TLBPC((packets - 1) % burst);
+        }
 
 #if defined(__AROSEXEC_SMP__)
         xhciUnitLock(unit);

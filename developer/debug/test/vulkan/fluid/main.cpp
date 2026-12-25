@@ -1739,15 +1739,18 @@ int run_interactive(AppConfig cfg) {
     const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&sdl_ext_count);
     std::vector<const char*> exts(sdl_exts, sdl_exts + sdl_ext_count);
 
+    // The surface is made as soon as there is an instance, before the
+    // device is chosen: the window decides which device draws to it.
     VkContext ctx;
-    ctx.init(false, exts);
-
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-    if (!SDL_Vulkan_CreateSurface(window, ctx.instance(), nullptr, &surface)) {
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
-    }
+    ctx.init(false, exts, [&](VkInstance instance) {
+        if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
+        }
+        return surface;
+    });
 
     int pix_w = static_cast<int>(cfg.width);
     int pix_h = static_cast<int>(cfg.height);

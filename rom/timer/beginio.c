@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: BeginIO - Start up a timer.device request, generic version for software timer emulation
 */
@@ -25,11 +25,28 @@
         BeginIO() will perform a timer.device command. It is normally
         called from within DoIO() and SendIO().
 
+        For TR_ADDREQUEST on UNIT_ECLOCK, specify the number of EClock
+        ticks to wait from BeginIO(). Setting the system time does not
+        change the delay. A zero delay completes at once. If adding
+        the count to the elapsed tick count exceeds 64 bits, the
+        request stays pending until aborted.
+
+        On UNIT_WAITECLOCK, specify the absolute EClock target.
+        The request completes when ReadEClock() reaches or exceeds
+        the target, immediately if already reached. The target stays
+        fixed even on systems where setting the system time moves
+        the EClock forward or backward.
+
     INPUT
         timereq         - The request to process.
+                          For both EClock units, tr_time.tv_secs holds
+                          the high 32 bits and tr_time.tv_micro the low
+                          32 bits. ReadEClock() returns ticks per second.
 
     RESULT
         The requested message will be processed.
+        tr_time is cleared when a TR_ADDREQUEST completes. An unsupported
+        unit returns IOERR_NOCMD in io_Error.
 
     NOTES
         This function is safe to call from interrupts.
@@ -39,7 +56,8 @@
     BUGS
 
     SEE ALSO
-        exec.library/AbortIO(), exec.library/SendIO(), exec.library/DoIO()
+        ReadEClock(), exec.library/AbortIO(), exec.library/SendIO(),
+        exec.library/DoIO()
 
     INTERNALS
 

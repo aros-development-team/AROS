@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     POSIX.1-2008 utimes() function
 */
@@ -10,6 +10,15 @@
 #include <errno.h>
 
 #include "__upath.h"
+#include <exec/memory.h>
+#include <proto/exec.h>
+#include <fcntl.h>
+#include <string.h>
+#include <strings.h>
+
+#include "__fdesc.h"
+
+static int __utimes_defer(const char *file, const struct DateStamp *ds);
 
 /*****************************************************************************
 
@@ -55,6 +64,7 @@
 ******************************************************************************/
 {
     struct DateStamp ds;
+    int deferred;
 
     if (!file) /*safety check */
     {
@@ -77,10 +87,61 @@
     else
         DateStamp(&ds);
 
-    if (SetFileDate(file, &ds))
+    deferred = __utimes_defer(file, &ds);
+
+    if (SetFileDate(file, &ds) || deferred > 0)
         return 0;
     else
         errno = __stdc_ioerr2errno(IoErr());
 
     return -1;
+}
+
+/* DOS gives a written file the date of its close. Where this program has
+   the file open for writing, leave the date with the open file for close()
+   to set again. Returns the number of open files found. */
+static int __utimes_defer(const char *file, const struct DateStamp *ds)
+{
+    const int namesize = 1024;
+    int fd, slots, found = 0;
+    char *name1, *name2;
+    BPTR lock;
+
+    lock = Lock(file, SHARED_LOCK);
+    if (lock == BNULL)
+        return 0;
+
+    name1 = AllocVec(2 * namesize, MEMF_ANY);
+    name2 = name1 + namesize;
+    if (name1 != NULL && NameFromLock(lock, name1, namesize))
+    {
+        slots = __getfdslots();
+        for (fd = 0; fd < slots; fd++)
+        {
+            fdesc *desc = __getfdesc(fd);
+            fcb *fcb;
+
+            if (desc == NULL)
+                continue;
+            fcb = desc->fcb;
+            if ((fcb->privflags & _FCB_ISDIR)
+                || !(fcb->flags & (O_WRONLY | O_RDWR)))
+                continue;
+            if (!NameFromFH(fcb->handle, name2, namesize)
+                || stricmp(name1, name2) != 0)
+                continue;
+
+            if (fcb->closedate == NULL)
+                fcb->closedate = AllocVec(sizeof(struct DateStamp), MEMF_ANY);
+            if (fcb->closedate != NULL)
+            {
+                *fcb->closedate = *ds;
+                found++;
+            }
+        }
+    }
+    FreeVec(name1);
+    UnLock(lock);
+
+    return found;
 }

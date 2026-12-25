@@ -564,6 +564,44 @@ static void LDReleaseObject(struct LDObjectNode *object, struct ExecBase *SysBas
     ReleaseSemaphore(&ldBase->dl_LDObjectsListSigSem);
 }
 
+#if defined(__AROSEXEC_SMP__)
+/*
+ * The object node of a library or device that is about to be closed, with
+ * its semaphore held: the same one LDRequestObject() holds across the Open
+ * vector. Forbid() keeps other tasks out of the Close vector on this CPU
+ * only; this keeps an open or another close of the same object, on any CPU,
+ * out as well. NULL if there is no name or no memory, and the close then
+ * runs as it always did.
+ */
+static struct LDObjectNode *LDLockObject(CONST_STRPTR name, struct ExecBase *SysBase)
+{
+    struct IntLDDemonBase *ldBase = SysBase->ex_RamLibPrivate;
+    struct LDObjectNode *object;
+
+    if (!name)
+        return NULL;
+
+    ObtainSemaphore(&ldBase->dl_LDObjectsListSigSem);
+
+    object = (struct LDObjectNode *)FindName(&ldBase->dl_LDObjectsList, (STRPTR)name);
+    if (!object)
+    {
+        object = LDNewObjectNode((STRPTR)name, SysBase);
+        if (object)
+            AddTail(&ldBase->dl_LDObjectsList, (struct Node *)object);
+    }
+    if (object)
+        object->ldon_AccessCount += 1;
+
+    ReleaseSemaphore(&ldBase->dl_LDObjectsListSigSem);
+
+    if (object)
+        ObtainSemaphore(&object->ldon_SigSem);
+
+    return object;
+}
+#endif
+
 AROS_LH2(struct Library *, OpenLibrary,
     AROS_LHA(STRPTR, libname, A1),
     AROS_LHA(ULONG, version, D0),
@@ -647,6 +685,10 @@ AROS_LH1(void, CloseLibrary,
 
     if( library != NULL )
     {
+#if defined(__AROSEXEC_SMP__)
+        /* taken before the vector runs: the library may be gone after it */
+        struct LDObjectNode *object = LDLockObject(library->lib_Node.ln_Name, SysBase);
+#endif
         Forbid();
         seglist = AROS_LVO_CALL0(BPTR, struct Library *, library, 2, );
         if( seglist )
@@ -657,6 +699,10 @@ AROS_LH1(void, CloseLibrary,
             UnLoadSeg(seglist);
         }
         Permit();
+#if defined(__AROSEXEC_SMP__)
+        if (object)
+            LDReleaseObject(object, SysBase);
+#endif
     }
 
     AROS_LIBFUNC_EXIT
@@ -673,6 +719,12 @@ AROS_LH1(void, CloseDevice,
 
     D(bug("[LDDemon] %s()\n", __func__));
 
+#if defined(__AROSEXEC_SMP__)
+    struct LDObjectNode *object = NULL;
+
+    if (iORequest->io_Device != NULL)
+        object = LDLockObject(iORequest->io_Device->dd_Library.lib_Node.ln_Name, SysBase);
+#endif
     Forbid();
     if( iORequest->io_Device != NULL )
     {
@@ -687,6 +739,10 @@ AROS_LH1(void, CloseDevice,
         }
     }
     Permit();
+#if defined(__AROSEXEC_SMP__)
+    if (object)
+        LDReleaseObject(object, SysBase);
+#endif
     AROS_LIBFUNC_EXIT
 }
 

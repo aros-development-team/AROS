@@ -116,10 +116,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceVersion(uint32_t *pApiVersion)
     vkl_icds_init();
     for (i = 0; i < vkl_icd_count; i++)
     {
-        PFN_vkEnumerateInstanceVersion fn =
-            (PFN_vkEnumerateInstanceVersion)vkl_icds[i].gipa(NULL, "vkEnumerateInstanceVersion");
+        PFN_vkEnumerateInstanceVersion fn;
         uint32_t v = VK_API_VERSION_1_0;
 
+        if (!vkl_icds[i].compute)
+            continue;
+        fn = (PFN_vkEnumerateInstanceVersion)vkl_icds[i].gipa(NULL, "vkEnumerateInstanceVersion");
         if (fn && fn(&v) == VK_SUCCESS && v > best)
             best = v;
     }
@@ -141,27 +143,33 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(const char
     VkExtensionProperties *all;
     uint32_t total = 0, cap, i, j;
     VkResult res = VK_SUCCESS;
-    ULONG n;
+    ULONG n, icds;
+    BOOL any;
 
     if (pLayerName)
         return VK_ERROR_LAYER_NOT_PRESENT;
 
-    vkl_icds_init();
+    any = vkl_icds_init();
+    icds = vkl_icd_count;
 
-    cap = VKL_NUM_INSTANCE_EXTS + vkl_icd_count * 128;
+    cap = VKL_NUM_INSTANCE_EXTS + icds * 128;
     all = vkl_alloc(cap * sizeof(*all));
     if (!all)
         return VK_ERROR_OUT_OF_HOST_MEMORY;
 
     /* the library's own need a driver to draw with */
-    if (vkl_icd_count)
+    if (any)
         for (i = 0; i < VKL_NUM_INSTANCE_EXTS; i++)
             all[total++] = vkl_instance_exts[i];
 
-    for (n = 0; n < vkl_icd_count; n++)
+    for (n = 0; n < icds; n++)
     {
         uint32_t count;
-        VkExtensionProperties *props = vkl_icd_instance_exts(&vkl_icds[n], &count);
+        VkExtensionProperties *props;
+
+        if (!vkl_icds[n].compute)
+            continue;
+        props = vkl_icd_instance_exts(&vkl_icds[n], &count);
 
         for (j = 0; props && j < count && total < cap; j++)
             if (!vkl_has_ext(all, total, props[j].extensionName))
@@ -203,6 +211,171 @@ static void vkl_icd_instance_fill(struct vkl_icd_instance *ii)
     vkl_wsi_install_physdev(ii);
 }
 
+/*
+ * A driver's instance for the application's instance, with the extensions
+ * asked for that the driver has. A driver the instance starts with must
+ * have them all (strict); one that joins for a surface takes what it has.
+ * names is room for info's extension names.
+ */
+static VkResult vkl_instance_add(struct vkl_instance *inst, struct vkl_icd *icd,
+    const VkInstanceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator,
+    const char **names, BOOL strict)
+{
+    struct vkl_icd_instance *ii = &inst->icd[inst->icdCount];
+    PFN_vkCreateInstance create = (PFN_vkCreateInstance)icd->gipa(NULL, "vkCreateInstance");
+    VkInstanceCreateInfo info = *pCreateInfo;
+    VkExtensionProperties *props;
+    uint32_t count, enabled = 0, i;
+    BOOL missing = FALSE;
+    VkResult r;
+
+    if (!create || inst->icdCount >= VKL_MAX_ICDS)
+        return VK_ERROR_INCOMPATIBLE_DRIVER;
+
+    props = vkl_icd_instance_exts(icd, &count);
+    for (i = 0; i < pCreateInfo->enabledExtensionCount; i++)
+    {
+        const char *name = pCreateInfo->ppEnabledExtensionNames[i];
+
+        if (vkl_is_own_instance_ext(name))
+            continue;
+        if (vkl_has_ext(props, count, name))
+            names[enabled++] = name;
+        else
+            missing = TRUE;
+    }
+    vkl_free(props);
+
+    if (missing && strict)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+
+    info.enabledExtensionCount = enabled;
+    info.ppEnabledExtensionNames = names;
+    memset(ii, 0, sizeof(*ii));
+    r = create(&info, pAllocator, &ii->handle);
+    if (r != VK_SUCCESS)
+    {
+        D(bug("[Vulkan] driver %p: vkCreateInstance failed (%ld)\n", icd, (long)r));
+        return r;
+    }
+
+    ii->instance = inst;
+    ii->icd = icd;
+    vkl_icd_instance_fill(ii);
+    /* the entry is complete before it counts: the list is read without the lock */
+    inst->icdCount++;
+    return VK_SUCCESS;
+}
+
+/*
+ * Keep what an instance was created with: the application's structures are
+ * gone when a surface brings another driver in. Extension structures are
+ * not kept; they configure what is made in vkCreateInstance itself.
+ */
+static BOOL vkl_instance_keep_info(struct vkl_instance *inst, const VkInstanceCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator)
+{
+    const VkApplicationInfo *app = pCreateInfo->pApplicationInfo;
+    ULONG size = 0, len;
+    uint32_t i;
+    const char **names;
+    char *text;
+
+    for (i = 0; i < pCreateInfo->enabledExtensionCount; i++)
+        size += sizeof(char *) + strlen(pCreateInfo->ppEnabledExtensionNames[i]) + 1;
+    /* twice the names: the second half is where a driver's selection is put */
+    size += pCreateInfo->enabledExtensionCount * sizeof(char *);
+    if (app && app->pApplicationName)
+        size += strlen(app->pApplicationName) + 1;
+    if (app && app->pEngineName)
+        size += strlen(app->pEngineName) + 1;
+
+    inst->info = *pCreateInfo;
+    inst->info.pNext = NULL;
+    inst->info.pApplicationInfo = NULL;
+    inst->info.ppEnabledExtensionNames = NULL;
+
+    if (size)
+    {
+        inst->infoMem = vkl_alloc(size);
+        if (!inst->infoMem)
+            return FALSE;
+    }
+    names = inst->infoMem;
+    text = (char *)(names + 2 * pCreateInfo->enabledExtensionCount);
+
+    for (i = 0; i < pCreateInfo->enabledExtensionCount; i++)
+    {
+        len = strlen(pCreateInfo->ppEnabledExtensionNames[i]) + 1;
+        memcpy(text, pCreateInfo->ppEnabledExtensionNames[i], len);
+        names[i] = text;
+        text += len;
+    }
+    if (pCreateInfo->enabledExtensionCount)
+        inst->info.ppEnabledExtensionNames = names;
+
+    if (app)
+    {
+        inst->appInfo = *app;
+        inst->appInfo.pNext = NULL;
+        if (app->pApplicationName)
+        {
+            len = strlen(app->pApplicationName) + 1;
+            memcpy(text, app->pApplicationName, len);
+            inst->appInfo.pApplicationName = text;
+            text += len;
+        }
+        if (app->pEngineName)
+        {
+            len = strlen(app->pEngineName) + 1;
+            memcpy(text, app->pEngineName, len);
+            inst->appInfo.pEngineName = text;
+            text += len;
+        }
+        inst->info.pApplicationInfo = &inst->appInfo;
+    }
+
+    if (pAllocator)
+    {
+        inst->alloc = *pAllocator;
+        inst->hasAlloc = TRUE;
+    }
+    return TRUE;
+}
+
+/*
+ * The instance's own instance of a driver. A driver that is not in the
+ * instance yet - the driver of a surface on another display than the
+ * default public screen's - joins it here; its physical devices are
+ * enumerated from then on.
+ */
+struct vkl_icd_instance *vkl_instance_icd(struct vkl_instance *inst, struct vkl_icd *icd)
+{
+    struct vkl_icd_instance *ii = NULL;
+    ULONG n;
+
+    ObtainSemaphore(&inst->lock);
+    for (n = 0; n < inst->icdCount; n++)
+        if (inst->icd[n].icd == icd)
+        {
+            ii = &inst->icd[n];
+            break;
+        }
+    if (!ii)
+    {
+        const char **names = (const char **)inst->infoMem;
+
+        if (names)
+            names += inst->info.enabledExtensionCount;
+        n = inst->icdCount;
+        if (vkl_instance_add(inst, icd, &inst->info, inst->hasAlloc ? &inst->alloc : NULL,
+                             names, FALSE) == VK_SUCCESS)
+            ii = &inst->icd[n];
+    }
+    ReleaseSemaphore(&inst->lock);
+    return ii;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo,
     const VkAllocationCallbacks *pAllocator, VkInstance *pInstance)
 {
@@ -210,10 +383,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *pCre
     VkResult res = VK_ERROR_INCOMPATIBLE_DRIVER;
     const char **names = NULL;
     uint32_t i;
-    ULONG n;
+    ULONG n, icds;
 
     if (!vkl_icds_init())
         return VK_ERROR_INCOMPATIBLE_DRIVER;
+    icds = vkl_icd_count;
 
     if (pCreateInfo->enabledLayerCount)
         return VK_ERROR_LAYER_NOT_PRESENT;
@@ -241,73 +415,42 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *pCre
         }
     }
 
+    if (!vkl_instance_keep_info(inst, pCreateInfo, pAllocator))
+    {
+        vkl_free(inst);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+
     if (pCreateInfo->enabledExtensionCount)
     {
         names = vkl_alloc(pCreateInfo->enabledExtensionCount * sizeof(*names));
         if (!names)
         {
+            vkl_free(inst->infoMem);
             vkl_free(inst);
             return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
     }
 
-    /* an instance of each driver, with the extensions it has */
-    for (n = 0; n < vkl_icd_count; n++)
+    /* an instance of each driver there is before a surface. With one driver
+       its answer is the application's; with more, a driver without a
+       requested extension just stays out */
+    for (n = 0; n < icds; n++)
     {
-        struct vkl_icd *icd = &vkl_icds[n];
-        struct vkl_icd_instance *ii = &inst->icd[inst->icdCount];
-        PFN_vkCreateInstance create = (PFN_vkCreateInstance)icd->gipa(NULL, "vkCreateInstance");
-        VkInstanceCreateInfo info = *pCreateInfo;
-        VkExtensionProperties *props;
-        uint32_t count, enabled = 0;
-        BOOL missing = FALSE;
         VkResult r;
 
-        if (!create)
+        if (!vkl_icds[n].compute)
             continue;
-
-        props = vkl_icd_instance_exts(icd, &count);
-        for (i = 0; i < pCreateInfo->enabledExtensionCount; i++)
-        {
-            const char *name = pCreateInfo->ppEnabledExtensionNames[i];
-
-            if (vkl_is_own_instance_ext(name))
-                continue;
-            if (vkl_has_ext(props, count, name))
-                names[enabled++] = name;
-            else
-                missing = TRUE;
-        }
-        vkl_free(props);
-
-        /* with one driver its answer is the application's; with more, a
-           driver without a requested extension just stays out */
-        if (missing)
-        {
-            res = VK_ERROR_EXTENSION_NOT_PRESENT;
-            continue;
-        }
-
-        info.enabledExtensionCount = enabled;
-        info.ppEnabledExtensionNames = names;
-        r = create(&info, pAllocator, &ii->handle);
+        r = vkl_instance_add(inst, &vkl_icds[n], pCreateInfo, pAllocator, names, TRUE);
         if (r != VK_SUCCESS)
-        {
-            D(bug("[Vulkan] driver %lu: vkCreateInstance failed (%ld)\n", (unsigned long)n, (long)r));
             res = r;
-            continue;
-        }
-
-        ii->instance = inst;
-        ii->icd = icd;
-        vkl_icd_instance_fill(ii);
-        inst->icdCount++;
     }
 
     vkl_free(names);
 
     if (!inst->icdCount)
     {
+        vkl_free(inst->infoMem);
         vkl_free(inst);
         return res;
     }
@@ -336,12 +479,23 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance instance, const VkAlloca
     }
 
     inst->magic = 0;
+    vkl_free(inst->infoMem);
     vkl_free(inst);
 }
 
-/* every driver's physical devices, each pointing at its driver's table */
+/*
+ * The physical devices of the instance, each pointing at its driver's
+ * table.
+ *
+ * An instance made for drawing (with the surface extensions) does not
+ * offer a choice: where it draws decides the driver, so it has the
+ * physical devices of the drivers of its surfaces, and none before the
+ * first surface. An instance made without them is for computing, and has
+ * the physical devices of every driver offered for that.
+ */
 static uint32_t vkl_collect_physdevs(struct vkl_instance *inst, VkPhysicalDevice *devs, VkResult *resp)
 {
+    BOOL drawing = inst->khrSurface || inst->arosSurface;
     uint32_t total = 0;
     ULONG n;
 
@@ -352,6 +506,8 @@ static uint32_t vkl_collect_physdevs(struct vkl_instance *inst, VkPhysicalDevice
         uint32_t count = 0, i;
         VkResult r;
 
+        if (!ii->presents && (drawing || !ii->icd->compute))
+            continue;
         if (!ii->disp.EnumeratePhysicalDevices)
             continue;
         r = ii->disp.EnumeratePhysicalDevices(ii->handle, &count, NULL);

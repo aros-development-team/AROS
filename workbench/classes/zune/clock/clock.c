@@ -5,12 +5,14 @@
 #define MUIMASTER_YES_INLINE_STDARG
 
 #include <exec/types.h>
+#include <dos/dos.h>
 #include <utility/date.h>
 
 #include <aros/debug.h>
 #include <aros/asmcall.h>
 
 #include <proto/alib.h>
+#include <proto/locale.h>
 #include <proto/muimaster.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
@@ -27,6 +29,10 @@
 #define SHADOW_OFFX 4
 #define SHADOW_OFFY 4
 
+#define TEXT_SPACING 2      /* between the lines of text and the clock face */
+#define SECS_PER_DAY (24 * 60 * 60)
+#define TEXTBUFSIZE  64
+
 
 /****** Clock.mcc/MUIC_Clock ************
 *
@@ -37,7 +43,8 @@
 *       Area.mui
 *
 *   DESCRIPTION
-*       Analog clock, initialized from MUIA_Clock_Time or the system clock.
+*       Analog or digital clock, initialized from MUIA_Clock_Time or the
+*       system clock. The date can be shown below the time.
 *       An Application timer refreshes Time from the system clock once per
 *       delivered tick unless Frozen; it does not increment a custom time.
 *
@@ -152,6 +159,78 @@
 *       interactive editing facility.
 *
 */
+/****** Clock.mcc/MUIA_Clock_Digital ************
+*
+*   NAME
+*       MUIA_Clock_Digital
+*
+*   FUNCTION
+*       Show the time as text instead of a clock face.
+*
+*   INPUTS
+*       Initialize, set, get; BOOL, default FALSE.
+*
+*   NOTES
+*       The text uses the font of the object (MUIA_Font). EditHand has no
+*       visible effect in this mode.
+*       Set redraws, but the minimum size is only recalculated when the
+*       window is laid out again, e.g. by closing and opening it.
+*
+*/
+/****** Clock.mcc/MUIA_Clock_24Hour ************
+*
+*   NAME
+*       MUIA_Clock_24Hour
+*
+*   FUNCTION
+*       Select 24 hour instead of 12 hour (AM/PM) display.
+*
+*   INPUTS
+*       Initialize, set, get; BOOL, default FALSE.
+*
+*   NOTES
+*       Only affects the digital display. The AM and PM strings are taken
+*       from the current locale.
+*       Set redraws, but the minimum size is only recalculated when the
+*       window is laid out again, e.g. by closing and opening it.
+*
+*/
+/****** Clock.mcc/MUIA_Clock_ShowSeconds ************
+*
+*   NAME
+*       MUIA_Clock_ShowSeconds
+*
+*   FUNCTION
+*       Show the seconds, as second hand or as digits.
+*
+*   INPUTS
+*       Initialize, set, get; BOOL, default TRUE.
+*
+*   NOTES
+*       The timer interval does not depend on this attribute.
+*       Set redraws, but the minimum size is only recalculated when the
+*       window is laid out again, e.g. by closing and opening it.
+*
+*/
+/****** Clock.mcc/MUIA_Clock_ShowDate ************
+*
+*   NAME
+*       MUIA_Clock_ShowDate
+*
+*   FUNCTION
+*       Show the date below the time.
+*
+*   INPUTS
+*       Initialize, set, get; BOOL, default FALSE.
+*
+*   NOTES
+*       The date is taken from ClockData and formatted with the short date
+*       format of the current locale (loc_ShortDateFormat). Dates before
+*       1978 are not shown.
+*       Set redraws, but the minimum size is only recalculated when the
+*       window is laid out again, e.g. by closing and opening it.
+*
+*/
 /****** Clock.mcc/MUIA_Clock_Ticked ************
 *
 *   NAME
@@ -195,8 +274,8 @@
 
 /*** Methods ****************************************************************/
 /*
- * Copy Time or obtain system time; initialize Frozen/EditHand and the
- * deferred Application timer. Individual time components are ignored
+ * Copy Time or obtain system time; initialize Frozen/EditHand, the
+ * display options and the deferred Application timer. Individual time components are ignored
  * at construction. Return object or zero on superclass failure.
  */
 IPTR Clock__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
@@ -222,6 +301,10 @@ IPTR Clock__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     data->frozen = GetTagData(MUIA_Clock_Frozen, FALSE, msg->ops_AttrList) ? TRUE : FALSE;
     data->edithand = (WORD)GetTagData(MUIA_Clock_EditHand, (IPTR)-1, msg->ops_AttrList);
     data->editpen = -1;
+    data->digital     = GetTagData(MUIA_Clock_Digital, FALSE, msg->ops_AttrList) ? TRUE : FALSE;
+    data->hour24      = GetTagData(MUIA_Clock_24Hour, FALSE, msg->ops_AttrList) ? TRUE : FALSE;
+    data->showseconds = GetTagData(MUIA_Clock_ShowSeconds, TRUE, msg->ops_AttrList) ? TRUE : FALSE;
+    data->showdate    = GetTagData(MUIA_Clock_ShowDate, FALSE, msg->ops_AttrList) ? TRUE : FALSE;
     
     if ((ti = FindTagItem(MUIA_Clock_Time, msg->ops_AttrList)))
     {
@@ -237,6 +320,8 @@ IPTR Clock__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
         Amiga2Date(tv.tv_secs, &data->clockdata);
     }
     
+    data->locale = LocaleBase ? OpenLocale(NULL) : NULL;
+
     data->ihn.ihn_Flags  = MUIIHNF_TIMER;
     data->ihn.ihn_Method = MUIM_Clock_Timer;
     data->ihn.ihn_Object = obj;
@@ -247,17 +332,25 @@ IPTR Clock__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
 
 
 /*
- * Delegate disposal; callers must complete Hide/Cleanup and release
+ * Close the locale and delegate disposal; callers must complete Hide/Cleanup and release
  * borrowed ClockData pointers beforehand.
  */
 IPTR Clock__OM_DISPOSE(Class *cl, Object *obj, Msg msg)
 {
+    struct Clock_DATA *data = INST_DATA(cl, obj);
+
+    if (data->locale)
+    {
+        CloseLocale(data->locale);
+        data->locale = NULL;
+    }
+
     return DoSuperMethodA(cl, obj, msg);
 }
 
 
 /*
- * Apply Time/component flags and request redraw except for Frozen-only
+ * Apply Time/component flags and display options and request redraw except for Frozen-only
  * changes; delegate tags unmodified. Requires valid Time pointer.
  */
 IPTR Clock__OM_SET(Class *cl, Object *obj, struct opSet *msg)
@@ -300,6 +393,26 @@ IPTR Clock__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                 redraw = TRUE;
                 break;
                 
+            case MUIA_Clock_Digital:
+                data->digital = tag->ti_Data ? TRUE : FALSE;
+                redraw = TRUE;
+                break;
+
+            case MUIA_Clock_24Hour:
+                data->hour24 = tag->ti_Data ? TRUE : FALSE;
+                redraw = TRUE;
+                break;
+
+            case MUIA_Clock_ShowSeconds:
+                data->showseconds = tag->ti_Data ? TRUE : FALSE;
+                redraw = TRUE;
+                break;
+
+            case MUIA_Clock_ShowDate:
+                data->showdate = tag->ti_Data ? TRUE : FALSE;
+                redraw = TRUE;
+                break;
+
         } /* switch(tag->ti_Tag) */
         
     } /* while ((tag = NextTagItem(&tags)) != NULL) */
@@ -348,6 +461,22 @@ IPTR Clock__OM_GET(Class *cl, Object *obj, struct opGet *msg)
             *msg->opg_Storage = data->edithand;
             break;
             
+        case MUIA_Clock_Digital:
+            *msg->opg_Storage = data->digital;
+            break;
+
+        case MUIA_Clock_24Hour:
+            *msg->opg_Storage = data->hour24;
+            break;
+
+        case MUIA_Clock_ShowSeconds:
+            *msg->opg_Storage = data->showseconds;
+            break;
+
+        case MUIA_Clock_ShowDate:
+            *msg->opg_Storage = data->showdate;
+            break;
+
         default:
             retval = DoSuperMethodA(cl, obj, (Msg)msg);
             break;
@@ -432,16 +561,150 @@ IPTR Clock__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 
 
 /*
- * Add 31 to minimum/default Area dimensions; return TRUE.
+ * Write the time as text to buf, which must hold TEXTBUFSIZE bytes.
+ */
+static void TimeToText(struct Clock_DATA *data, const struct ClockData *cd, char *buf)
+{
+    UWORD        hour   = cd->hour;
+    CONST_STRPTR suffix = "";
+
+    if (!data->hour24)
+    {
+        if (data->locale)
+            suffix = GetLocaleStr(data->locale, (hour < 12) ? AM_STR : PM_STR);
+        else
+            suffix = (hour < 12) ? "AM" : "PM";
+        hour %= 12;
+        if (hour == 0) hour = 12;
+    }
+
+    if (data->showseconds)
+        snprintf(buf, TEXTBUFSIZE, "%d:%02d:%02d%s%s", hour, cd->min, cd->sec,
+                 *suffix ? " " : "", suffix);
+    else
+        snprintf(buf, TEXTBUFSIZE, "%d:%02d%s%s", hour, cd->min,
+                 *suffix ? " " : "", suffix);
+}
+
+
+struct TextBuffer
+{
+    char *pos;
+    char *end;      /* last byte, reserved for the terminator */
+};
+
+/*
+ * FormatDate() callback: append a character to the struct TextBuffer in
+ * h_Data. Null bytes are skipped because nested templates such as %x may
+ * send them in the middle of the text.
+ */
+AROS_UFH3S(void, DatePutChar,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(struct Locale *, locale, A2),
+    AROS_UFHA(char, c, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct TextBuffer *tb = hook->h_Data;
+
+    if (c != '\0' && tb->pos < tb->end) *tb->pos++ = c;
+
+    AROS_USERFUNC_EXIT
+}
+
+
+/*
+ * Write the date as text to buf, which must hold TEXTBUFSIZE bytes.
+ * The text is empty if the date is invalid or no locale is available.
+ */
+static void DateToText(struct Clock_DATA *data, const struct ClockData *cd, char *buf)
+{
+    struct TextBuffer tb = { buf, buf + TEXTBUFSIZE - 1 };
+    struct DateStamp  ds = { 0 };
+    struct Hook       hook = { { NULL } };
+    ULONG             secs = CheckDate((struct ClockData *)cd);
+
+    if (secs != 0 && data->locale)
+    {
+        ds.ds_Days   = secs / SECS_PER_DAY;
+        hook.h_Entry = (HOOKFUNC)AROS_ASMSYMNAME(DatePutChar);
+        hook.h_Data  = &tb;
+
+        FormatDate(data->locale, data->locale->loc_ShortDateFormat, &ds, &hook);
+    }
+
+    *tb.pos = '\0';
+}
+
+
+/*
+ * Draw text horizontally centered, cut off if it is wider than width.
+ * The font must be set.
+ */
+static void DrawCentered(struct RastPort *rp, WORD width, WORD top, const char *text)
+{
+    struct TextExtent te;
+    LONG              len = TextFit(rp, text, strlen(text), &te, NULL, 1, width, rp->TxHeight);
+
+    Move(rp, (width - TextLength(rp, text, len)) / 2, top + rp->TxBaseline);
+    Text(rp, text, len);
+}
+
+
+/*
+ * Add the size of the clock face or of the time text, and of the date
+ * text, to minimum/default Area dimensions; return TRUE.
  */
 IPTR Clock__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
 {
+    struct Clock_DATA *data = INST_DATA(cl, obj);
+    struct RastPort    rp;
+    struct ClockData   cd;
+    char               buf[TEXTBUFSIZE];
+    WORD               width = 31, height = 31, len;
+
     DoSuperMethodA(cl, obj, (Msg)msg);
     
-    msg->MinMaxInfo->MinWidth  += 31;
-    msg->MinMaxInfo->MinHeight += 31;
-    msg->MinMaxInfo->DefWidth  += 31;
-    msg->MinMaxInfo->DefHeight += 31;
+    InitRastPort(&rp);
+    SetFont(&rp, _font(obj));
+
+    memset(&cd, 0, sizeof(cd));
+    cd.mday  = 28;
+    cd.month = 1;
+    cd.year  = 2000;
+
+    if (data->digital)
+    {
+        /* AM and PM may differ in width */
+        width  = 0;
+        height = _font(obj)->tf_YSize;
+        cd.min = 58;
+        cd.sec = 58;
+        for (cd.hour = 10; cd.hour <= 22; cd.hour += 12)
+        {
+            TimeToText(data, &cd, buf);
+            len = TextLength(&rp, buf, strlen(buf));
+            if (len > width) width = len;
+        }
+    }
+
+    if (data->showdate)
+    {
+        /* the names of the months differ in width */
+        height += TEXT_SPACING + _font(obj)->tf_YSize;
+        cd.hour = 0;
+        for (cd.month = 1; cd.month <= 12; cd.month++)
+        {
+            DateToText(data, &cd, buf);
+            len = TextLength(&rp, buf, strlen(buf));
+            if (len > width) width = len;
+        }
+    }
+
+    msg->MinMaxInfo->MinWidth  += width;
+    msg->MinMaxInfo->MinHeight += height;
+    msg->MinMaxInfo->DefWidth  += width;
+    msg->MinMaxInfo->DefHeight += height;
     msg->MinMaxInfo->MaxWidth   = MUI_MAXMAX;
     msg->MinMaxInfo->MaxHeight  = MUI_MAXMAX;
 
@@ -508,108 +771,16 @@ static void DrawThinHand(struct RastPort *rp, WORD cx, WORD cy, DOUBLE angle, WO
 }
 
 /*
- * Draw using cached/offscreen bitmap and temporary raster. Requires
- * valid graphics lifecycle; allocation failure skips drawing. Returns 0.
+ * Draw the clock face with radius r into _rp(obj). left and top are the
+ * position of the face including its shadow.
  */
-IPTR Clock__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
+static void DrawFace(Object *obj, struct Clock_DATA *data, WORD left, WORD top, WORD r)
 {
-    struct Clock_DATA *data = INST_DATA(cl, obj);
-    struct RastPort      *obj_rp;
-    struct Region        *region;
-    struct Rectangle     rect;
-    APTR                 clip = NULL;
-    WORD                 r, x, y, x2, y2, i, cx, cy, c;
-    WORD                 new_clockbmw, new_clockbmh;
-    WORD                 clock_posx, clock_posy;
-    DOUBLE               angle;
+    WORD   x, y, x2, y2, i, cx, cy, c;
+    DOUBLE angle;
 
-    r = (_mwidth(obj) - SHADOW_OFFX) / 2;
-    y = (_mheight(obj) - SHADOW_OFFY) / 2;
-    
-    r = (r < y) ? r : y;
-    
-    new_clockbmw = r * 2 + 1 + SHADOW_OFFX;
-    new_clockbmh = r * 2 + 1 + SHADOW_OFFY;
-    
-    clock_posx = _mleft(obj) + (_mwidth(obj) - new_clockbmw) / 2;
-    clock_posy = _mtop(obj) + (_mheight(obj) - new_clockbmh) / 2;
-    
-    region = NewRegion();
-    if (region)
-    {
-        rect.MinX = _left(obj);
-        rect.MinY = _top(obj);
-        rect.MaxX = _right(obj);
-        rect.MaxY = _bottom(obj);
-        
-        OrRectRegion(region, &rect);
-        
-        rect.MinX = clock_posx;
-        rect.MinY = clock_posy;
-        rect.MaxX = clock_posx + new_clockbmw - 1;
-        rect.MaxY = clock_posy + new_clockbmh - 1;
-        
-        ClearRectRegion(region, &rect);
-        
-        clip = MUI_AddClipRegion(muiRenderInfo(obj), region);
-    }
-    
-    DoSuperMethodA(cl, obj, (Msg)msg);
-  
-    if (region)
-    {
-        MUI_RemoveClipRegion(muiRenderInfo(obj), clip);
-    }
-    
-    if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE))) return 0;
-        
-    if (!data->clockbm || (data->clockbmr != r))
-    {
-        if (data->clockbm)
-        {
-            FreeBitMap(data->clockbm);
-            FreeRaster(data->clockraster, data->clockbmw, data->clockbmh);
-            data->clockraster = NULL;
-        }
-
-        data->clockbmw = new_clockbmw;
-        data->clockbmh = new_clockbmh;
-        
-        data->clockbm = AllocBitMap(data->clockbmw,
-                                    data->clockbmh,
-                                    GetBitMapAttr(_rp(obj)->BitMap, BMA_DEPTH),
-                                    BMF_MINPLANES,
-                                    _rp(obj)->BitMap);
-
-        if (!data->clockbm) return 0;
-        
-        data->clockraster = AllocRaster(data->clockbmw, data->clockbmh);
-        if (!data->clockraster)
-        {
-            FreeBitMap(data->clockbm);
-            data->clockbm = 0;
-            return 0;
-        }
-        
-        InitRastPort(&data->clockrp);
-        data->clockrp.BitMap = data->clockbm;
-        
-        InitArea(&data->clockai, data->areabuf, sizeof(data->areabuf) / 5);
-        data->clockrp.AreaInfo = &data->clockai;
-        
-        InitTmpRas(&data->clocktr, data->clockraster, RASSIZE(data->clockbmw, data->clockbmh));
-        data->clockrp.TmpRas = &data->clocktr;
-        
-        data->clockbmr = r;
-    }
-    
-    obj_rp = _rp(obj);
-    _rp(obj) = &data->clockrp;
-
-    DoMethod(obj, MUIM_DrawBackground, 0, 0, data->clockbmw , data->clockbmh, clock_posx, clock_posy, 0);
-   
-    cx = r + SHADOW_OFFX;
-    cy = r + SHADOW_OFFY;
+    cx = left + r + SHADOW_OFFX;
+    cy = top + r + SHADOW_OFFY;
     
     SetDrMd(_rp(obj), JAM1);
     SetAPen(_rp(obj), _pens(obj)[MPEN_HALFSHADOW]);
@@ -692,35 +863,161 @@ IPTR Clock__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
                  r * 4 / 100,
                  r * 85 / 100);
                  
-        angle = MY_PI / 2.0 + MY_PI * 2.0 * ((double)60 - data->clockdata.sec) / 60.0;
-
-        if (c == 1)
+        if (data->showseconds)
         {
-            if ((data->edithand == MUIV_Clock_EditHand_Second) && data->frozen)
-            {
-                SetAPen(_rp(obj), (data->editpen == -1) ? _dri(obj)->dri_Pens[SHINEPEN] : data->editpen);
-            }
-            else
-            {
-                SetAPen(_rp(obj), _dri(obj)->dri_Pens[SHADOWPEN]);
-            }
-        }
+            angle = MY_PI / 2.0 + MY_PI * 2.0 * ((double)60 - data->clockdata.sec) / 60.0;
 
-        DrawThinHand(_rp(obj), cx, cy, angle, r * 85 / 100);
+            if (c == 1)
+            {
+                if ((data->edithand == MUIV_Clock_EditHand_Second) && data->frozen)
+                {
+                    SetAPen(_rp(obj), (data->editpen == -1) ? _dri(obj)->dri_Pens[SHINEPEN] : data->editpen);
+                }
+                else
+                {
+                    SetAPen(_rp(obj), _dri(obj)->dri_Pens[SHADOWPEN]);
+                }
+            }
+
+            DrawThinHand(_rp(obj), cx, cy, angle, r * 85 / 100);
+        }
 
         cx -= SHADOW_OFFX;
         cy -= SHADOW_OFFY;
         
     }
+}
+
+
+/*
+ * Draw using cached/offscreen bitmap and temporary raster. Requires
+ * valid graphics lifecycle; allocation failure skips drawing. Returns 0.
+ */
+IPTR Clock__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
+{
+    struct Clock_DATA *data = INST_DATA(cl, obj);
+    struct RastPort      *obj_rp;
+    struct Region        *region;
+    struct Rectangle     rect;
+    APTR                 clip = NULL;
+    WORD                 width = _mwidth(obj), height = _mheight(obj);
+    WORD                 fonth = _font(obj)->tf_YSize;
+    WORD                 dateh = data->showdate ? TEXT_SPACING + fonth : 0;
+    WORD                 r, y;
+    char                 buf[TEXTBUFSIZE];
+
+    region = NewRegion();
+    if (region)
+    {
+        rect.MinX = _left(obj);
+        rect.MinY = _top(obj);
+        rect.MaxX = _right(obj);
+        rect.MaxY = _bottom(obj);
+        
+        OrRectRegion(region, &rect);
+        
+        rect.MinX = _mleft(obj);
+        rect.MinY = _mtop(obj);
+        rect.MaxX = _mright(obj);
+        rect.MaxY = _mbottom(obj);
+        
+        ClearRectRegion(region, &rect);
+        
+        clip = MUI_AddClipRegion(muiRenderInfo(obj), region);
+    }
     
+    DoSuperMethodA(cl, obj, (Msg)msg);
+  
+    if (region)
+    {
+        MUI_RemoveClipRegion(muiRenderInfo(obj), clip);
+    }
+    
+    if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE))) return 0;
+        
+    if (!data->clockbm || (data->clockbmw != width) || (data->clockbmh != height))
+    {
+        if (data->clockbm)
+        {
+            FreeBitMap(data->clockbm);
+            FreeRaster(data->clockraster, data->clockbmw, data->clockbmh);
+            data->clockraster = NULL;
+        }
+
+        data->clockbmw = width;
+        data->clockbmh = height;
+        
+        data->clockbm = AllocBitMap(data->clockbmw,
+                                    data->clockbmh,
+                                    GetBitMapAttr(_rp(obj)->BitMap, BMA_DEPTH),
+                                    BMF_MINPLANES,
+                                    _rp(obj)->BitMap);
+
+        if (!data->clockbm) return 0;
+        
+        data->clockraster = AllocRaster(data->clockbmw, data->clockbmh);
+        if (!data->clockraster)
+        {
+            FreeBitMap(data->clockbm);
+            data->clockbm = 0;
+            return 0;
+        }
+        
+        InitRastPort(&data->clockrp);
+        data->clockrp.BitMap = data->clockbm;
+        
+        InitArea(&data->clockai, data->areabuf, sizeof(data->areabuf) / 5);
+        data->clockrp.AreaInfo = &data->clockai;
+        
+        InitTmpRas(&data->clocktr, data->clockraster, RASSIZE(data->clockbmw, data->clockbmh));
+        data->clockrp.TmpRas = &data->clocktr;
+    }
+    
+    obj_rp = _rp(obj);
+    _rp(obj) = &data->clockrp;
+
+    DoMethod(obj, MUIM_DrawBackground, 0, 0, width, height, _mleft(obj), _mtop(obj), 0);
+
+    SetFont(_rp(obj), _font(obj));
+    SetDrMd(_rp(obj), JAM1);
+
+    if (data->digital)
+    {
+        y = (height - fonth - dateh) / 2;
+
+        SetAPen(_rp(obj), _pens(obj)[MPEN_TEXT]);
+        TimeToText(data, &data->clockdata, buf);
+        DrawCentered(_rp(obj), width, y, buf);
+        y += fonth;
+    }
+    else
+    {
+        r = (width - SHADOW_OFFX) / 2;
+        y = (height - dateh - SHADOW_OFFY) / 2;
+        r = (r < y) ? r : y;
+
+        DrawFace(obj, data,
+                 (width - (r * 2 + 1 + SHADOW_OFFX)) / 2,
+                 (height - dateh - (r * 2 + 1 + SHADOW_OFFY)) / 2,
+                 r);
+        y = height - dateh;
+    }
+
+    if (data->showdate)
+    {
+        SetAPen(_rp(obj), _pens(obj)[MPEN_TEXT]);
+        DateToText(data, &data->clockdata, buf);
+        DrawCentered(_rp(obj), width, y + TEXT_SPACING, buf);
+    }
+
     _rp(obj) = obj_rp;
 
     BltBitMapRastPort(data->clockbm,
                       0,
                       0,
                       _rp(obj),
-                      clock_posx,
-                      clock_posy,
+                      _mleft(obj),
+                      _mtop(obj),
                       data->clockbmw,
                       data->clockbmh, 192);
     

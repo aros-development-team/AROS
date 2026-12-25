@@ -30,7 +30,8 @@
 
 #define DATTR(x)
 
-#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || \
+    (defined(__riscv) && (__riscv_xlen == 64))
 #define ELF_MODULE_ARENA 1
 #endif
 

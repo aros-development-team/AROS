@@ -1,0 +1,31 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# libriscvatomic: atomic operations for RV32 machine-mode RISC-V
+# platforms built without the A extension. gcc turns them into calls to
+# __atomic_* and __sync_* functions, and these run each one with
+# interrupts off (atomic_intern.h). The toolchain built for such an arch
+# names the library in its specs, so every link that keeps the default
+# libraries (no -nostdlib or -nodefaultlibs) takes it; the kernel image
+# names it in its own link.
+#
+# A platform built without A adds the library to its core linklibs with
+# "#MM- core-linklibs-riscvatomic-<arch> : linklibs-riscvatomic", as
+# arch/riscv-rp2350/mmakefile.src does. Built with A, the library is
+# empty.
+#
+
+#MM- core-linklibs : core-linklibs-riscvatomic-$(AROS_TARGET_ARCH)
+#MM linklibs-riscvatomic : includes
+
+FILES := \
+        atomic_load_store \
+        atomic_exchange \
+        atomic_fetch_op \
+        atomic_sync \
+        atomic_generic
+
+%build_linklib mmake=linklibs-riscvatomic libname=riscvatomic \
+    files="$(FILES)"
+
+%common

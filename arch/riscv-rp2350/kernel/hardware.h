@@ -35,9 +35,11 @@
 #define   RP2350_CLK_REF_SELECTED_XOSC  0x4     /* one-hot: source 2 */
 #define RP2350_CLK_SYS_CTRL             (RP2350_CLOCKS_BASE + 0x3c)
 #define   RP2350_CLK_SYS_CTRL_SRC_AUX   0x1UL   /* clear: clk_ref */
+#define   RP2350_CLK_SYS_CTRL_AUXSRC_PLL_SYS (0UL << 5)
 #define RP2350_CLK_SYS_DIV              (RP2350_CLOCKS_BASE + 0x40)
 #define RP2350_CLK_SYS_SELECTED         (RP2350_CLOCKS_BASE + 0x44)
 #define   RP2350_CLK_SYS_SELECTED_REF   0x1     /* one-hot: source 0 */
+#define   RP2350_CLK_SYS_SELECTED_AUX   0x2     /* one-hot: source 1 */
 #define RP2350_CLK_PERI_CTRL            (RP2350_CLOCKS_BASE + 0x48)
 #define   RP2350_CLK_PERI_CTRL_AUXSRC_XOSC (4UL << 5)
 #define   RP2350_CLK_PERI_CTRL_ENABLE   0x800UL
@@ -51,12 +53,14 @@
 #define RP2350_RESETS_RESET_DONE        (RP2350_RESETS_BASE + 0x8)
 #define   RP2350_RESET_IO_BANK0         0x40UL
 #define   RP2350_RESET_PADS_BANK0       0x200UL
+#define   RP2350_RESET_PLL_SYS          0x4000UL
 #define   RP2350_RESET_UART0            0x04000000UL
 
 /* IO_BANK0: GPIOn_CTRL */
 #define RP2350_IO_BANK0_BASE            0x40028000UL
 #define RP2350_IO_GPIO_CTRL(n)          (RP2350_IO_BANK0_BASE + (0x04 + 8 * (n)))
 #define   RP2350_GPIO_FUNC_UART         2
+#define   RP2350_GPIO_FUNC_XIP_CS1      9      /* QMI chip-select 1 */
 
 /* PADS_BANK0: the GPIOn pad controls */
 #define RP2350_PADS_BANK0_BASE          0x40038000UL
@@ -73,6 +77,32 @@
 #define RP2350_XOSC_STATUS              (RP2350_XOSC_BASE + 0x04)
 #define   RP2350_XOSC_STATUS_STABLE     0x80000000UL
 #define RP2350_XOSC_STARTUP             (RP2350_XOSC_BASE + 0x0c)
+
+/* PLL_SYS: VCO = ref / REFDIV * FBDIV, out = VCO / POSTDIV1 / POSTDIV2 */
+#define RP2350_PLL_SYS_BASE             0x40050000UL
+#define RP2350_PLL_SYS_CS               (RP2350_PLL_SYS_BASE + 0x0)
+#define   RP2350_PLL_CS_LOCK            0x80000000UL
+#define   RP2350_PLL_CS_REFDIV(n)       ((unsigned long)(n))
+#define RP2350_PLL_SYS_PWR              (RP2350_PLL_SYS_BASE + 0x4)
+#define   RP2350_PLL_PWR_PD             0x1UL
+#define   RP2350_PLL_PWR_POSTDIVPD      0x8UL
+#define   RP2350_PLL_PWR_VCOPD          0x20UL
+#define RP2350_PLL_SYS_FBDIV_INT        (RP2350_PLL_SYS_BASE + 0x8)
+#define RP2350_PLL_SYS_PRIM             (RP2350_PLL_SYS_BASE + 0xc)
+#define   RP2350_PLL_PRIM_POSTDIV1(n)   ((unsigned long)(n) << 16)
+#define   RP2350_PLL_PRIM_POSTDIV2(n)   ((unsigned long)(n) << 12)
+
+/* QMI: the flash (M0, chip-select 0) and PSRAM (M1, chip-select 1)
+   interface behind the XIP window. TIMING's fields are the same for both
+   windows; the PSRAM's registers are in psram.h. */
+#define RP2350_QMI_BASE                 0x400d0000UL
+/* Window 0 (the flash) around the XIP cache: every access reaches the QMI */
+#define RP2350_FLASH_UNCACHED           0x14000000UL
+#define RP2350_QMI_M0_TIMING            (RP2350_QMI_BASE + 0x0c)
+#define   RP2350_QMI_TIMING_CLKDIV_MASK 0xffUL
+#define   RP2350_QMI_TIMING_CLKDIV(n)   ((unsigned long)(n))
+#define   RP2350_QMI_TIMING_RXDELAY_MASK (0x7UL << 8)
+#define   RP2350_QMI_TIMING_RXDELAY(n)  ((unsigned long)(n) << 8)
 
 /* UART0: an ARM PL011 */
 #define RP2350_UART0_BASE               0x40070000UL

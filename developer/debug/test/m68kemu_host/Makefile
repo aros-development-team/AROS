@@ -1094,7 +1094,7 @@ test-audio-native-stop-start-sanitize:
 
 .PHONY: test-audio-native-stop-start test-audio-native-stop-start-sanitize
 
-# audio.device cycles played as short linked AHI writes.
+# audio.device mixer and linked AHI output.
 AUDIO_NATIVE_PERVOL_ARGS ?=
 test: test-audio-native-pervol
 

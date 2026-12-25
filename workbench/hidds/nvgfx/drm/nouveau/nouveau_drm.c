@@ -870,6 +870,11 @@ static void quirk_broken_nv_runpm(struct pci_dev *pdev)
 	}
 }
 
+#if defined(__AROS__)
+/* the device as nouveau_aros_construct() left it for the probe */
+static struct nvkm_device *nouveau_aros_device;
+#endif
+
 static int nouveau_drm_probe(struct pci_dev *pdev,
 			     const struct pci_device_id *pent)
 {
@@ -884,9 +889,17 @@ static int nouveau_drm_probe(struct pci_dev *pdev,
 	/* We need to check that the chipset is supported before booting
 	 * fbdev off the hardware, as there's no way to put it back.
 	 */
-	ret = nvkm_device_pci_new(pdev, nouveau_config, nouveau_debug, &device);
-	if (ret)
-		return ret;
+#if defined(__AROS__)
+	/* constructed before the boot display was released */
+	device = nouveau_aros_device;
+	nouveau_aros_device = NULL;
+	if (!device)
+#endif
+	{
+		ret = nvkm_device_pci_new(pdev, nouveau_config, nouveau_debug, &device);
+		if (ret)
+			return ret;
+	}
 
 	/* Remove conflicting drivers (vesafb, efifb etc). */
 	ret = aperture_remove_conflicting_pci_devices(pdev, driver_pci.name);
@@ -1681,6 +1694,33 @@ nouveau_aros_params(void)
  * The hidd finds the card and hands it in here; module init and PCI probe
  * are one step, and the drm_device comes back for the libdrm shim.
  */
+static bool nouveau_aros_params_read;
+
+/*
+ * The part of the probe that leaves the display alone: the chipset is
+ * identified and its subdevices are constructed, which is where firmware
+ * the card cannot run without is loaded. A card that fails here is still
+ * showing whatever the firmware set up.
+ */
+int
+nouveau_aros_construct(struct pci_dev *pdev)
+{
+	nouveau_aros_params();
+	nouveau_display_options();
+	nouveau_aros_params_read = true;
+
+	return nvkm_device_pci_new(pdev, nouveau_config, nouveau_debug,
+				   &nouveau_aros_device);
+}
+
+/* The probe will not follow: give up what nouveau_aros_construct() built */
+void
+nouveau_aros_construct_undo(void)
+{
+	if (nouveau_aros_device)
+		nvkm_device_del(&nouveau_aros_device);
+}
+
 int
 nouveau_aros_probe(struct pci_dev *pdev, struct drm_device **pdrm)
 {
@@ -1688,8 +1728,10 @@ nouveau_aros_probe(struct pci_dev *pdev, struct drm_device **pdrm)
 	int ret;
 
 	driver_pci = driver_stub;
-	nouveau_aros_params();
-	nouveau_display_options();
+	if (!nouveau_aros_params_read) {
+		nouveau_aros_params();
+		nouveau_display_options();
+	}
 
 	ret = nouveau_drm_probe(pdev, NULL);
 	if (ret)

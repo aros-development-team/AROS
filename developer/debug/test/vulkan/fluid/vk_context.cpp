@@ -83,7 +83,8 @@ VkContext::~VkContext() {
     destroy();
 }
 
-void VkContext::init(bool headless, const std::vector<const char*>& extra_instance_exts) {
+void VkContext::init(bool headless, const std::vector<const char*>& extra_instance_exts,
+                     const std::function<VkSurfaceKHR(VkInstance)>& make_surface) {
     ensure_moltenvk_icd_env();
 
     uint32_t inst_ext_count = 0;
@@ -131,6 +132,13 @@ void VkContext::init(bool headless, const std::vector<const char*>& extra_instan
 
     vk_check(vkCreateInstance(&inst_ci, nullptr, &instance_), "vkCreateInstance");
 
+    // The surface comes before the device: the physical devices of an
+    // instance that draws are those of its surface.
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    if (make_surface) {
+        surface = make_surface(instance_);
+    }
+
     uint32_t gpu_count = 0;
     vk_check(vkEnumeratePhysicalDevices(instance_, &gpu_count, nullptr), "vkEnumeratePhysicalDevices");
     if (gpu_count == 0) {
@@ -148,7 +156,13 @@ void VkContext::init(bool headless, const std::vector<const char*>& extra_instan
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qf_count, qfs.data());
         for (uint32_t i = 0; i < qf_count; ++i) {
             const VkQueueFlags req = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
-            if ((qfs[i].queueFlags & req) == req) {
+            if ((qfs[i].queueFlags & req) != req) continue;
+            if (surface != VK_NULL_HANDLE) {
+                VkBool32 presents = VK_FALSE;
+                vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &presents);
+                if (!presents) continue;
+            }
+            {
                 physical_device_ = pd;
                 queue_family_ = i;
                 timestamps_supported_ = (qfs[i].timestampValidBits > 0);

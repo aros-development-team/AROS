@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     ANSI function freopen().
 */
@@ -63,7 +63,7 @@
     }
 
     oflags = __smode2oflags(mode);
-    fd = __open(stream->fd, path, oflags, 644);
+    fd = __open(stream->fd, path, oflags, 0666);
 
     if (fd == -1)
         return NULL;

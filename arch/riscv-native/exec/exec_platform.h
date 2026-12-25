@@ -84,10 +84,19 @@ struct Exec_PlatformData
 #define __RV_TLS() \
     ({ tls_t *__tls; asm volatile("mv %0, tp" : "=r"(__tls)); __tls; })
 
+/* Masked: a task moved to another hart between reading tp and the
+ * increment would block the hart it left. */
+#define RV_TDNESTCOUNT_INC_MASKED \
+    do { \
+        unsigned int __prev = rv_intr_disable(); \
+        __RV_TLS()->TDNestCnt++; \
+        rv_intr_restore(__prev); \
+    } while(0)
+
 #if defined(AROS_NO_ATOMIC_OPERATIONS)
 #define IDNESTCOUNT_INC             do { __RV_TLS()->IDNestCnt++; } while(0)
 #define IDNESTCOUNT_DEC             do { __RV_TLS()->IDNestCnt--; } while(0)
-#define TDNESTCOUNT_INC             do { __RV_TLS()->TDNestCnt++; } while(0)
+#define TDNESTCOUNT_INC             RV_TDNESTCOUNT_INC_MASKED
 #define TDNESTCOUNT_DEC             do { __RV_TLS()->TDNestCnt--; } while(0)
 #define FLAG_SCHEDQUANTUM_CLEAR     do { __RV_TLS()->ScheduleFlags &= ~TLSSF_Quantum; } while(0)
 #define FLAG_SCHEDQUANTUM_SET       do { __RV_TLS()->ScheduleFlags |= TLSSF_Quantum; } while(0)
@@ -102,7 +111,7 @@ struct Exec_PlatformData
 #else
 #define IDNESTCOUNT_INC             AROS_ATOMIC_INC(__RV_TLS()->IDNestCnt)
 #define IDNESTCOUNT_DEC             AROS_ATOMIC_DEC(__RV_TLS()->IDNestCnt)
-#define TDNESTCOUNT_INC             AROS_ATOMIC_INC(__RV_TLS()->TDNestCnt)
+#define TDNESTCOUNT_INC             RV_TDNESTCOUNT_INC_MASKED
 #define TDNESTCOUNT_DEC             AROS_ATOMIC_DEC(__RV_TLS()->TDNestCnt)
 #define FLAG_SCHEDQUANTUM_CLEAR     AROS_ATOMIC_AND(__RV_TLS()->ScheduleFlags, ~TLSSF_Quantum)
 #define FLAG_SCHEDQUANTUM_SET       AROS_ATOMIC_OR(__RV_TLS()->ScheduleFlags, TLSSF_Quantum)

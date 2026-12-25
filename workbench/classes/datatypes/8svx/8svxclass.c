@@ -69,6 +69,7 @@ BOOL Read8SVX(Class *cl, Object *o)
     UBYTE                   *sample;
     ULONG                   samplesize;
     IPTR                    sourcetype;
+    STRPTR                  name = NULL;
     LONG                    error;
  
  
@@ -196,7 +197,9 @@ BOOL Read8SVX(Class *cl, Object *o)
         return FALSE;
     }
     
-    SetDTAttrs(o, NULL, NULL, DTA_ObjName, (IPTR)"Unknown",
+    GetDTAttrs(o, DTA_Name, (IPTR)&name, TAG_DONE);
+
+    SetDTAttrs(o, NULL, NULL, DTA_ObjName, name ? (IPTR)FilePart(name) : (IPTR)NULL,
                               SDTA_Sample, (IPTR)sample,
                               SDTA_SampleLength, samplesize,
                               SDTA_Period, 709379 * 5 / vhd->vh_SamplesPerSec,

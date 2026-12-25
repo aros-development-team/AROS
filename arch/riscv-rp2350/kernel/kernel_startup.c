@@ -5,11 +5,13 @@
 
     Entered from startup.S in M-mode on hart 0 (Hazard3 core 0), from
     flash or from a debugger's SRAM load. Sets up the clocks, UART0 and
-    the machine timer, prints a banner, builds the memory header over
-    the SRAM after the image and brings exec up from the romtags in the
+    the machine timer, prints a banner, moves clk_sys to PLL_SYS at
+    150 MHz (cpuclock.c), brings up the board's PSRAM if it has one
+    (psram_init.c), builds the memory headers over the SRAM after the
+    image and over the PSRAM, and brings exec up from the romtags in the
     image (kernel, exec, task, utility). Self-tests named on the
-    command line (kernel_tests.c) then run and the boot prints their
-    verdict; either way it halts.
+    command line (psram_test.c, atomic_test.c, kernel_tests.c) then run
+    and the boot prints their verdict; either way it halts.
 
     Adapted from arch/riscv-virt/kernel/kernel_startup.c: no device
     tree (the command line is built in) and no exit device.
@@ -29,6 +31,7 @@
 
 #include "kernel_intern.h"
 #include "kernel_romtags.h"
+#include "psram.h"
 #include "../board/board.h"
 
 #define __KERNEL_NOLIBBASE__
@@ -43,6 +46,9 @@ unsigned long __boot_hartid;
 extern struct TagItem *BootMsg;
 
 struct ExecBase *SysBase __attribute__((section(".data"))) = NULL;
+
+/* The PSRAM's header once it is on exec's MemList (psram.h) */
+struct MemHeader *__rp2350_mh_psram = NULL;
 
 /* Linker script symbols (ldscript.lds, ldscript-sram.lds) */
 extern char __text_start[], __rodata_end[];
@@ -203,6 +209,30 @@ static int krnRP2350FatalTrap(void *ctx, void *data, void *data2)
 
 static const UBYTE fatalTraps[] = { 0, 1, 4, 5, 6, 7 };
 
+/* Every header on exec's MemList, and what is free in all of them */
+static void krnPrintMemList(void)
+{
+    struct MemHeader *m;
+
+    ForeachNode(&SysBase->MemList, m)
+    {
+        krnUartPutStr("memory:    ");
+        krnUartPutHex((IPTR)m->mh_Lower);
+        krnUartPutStr(" - ");
+        krnUartPutHex((IPTR)m->mh_Upper);
+        krnUartPutStr(" pri ");
+        if (m->mh_Node.ln_Pri < 0)
+            krnUartPutStr("-");
+        krnUartPutDec(m->mh_Node.ln_Pri < 0 ? -m->mh_Node.ln_Pri : m->mh_Node.ln_Pri);
+        krnUartPutStr(" ");
+        krnUartPutStr(m->mh_Node.ln_Name);
+        krnUartPutStr("\n");
+    }
+    krnUartPutStr("memory:    AvailMem(MEMF_ANY) = ");
+    krnUartPutDec(AvailMem(MEMF_ANY) >> 10);
+    krnUartPutStr(" KiB\n");
+}
+
 /* The boot stack is painted below the running frame; its low-water
    mark says how much of it the boot task used */
 #define STACK_PAINT 0x5354414bUL        /* "STAK" */
@@ -260,7 +290,9 @@ void __attribute__((noreturn)) kernel_cstart(void)
 {
     const char *cmdline = cmdLine;
     struct TagItem *msg;
+    struct MemHeader *psram_mh = NULL;
     unsigned int fail = 0;
+    int ran;
 
     __boot_hartid = csr_read(mhartid);
     krnPaintStack();
@@ -285,6 +317,65 @@ void __attribute__((noreturn)) kernel_cstart(void)
     krnUartPutStr("\ncmdline:   ");
     krnUartPutStr(cmdline);
     krnUartPutStr("\n");
+
+    /* clk_sys to 150 MHz (cpuclock.c). A PLL that doesn't lock is a
+       hardware fault: stop here, as the PSRAM's window timing (psram.h)
+       is set for clk_sys at 150 MHz, not the crystal's 12 MHz */
+    if (!krnPLLSysUp())
+    {
+        krnUartPutStr("[boot] FAIL: PLL_SYS did not lock or clk_sys did not switch\n");
+        krnUartPutStr("[rp2350] FAIL, code ");
+        krnUartPutDec(FAIL_PLL);
+        krnUartPutStr("\n");
+        krnRP2350Halt();
+    }
+    krnUartPutStr("clk_sys:   ");
+    krnUartPutDec(krnClkSysKHz());
+    krnUartPutStr(" kHz\n");
+
+    /* The PSRAM (psram_init.c), at the PLL's clock: brought up, checked
+       through the uncached alias between two cache invalidates, and
+       given a header that joins exec's list once exec is up. Any failure
+       leaves the boot on SRAM alone. */
+#ifdef RP2350_BOARD_PSRAM_CS_GPIO
+    gpio_function(RP2350_BOARD_PSRAM_CS_GPIO, RP2350_GPIO_FUNC_XIP_CS1);
+#endif
+    {
+        struct RP2350PSRAMInfo psram;
+        const char *why = NULL;
+
+        if (!krnPSRAMUp(&psram))
+            why = ((psram.mf == 0x00 && psram.kgd == 0x00) ||
+                   (psram.mf == 0xff && psram.kgd == 0xff)) ? "no answer" : "wrong id";
+        else
+        {
+            krnXIPCacheInvalidate();
+            if (!krnPSRAMCheck(psram.size))
+                why = "check failed";
+            krnXIPCacheInvalidate();
+        }
+        krnUartPutStr("psram:     ");
+        if (why)
+        {
+            krnUartPutStr("none (");
+            krnUartPutStr(why);
+            krnUartPutStr("), id ");
+        }
+        else
+            krnUartPutStr("id ");
+        krnUartPutHex8(psram.mf);
+        krnUartPutStr(" ");
+        krnUartPutHex8(psram.kgd);
+        if (!why)
+        {
+            psram_mh = krnPSRAMHeader(psram.size);
+            krnUartPutStr(", ");
+            krnUartPutDec(psram.size >> 10);
+            krnUartPutStr(" KiB at ");
+            krnUartPutHex(RP2350_PSRAM_CACHED);
+        }
+        krnUartPutStr("\n");
+    }
 
     /* The 100 Hz tick, and M-mode interrupt delivery */
     krnTimerInit(MMODE_TIMEBASE_HZ, 100);
@@ -337,7 +428,22 @@ void __attribute__((noreturn)) kernel_cstart(void)
 
         krnUartPutStr("exec:      SysBase @ ");
         krnUartPutHex((IPTR)SysBase);
-        krnUartPutStr("\n[boot] InitCode(RTF_SINGLETASK)\n");
+        krnUartPutStr("\n");
+
+        /* Exec owns a memory list now, so the PSRAM can join it,
+           converted like the SRAM header (as esp32p4's external memory) */
+        if (psram_mh)
+        {
+            struct MemHeader *tmh = krnConvertMemHeaderToTLSF(psram_mh);
+
+            if (tmh)
+                psram_mh = tmh;
+            __rp2350_mh_psram = psram_mh;
+            Enqueue(&SysBase->MemList, &psram_mh->mh_Node);
+        }
+        krnPrintMemList();
+
+        krnUartPutStr("[boot] InitCode(RTF_SINGLETASK)\n");
         InitCode(RTF_SINGLETASK, 0);
 
         /* kernel.resource is up: from here a misaligned or access fault
@@ -357,9 +463,14 @@ void __attribute__((noreturn)) kernel_cstart(void)
            InitCode returns. */
         krnExecSmokeTest(&fail);
 
-        /* Self-tests named on the command line (kernel_tests.c): the
-           boot then prints the verdict and halts */
-        if (krnRunTests(cmdline, &fail))
+        /* Self-tests named on the command line, this platform's
+           (psram_test.c, atomic_test.c) before the shared ones
+           (kernel_tests.c): the boot then prints the verdict and
+           halts */
+        ran = krnPSRAMTests(cmdline, &fail);
+        ran += krnAtomicTests(cmdline, &fail);
+        ran += krnRunTests(cmdline, &fail);
+        if (ran)
         {
             krnUartPutStr("exec:      after the tests AvailMem(MEMF_ANY) = ");
             krnUartPutDec(AvailMem(MEMF_ANY) >> 10);

@@ -526,6 +526,19 @@ OOP_Object * METHOD(NVGfx, Root, New)
         return NULL;
 
     /*
+     * Find out whether the card can be driven at all - a supported
+     * chipset, with the firmware it cannot run without - while the boot
+     * display still shows a picture. Once that display is released there
+     * is no way to put it back.
+     */
+    if (nouveau_init_construct(pdev) < 0)
+    {
+        nvlog("[Nouveau] this card cannot be driven (unsupported, or firmware missing"
+            " from DEVS:Firmware/nvidia) - the boot display is kept\n");
+        return NULL;
+    }
+
+    /*
      * Between finding the card and touching it: take down anything the
      * firmware left driving it. graphics.library only offers the
      * handover here, in New(), where it holds the display database for
@@ -535,7 +548,10 @@ OOP_Object * METHOD(NVGfx, Root, New)
     if (handover)
     {
         if (!HIDDNVGfxReleaseBootDisplays(pdev, handover))
+        {
+            nouveau_init_abandon();
             return NULL;
+        }
 
         HIDDNVGfxGrowVRAMAperture(pdev);
     }
@@ -708,6 +724,10 @@ OOP_Object * METHOD(NVGfx, Root, New)
 
             /* The card's temperature, fan and power sensors */
             HIDDNVGfxTelemetryInit(cl, o, (OOP_Object *)pdev->oopdev);
+
+            /* The card as a compute device, there from now on with or
+               without a display in use */
+            HIDDNVGfxComputeInit(cl, o);
 
             /* Pass local information to class */
             gfxdata->selectedcrtcid = selectedcrtcid;

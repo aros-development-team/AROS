@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2023, The AROS Development Team. All rights reserved.
+    Copyright (C) 2023-2026, The AROS Development Team. All rights reserved.
 */
 
 /*****************************************************************************
@@ -36,5 +36,16 @@
 
 ******************************************************************************/
 {
-	return 0;
+    struct timeval tv, *tvp = NULL;
+
+    /* The signal mask is not applied: signals are not delivered while a
+       program waits here. */
+    if (timeout != NULL)
+    {
+        tv.tv_sec = timeout->tv_sec;
+        tv.tv_usec = timeout->tv_nsec / 1000;
+        tvp = &tv;
+    }
+
+    return select(nfds, readfds, writefds, exceptfds, tvp);
 }

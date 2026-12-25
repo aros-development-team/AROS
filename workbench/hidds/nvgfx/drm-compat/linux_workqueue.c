@@ -29,12 +29,18 @@ void compat_startup_signal(struct compat_startup *s);
 void compat_startup_wait(struct compat_startup *s, const char *what);
 
 /*
- * A workqueue is one worker process with a message port. Queued work
- * items are linked on the queue's list under the queue's kernel spinlock
- * (Disable() alone is per-CPU on SMP: two CPUs queueing at once, or one
- * queueing while the worker pops, tore the exec list); the worker pops
- * and runs them. Delayed work parks on a kernel timer whose expiry queues
- * the item. The system queues share one worker.
+ * A workqueue is a list of work items and the worker processes that run
+ * them. Queued items are linked on the queue's list under the queue's
+ * kernel spinlock (Disable() alone is per-CPU on SMP: two CPUs queueing at
+ * once, or one queueing while a worker pops, tore the exec list); a worker
+ * pops and runs them. Delayed work parks on a kernel timer whose expiry
+ * queues the item.
+ *
+ * A queue has one worker, which also keeps its items in order, unless it
+ * was created with WQ_MAX_ACTIVE: its creator then relies on items running
+ * side by side, and it gets a second worker. The GPU scheduler does: a
+ * job's clean-up item may sleep on a reservation lock whose holder is
+ * waiting for a job that only the run item, queued behind it, can start.
  *
  * As in Linux, a work item belongs to its function once that runs: the
  * function may re-queue it or free the memory it lives in
@@ -49,20 +55,60 @@ enum {
     WORK_RUNNING,
 };
 
+#define WQ_WORKERS  2
+
+struct workqueue_struct;
+
+struct wq_worker {
+    struct workqueue_struct *wq;
+    struct Process *proc;
+    ULONG sigbit;
+    volatile struct work_struct *running;
+    struct compat_startup su;
+};
+
 struct workqueue_struct {
     char name[32];
     struct MinList items;
     struct nouveau_krnspin lock;    /* guards items and the work states */
-    struct Process *worker;
+    struct wq_worker w[WQ_WORKERS];
+    int nworkers;
     struct Task *creator;
-    ULONG sigbit;
-    volatile struct work_struct *running;
     volatile ULONG generation;
     volatile ULONG done_generation;
     struct SignalSemaphore flush_lock;
     volatile BOOL stopping;
-    struct compat_startup su;
 };
+
+/* TRUE when the caller is one of the queue's workers */
+static BOOL wq_is_worker(struct workqueue_struct *wq, struct Task *task)
+{
+    int i;
+
+    for (i = 0; i < wq->nworkers; i++)
+        if ((struct Task *)wq->w[i].proc == task)
+            return TRUE;
+    return FALSE;
+}
+
+/* TRUE while a worker runs this item (any item when work is NULL) */
+static BOOL wq_is_running(struct workqueue_struct *wq, struct work_struct *work)
+{
+    int i;
+
+    for (i = 0; i < wq->nworkers; i++)
+        if (work ? (wq->w[i].running == work) : (wq->w[i].running != NULL))
+            return TRUE;
+    return FALSE;
+}
+
+static void wq_wake(struct workqueue_struct *wq)
+{
+    int i;
+
+    for (i = 0; i < wq->nworkers; i++)
+        Signal((struct Task *)wq->w[i].proc, 1UL << wq->w[i].sigbit);
+}
 
 static inline void wq_lock(struct workqueue_struct *wq)
 {
@@ -88,18 +134,19 @@ struct workqueue_struct *system_power_efficient_wq = NULL;
 static void worker_main(void)
 {
     struct Task *self = FindTask(NULL);
-    struct workqueue_struct *wq = self->tc_UserData;
+    struct wq_worker *me = self->tc_UserData;
+    struct workqueue_struct *wq = me->wq;
 
-    wq->sigbit = AllocSignal(-1);
-    compat_startup_signal(&wq->su);
-    if (wq->sigbit == (ULONG)-1)
+    me->sigbit = AllocSignal(-1);
+    compat_startup_signal(&me->su);
+    if (me->sigbit == (ULONG)-1)
         return;
 
     for (;;) {
         struct work_struct *work;
         struct MinNode *node;
 
-        Wait(1UL << wq->sigbit);
+        Wait(1UL << me->sigbit);
         if (wq->stopping)
             break;
 
@@ -107,12 +154,26 @@ static void worker_main(void)
             work_func_t func = NULL;
 
             wq_lock(wq);
-            node = (struct MinNode *)REMHEAD(&wq->items);
-            work = node ? container_of(node, struct work_struct, node) : NULL;
+            /*
+             * The first item that no other worker is running: an item
+             * queued again from its own function is never run twice at
+             * once. Its worker comes back to the list when the function
+             * returns, and takes it then.
+             */
+            work = NULL;
+            ForeachNode(&wq->items, node) {
+                struct work_struct *cand = container_of(node, struct work_struct, node);
+
+                if (!wq_is_running(wq, cand)) {
+                    work = cand;
+                    break;
+                }
+            }
             if (work) {
+                REMOVE((struct Node *)&work->node);
                 /* no longer pending: it may be re-queued from inside func */
                 work->state = WORK_IDLE;
-                wq->running = work;
+                me->running = work;
                 func = work->func;
             }
             wq_unlock(wq);
@@ -123,18 +184,19 @@ static void worker_main(void)
             /* *work may be gone now - see the note above */
 
             wq_lock(wq);
-            wq->running = NULL;
+            me->running = NULL;
             wq->done_generation = wq->generation;
             wq_unlock(wq);
         }
     }
-    FreeSignal(wq->sigbit);
+    FreeSignal(me->sigbit);
 }
 
 struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, int max_active, ...)
 {
     struct workqueue_struct *wq;
     va_list ap;
+    int i;
 
     wq = kzalloc(sizeof(*wq), GFP_KERNEL);
     if (!wq)
@@ -149,30 +211,38 @@ struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, in
     wq->lock.s_Owner = NULL;
     InitSemaphore(&wq->flush_lock);
     wq->creator = FindTask(NULL);
-    wq->sigbit = (ULONG)-1;
-    compat_startup_prepare(&wq->su);
 
-    wq->worker = CreateNewProcTags(
-        NP_Name, (IPTR)wq->name,
-        /*
-         * Above every system task that may wait on this work: the display
-         * commit polls from input.device (priority 20), and a worker below
-         * that priority is starved for the whole wait on strict-priority
-         * scheduling. The workers sleep unless work is queued.
-         */
-        NP_Priority, (flags & WQ_HIGHPRI) ? 22 : 21,
-        NP_Entry, (IPTR)worker_main,
-        NP_StackSize, 256 * 1024,
-        NP_UserData, (IPTR)wq,
-        TAG_DONE);
-    if (!wq->worker) {
-        if (wq->su.sig >= 0)
-            FreeSignal(wq->su.sig);
-        kfree(wq);
-        return NULL;
+    for (i = 0; i < ((max_active == WQ_MAX_ACTIVE) ? WQ_WORKERS : 1); i++) {
+        struct wq_worker *w = &wq->w[i];
+
+        w->wq = wq;
+        w->sigbit = (ULONG)-1;
+        compat_startup_prepare(&w->su);
+
+        w->proc = CreateNewProcTags(
+            NP_Name, (IPTR)wq->name,
+            /*
+             * Above every system task that may wait on this work: the display
+             * commit polls from input.device (priority 20), and a worker below
+             * that priority is starved for the whole wait on strict-priority
+             * scheduling. The workers sleep unless work is queued.
+             */
+            NP_Priority, (flags & WQ_HIGHPRI) ? 22 : 21,
+            NP_Entry, (IPTR)worker_main,
+            NP_StackSize, 256 * 1024,
+            NP_UserData, (IPTR)w,
+            TAG_DONE);
+        if (!w->proc) {
+            if (w->su.sig >= 0)
+                FreeSignal(w->su.sig);
+            break;
+        }
+        compat_startup_wait(&w->su, wq->name);
+        if (w->sigbit == (ULONG)-1)
+            break;
+        wq->nworkers = i + 1;
     }
-    compat_startup_wait(&wq->su, wq->name);
-    if (wq->sigbit == (ULONG)-1) {
+    if (!wq->nworkers) {
         kfree(wq);
         return NULL;
     }
@@ -185,9 +255,9 @@ void destroy_workqueue(struct workqueue_struct *wq)
         return;
     flush_workqueue(wq);
     wq->stopping = TRUE;
-    Signal((struct Task *)wq->worker, 1UL << wq->sigbit);
-    /* the process frees its own resources; the descriptor stays until the
-       driver goes away */
+    wq_wake(wq);
+    /* the processes free their own resources; the descriptor stays until
+       the driver goes away */
 }
 
 void __init_work(struct work_struct *work, work_func_t func)
@@ -223,7 +293,7 @@ bool queue_work(struct workqueue_struct *wq, struct work_struct *work)
     wq_unlock(wq);
 
     if (queued)
-        Signal((struct Task *)wq->worker, 1UL << wq->sigbit);
+        wq_wake(wq);
     return queued;
 }
 
@@ -296,11 +366,11 @@ bool flush_work(struct work_struct *work)
 
     if (!wq)
         return false;
-    if (FindTask(NULL) == (struct Task *)wq->worker)
+    if (wq_is_worker(wq, FindTask(NULL)))
         return false;
 
     /* queued, or being run right now */
-    while (work->state == WORK_QUEUED || wq->running == work) {
+    while (work->state == WORK_QUEUED || wq_is_running(wq, work)) {
         waited = true;
         udelay(100);
     }
@@ -313,14 +383,14 @@ void flush_workqueue(struct workqueue_struct *wq)
 
     if (!wq)
         return;
-    if (FindTask(NULL) == (struct Task *)wq->worker)
+    if (wq_is_worker(wq, FindTask(NULL)))
         return;
 
     wq_lock(wq);
     gen = wq->generation;
     wq_unlock(wq);
-    while (!IsListEmpty((struct List *)&wq->items) || wq->running != NULL || (LONG)(wq->done_generation - gen) < 0) {
-        if (IsListEmpty((struct List *)&wq->items) && wq->running == NULL)
+    while (!IsListEmpty((struct List *)&wq->items) || wq_is_running(wq, NULL) || (LONG)(wq->done_generation - gen) < 0) {
+        if (IsListEmpty((struct List *)&wq->items) && !wq_is_running(wq, NULL))
             break;
         udelay(100);
     }
@@ -432,6 +502,7 @@ void tasklet_kill(struct tasklet_struct *t)
  */
 BOOL nouveau_log_init(void);
 void nouveau_compat_time_check(void);
+BOOL nouveau_timers_start(void);
 
 BOOL workqueue_init(void)
 {
@@ -440,6 +511,8 @@ BOOL workqueue_init(void)
 
     nouveau_log_init();
     nouveau_compat_time_check();
+    /* the timer process is started here, where sleeping is allowed */
+    nouveau_timers_start();
 
     system_wq = alloc_workqueue("Nouveau WorkQueue", 0, 0);
     if (!system_wq)

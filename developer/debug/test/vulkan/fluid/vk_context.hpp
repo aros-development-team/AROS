@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <functional>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -77,7 +78,12 @@ public:
     VkContext(const VkContext&) = delete;
     VkContext& operator=(const VkContext&) = delete;
 
-    void init(bool headless, const std::vector<const char*>& extra_instance_exts);
+    // make_surface, when given, is called with the new instance before a
+    // physical device is looked for: the window the application draws to
+    // decides the device, so the surface has to exist first, and the device
+    // taken is one that presents to it.
+    void init(bool headless, const std::vector<const char*>& extra_instance_exts,
+              const std::function<VkSurfaceKHR(VkInstance)>& make_surface = {});
     void destroy();
 
     uint32_t find_memory_type(uint32_t type_filter, VkMemoryPropertyFlags props) const;

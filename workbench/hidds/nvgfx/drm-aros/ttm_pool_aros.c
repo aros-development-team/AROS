@@ -6,6 +6,7 @@
 
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/mm.h>
 #include <linux/dma-mapping.h>
 
@@ -43,6 +44,8 @@ struct kept_block {
 };
 
 static struct kept_block *kept_list;
+/* the list and the byte count are used from several CPUs at once */
+static DEFINE_SPINLOCK(kept_lock);
 static size_t kept_bytes, kept_reported;
 
 /* called by the driver when a mapped object is about to leave tt's pages */
@@ -59,7 +62,7 @@ void ttm_pool_keep_mapped(struct ttm_tt *tt, void *owner)
     k->base = page_address(tt->pages[0]);
     k->size = (size_t)tt->num_pages << PAGE_SHIFT;
 
-    Forbid();
+    spin_lock(&kept_lock);
     for (e = kept_list; e; e = e->next)
         if (e->tt == tt && e->base == k->base)
             break;
@@ -68,7 +71,7 @@ void ttm_pool_keep_mapped(struct ttm_tt *tt, void *owner)
         kept_list = k;
         k = NULL;
     }
-    Permit();
+    spin_unlock(&kept_lock);
     kfree(k);
 }
 
@@ -77,7 +80,7 @@ void ttm_pool_release_kept(void *owner)
 {
     struct kept_block *list = NULL, **pp, *k;
 
-    Forbid();
+    spin_lock(&kept_lock);
     pp = &kept_list;
     while ((k = *pp)) {
         if (k->owner == owner) {
@@ -87,7 +90,7 @@ void ttm_pool_release_kept(void *owner)
         } else
             pp = &k->next;
     }
-    Permit();
+    spin_unlock(&kept_lock);
 
     while ((k = list)) {
         list = k->next;
@@ -103,9 +106,9 @@ void ttm_pool_release_kept(void *owner)
                 pr_err("[nouveau] buffer %p (%lu KB) was written %lu times after it left system memory: first at +0x%lx = %02x\n",
                        owner, (unsigned long)(k->size >> 10), (unsigned long)changed,
                        (unsigned long)first, k->base[first]);
-            Forbid();
+            spin_lock(&kept_lock);
             kept_bytes -= k->size;
-            Permit();
+            spin_unlock(&kept_lock);
             vfree(k->base);
         }
         /* else its pages are still in use (a ghost object): freed normally */
@@ -120,7 +123,7 @@ static bool ttm_pool_free_kept(struct ttm_tt *tt)
     UBYTE *base = page_address(tt->pages[0]);
     size_t total;
 
-    Forbid();
+    spin_lock(&kept_lock);
     for (k = kept_list; k; k = k->next)
         if (k->tt == tt && k->base == base)
             break;
@@ -129,7 +132,7 @@ static bool ttm_pool_free_kept(struct ttm_tt *tt)
         kept_bytes += k->size;
     }
     total = kept_bytes;
-    Permit();
+    spin_unlock(&kept_lock);
 
     if (!k)
         return false;

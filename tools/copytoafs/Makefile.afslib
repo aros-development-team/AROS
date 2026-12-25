@@ -19,7 +19,7 @@ FILES := \
 	validator
 
 ifeq ($(AROS_HOST_ARCH),aros)
-FILES := error $(subst os_unix_support,os_aros_support,$(FILES))
+FILES := error afs_security $(subst os_unix_support,os_aros_support,$(FILES))
 endif
 
 AFSSRCDIR := $(SRCDIR)/rom/filesys/afs

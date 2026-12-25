@@ -269,6 +269,12 @@ D(bug("launcher: executing command\n"));
             /* Inform parent that we won't use udata anymore */
             SETCHILDSTATE(CHILD_STATE_UDATA_NOT_USED);
             Signal(udata->parent, 1 << udata->parent_signal);
+
+            /* The parent keeps running on this process's library bases
+               until it has stopped pretending to be the child; they must
+               stay open until then. udata may be freed from here on. */
+            D(bug("launcher: waiting for parent to be after _exit()\n"));
+            Wait(1 << child_signal);
         }
     }
     else
@@ -429,12 +435,14 @@ static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork
     */
     parent_leavepretendchild(udata);
 
-    if(udata->child_executed)
-    {
-        D(bug("__vfork: Inform child that we are after _exit()\n"));
-        SETPARENTSTATE(PARENT_STATE_STOPPED_PRETENDING);
-        Signal(udata->child, 1 << udata->child_signal);
-    }
+    /* The child may end as soon as it is signalled below */
+    pid_t child_id = GetETaskID(udata->child);
+
+    /* The child waits for this before it closes its library bases, whether
+       or not it was executed. */
+    D(bug("__vfork: Inform child that we are after _exit()\n"));
+    SETPARENTSTATE(PARENT_STATE_STOPPED_PRETENDING);
+    Signal(udata->child, 1 << udata->child_signal);
 
     D(bug("__vfork: Parent: restoring startup buffer\n"));
     /* Restore parent errorptr and startup buffer */
@@ -443,7 +451,6 @@ static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork
 
     /* Save some data from udata before udata is being freed */
     _VFORK_COPYENV(env,udata->vfork_jmp);
-    pid_t child_id = GetETaskID(udata->child);
 
     D(bug("__vfork: Parent: freeing udata\n"));
     FreeMem(udata, sizeof(struct vfork_data));
