@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Find and mount partitions.
 */
@@ -41,6 +41,7 @@ static const struct _dt {
 } DosTypes[] = {
     { 0xffffffff, AROS_MAKE_ID('B','E','F','S' ), "befs-handler"  },
     { 0xffffff00, AROS_MAKE_ID('B','S','D','\0'), "bsd-handler"   },
+    { 0xffffffff, AROS_MAKE_ID('C','D','V','D' ), "cdrom-handler" },
     { 0xffffff00, AROS_MAKE_ID('C','P','M','\0'), "cpm-handler"   },
     { 0xffffff00, AROS_MAKE_ID('D','O','S','\0'), "afs-handler"   },
     { 0xffffff00, AROS_MAKE_ID('E','X','T','\0'), "ext-handler"   },
@@ -76,6 +77,7 @@ static const struct _pt {
     { 0x9f, AROS_MAKE_ID('B','S','D','\0') },   /* BSD/OS */
     { 0xa5, AROS_MAKE_ID('B','S','D','\1') },   /* NetBSD, FreeBSD */
     { 0xa6, AROS_MAKE_ID('B','S','D','\2') },   /* OpenBSD */
+    { 0xcd, AROS_MAKE_ID('C','D','V','D')  },   /* ISO 9660 */
     { 0xdb, AROS_MAKE_ID('C','P','M','\2') },   /* CPM/M */
     { 0xeb, AROS_MAKE_ID('B','E','F','S')  },   /* BeOS FS */
     { 0xec, AROS_MAKE_ID('S','K','Y','\0') },   /* SkyOS FS */
