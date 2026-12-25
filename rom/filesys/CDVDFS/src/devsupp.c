@@ -211,7 +211,7 @@ int Get_Startup(struct CDVDBase *global,struct FileSysStartupMsg *fssm) {
                         global->g_xpos = NO_ICON_POSITION;
                         global->g_ypos = NO_ICON_POSITION;
 
-                        if (de->de_Control) {
+                        if (de->de_TableSize >= DE_CONTROL && de->de_Control) {
                           /* Get the contents of the control field. */
                           len = AROS_BSTR_strlen(de->de_Control);
                           if (len > sizeof (LocalBuffer) - 1)
