@@ -17,11 +17,11 @@
 int dynmoduleRemoveModule(const char *ifport)
 {
     struct MsgPort      *replyport;
-    struct MsgPort      *dmmport;
+    struct MsgPort      *dmmport = NULL;
 
     D(bug("[DynLink] %s('%s')\n", __func__, ifport));
 
-    if (!(replyport = CreateMsgPort())) {
+    if ((replyport = CreateMsgPort())) {
         if ((dmmport = FindPort(ifport))) {
             __dynmodulemsg_t    msg, *reply;
 
