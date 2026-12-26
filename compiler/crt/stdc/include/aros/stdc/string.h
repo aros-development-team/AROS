@@ -80,9 +80,7 @@ int strerror_r(int, char *, size_t);
 )
 char *strndup(const char *, size_t);
 size_t strnlen(const char *, size_t);
-STDC_STRING_NOTIMPL(
 char *strsignal(int);
-)
 STDC_STRING_NOTIMPL(
 size_t strxfrm_l(char *__restrict, const char *__restrict,
        size_t, locale_t);
