@@ -274,6 +274,10 @@ struct NepClassHid * usbAttemptInterfaceBinding(struct NepHidBase *nh, struct Ps
     IPTR ifclass;
     IPTR subclass;
     IPTR proto;
+    struct PsdConfig *pc;
+    struct PsdDevice *pd;
+    IPTR vid;
+    IPTR pid;
 
     KPRINTF(1, ("nepHidAttemptInterfaceBinding(%08lx)\n", pif));
     if((ps = OpenLibrary("poseidon.library", 4)))
@@ -283,11 +287,26 @@ struct NepClassHid * usbAttemptInterfaceBinding(struct NepHidBase *nh, struct Ps
                     IFA_SubClass, &subclass,
                     IFA_Protocol, &proto,
                     TAG_DONE);
-        CloseLibrary(ps);
         if((ifclass == AUDIO_CLASSCODE) && (subclass == AUDIO_MIDI_SUBCLASS))
         {
+            CloseLibrary(ps);
             return(usbForceInterfaceBinding(nh, pif));
         }
+        if(ifclass == 0xff)
+        {
+            psdGetAttrs(PGA_INTERFACE, pif, IFA_Config, &pc, TAG_END);
+            psdGetAttrs(PGA_CONFIG, pc, CA_Device, &pd, TAG_END);
+            psdGetAttrs(PGA_DEVICE, pd,
+                        DA_VendorID, &vid,
+                        DA_ProductID, &pid,
+                        TAG_END);
+            if((vid == 0x07cf) && ((pid == 0x6801) || (pid == 0x6802) || (pid == 0x6803)))
+            {
+                CloseLibrary(ps);
+                return(usbForceInterfaceBinding(nh, pif));
+            }
+        }
+        CloseLibrary(ps);
     }
     return(NULL);
 }
@@ -313,6 +332,8 @@ struct NepClassHid * usbForceInterfaceBinding(struct NepHidBase *nh, struct PsdI
             STRPTR tarpos;
             UWORD cnt;
 
+            memset(nch, 0, sizeof(struct NepClassHid));
+
             psdGetAttrs(PGA_INTERFACE, pif, IFA_Config, &pc, TAG_END);
             psdGetAttrs(PGA_CONFIG, pc, CA_Device, &pd, TAG_END);
             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -337,7 +358,6 @@ struct NepClassHid * usbForceInterfaceBinding(struct NepHidBase *nh, struct PsdI
             {
                 nCopyID(nch->nch_ShortID, sizeof(nch->nch_ShortID), (CONST_STRPTR) "usbmidi");
             }
-
             /* Two devices of the same product get drivers of their own. */
             Forbid();
             for(cnt = 2; cnt <= 9; cnt++)
@@ -393,7 +413,6 @@ struct NepClassHid * usbForceInterfaceBinding(struct NepHidBase *nh, struct PsdI
                     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                    "Play it again, '%s'!",
                                    devname);
-                    nInstallDriver(nh, nch, ps);
                     CloseLibrary(ps);
                     return(nch);
                 }
@@ -738,6 +757,27 @@ AROS_LH2(void, usbCAMDClosePort,
 
 /**************************************************************************/
 
+/* /// "nFindMidiEndpoint()" */
+/* Casio's vendor-specific MIDI interface may use interrupt endpoints. */
+static struct PsdEndpoint * nFindMidiEndpoint(struct Library *ps, struct PsdInterface *pif, BOOL isin)
+{
+    struct PsdEndpoint *ep;
+
+    ep = psdFindEndpoint(pif, NULL,
+                         EA_IsIn, isin,
+                         EA_TransferType, USEAF_BULK,
+                         TAG_END);
+    if(!ep)
+    {
+        ep = psdFindEndpoint(pif, NULL,
+                             EA_IsIn, isin,
+                             EA_TransferType, USEAF_INTERRUPT,
+                             TAG_END);
+    }
+    return(ep);
+}
+/* \\\ */
+
 #undef  ps
 #define ps nch->nch_Base
 
@@ -765,7 +805,11 @@ AROS_UFH0(void, nHidTask)
         Permit();
         sigmask = (1L<<nch->nch_TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
         buf = nch->nch_EPInBuf;
-        psdSendPipe(nch->nch_EPInPipe, buf, 1024);
+        if(nch->nch_EPInPipe)
+        {
+            psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_EPInMaxPkt);
+        }
+        nInstallDriver((struct NepHidBase *) nch->nch_ClsBase, nch, nch->nch_Base);
         do
         {
             sigs = Wait(sigmask);
@@ -782,15 +826,18 @@ AROS_UFH0(void, nHidTask)
                         KPRINTF(1, ("Int Pipe failed %ld\n", ioerr));
                         psdDelayMS(20);
                     }
-                    psdSendPipe(nch->nch_EPInPipe, buf, 1024);
+                    psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_EPInMaxPkt);
                     break;
                 }
             }
             nParseMidiOut(nch);
         } while(!(sigs & SIGBREAKF_CTRL_C));
         KPRINTF(20, ("Going down the river!\n"));
-        psdAbortPipe(nch->nch_EPInPipe);
-        psdWaitPipe(nch->nch_EPInPipe);
+        if(nch->nch_EPInPipe)
+        {
+            psdAbortPipe(nch->nch_EPInPipe);
+            psdWaitPipe(nch->nch_EPInPipe);
+        }
         nFreeHid(nch);
     }
     
@@ -801,10 +848,28 @@ AROS_UFH0(void, nHidTask)
 /* /// "nParseMidiOut()" */
 void nParseMidiOut(struct NepClassHid *nch)
 {
-    UBYTE *out = nch->nch_EPOutBuf;
+    UBYTE *out;
     UWORD goodpkt = 0;
+    UWORD maxpkt;
+    UWORD maxpktcount;
     UWORD cnt;
     struct CAMDAdapter *ca;
+
+    if(!nch->nch_EPOutPipe || !nch->nch_EPOutBuf)
+    {
+        return;
+    }
+    out = nch->nch_EPOutBuf;
+    maxpkt = nch->nch_EPOutMaxPkt;
+    if(maxpkt < 4)
+    {
+        maxpkt = 4;
+    }
+    if(maxpkt > 8160)
+    {
+        maxpkt = 8160;
+    }
+    maxpktcount = maxpkt >> 2;
     ca = nch->nch_Ports->cps_Adapters;
     for(cnt = 0; cnt < 16; cnt++)
     {
@@ -1005,7 +1070,7 @@ void nParseMidiOut(struct NepClassHid *nch)
                     len--;
                     ca->ca_TXReadPos = (ca->ca_TXReadPos+1) & mask;
                 }
-            } while(len && (goodpkt < 2040));
+            } while(len && (goodpkt < maxpktcount));
             /* ActivateXmit is called once for a SysEx, not once per batch.
                Pull another bounded batch after making room, including when
                a partial short message remains at the end of this one. */
@@ -1098,6 +1163,7 @@ struct NepClassHid * nAllocHid(void)
 {
     struct Task *thistask;
     struct NepClassHid *nch;
+    IPTR mps;
 
     thistask = FindTask(NULL);
     nch = thistask->tc_UserData;
@@ -1116,43 +1182,69 @@ struct NepClassHid * nAllocHid(void)
                     CA_Device, &nch->nch_Device,
                     TAG_END);
 
-        nch->nch_EPIn = psdFindEndpoint(nch->nch_Interface, NULL,
-                                        EA_IsIn, TRUE,
-                                        EA_TransferType, USEAF_BULK,
-                                        TAG_END);
-
-        nch->nch_EPOut = psdFindEndpoint(nch->nch_Interface, NULL,
-                                         EA_IsIn, FALSE,
-                                         EA_TransferType, USEAF_BULK,
-                                         TAG_END);
-        if(!(nch->nch_EPIn && nch->nch_EPOut))
+        nch->nch_EPIn = nFindMidiEndpoint(ps, nch->nch_Interface, TRUE);
+        nch->nch_EPOut = nFindMidiEndpoint(ps, nch->nch_Interface, FALSE);
+        if(nch->nch_EPIn)
         {
-            KPRINTF(1, ("Ooops!?! No Endpoints defined?\n"));
+            mps = 0;
+            psdGetAttrs(PGA_ENDPOINT, nch->nch_EPIn, EA_MaxPktSize, &mps, TAG_END);
+            nch->nch_EPInMaxPkt = (UWORD)mps;
+        }
+        if(nch->nch_EPOut)
+        {
+            mps = 0;
+            psdGetAttrs(PGA_ENDPOINT, nch->nch_EPOut, EA_MaxPktSize, &mps, TAG_END);
+            nch->nch_EPOutMaxPkt = (UWORD)mps;
+        }
+        if(!nch->nch_EPInMaxPkt)
+        {
+            nch->nch_EPInMaxPkt = 64;
+        }
+        if(!nch->nch_EPOutMaxPkt)
+        {
+            nch->nch_EPOutMaxPkt = 64;
+        }
+        if(nch->nch_EPInMaxPkt > 1024)
+        {
+            nch->nch_EPInMaxPkt = 1024;
+        }
+        if(nch->nch_EPOutMaxPkt > 8160)
+        {
+            nch->nch_EPOutMaxPkt = 8160;
+        }
+        if(!(nch->nch_EPIn || nch->nch_EPOut))
+        {
             psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
-                           "No Bulk-In or Bulk-Out Endpoint!");
+                           "No Bulk/Interrupt-In or -Out Endpoint!");
             break;
         }
         if((nch->nch_TaskMsgPort = CreateMsgPort()))
         {
             if((nch->nch_EP0Pipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, NULL)))
             {
-                if((nch->nch_EPInPipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, nch->nch_EPIn)))
+                if(!nch->nch_EPIn || (nch->nch_EPInPipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, nch->nch_EPIn)))
                 {
-                    psdSetAttrs(PGA_PIPE, nch->nch_EPInPipe,
-                                PPA_NakTimeout, FALSE,
-                                PPA_AllowRuntPackets, TRUE,
-                                TAG_END);
-
-                    if((nch->nch_EPOutPipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, nch->nch_EPOut)))
+                    if(nch->nch_EPInPipe)
                     {
-                        psdSetAttrs(PGA_PIPE, nch->nch_EPOutPipe,
-                                    PPA_NakTimeout, TRUE,
+                        psdSetAttrs(PGA_PIPE, nch->nch_EPInPipe,
+                                    PPA_NakTimeout, FALSE,
                                     PPA_AllowRuntPackets, TRUE,
-                                    PPA_NakTimeoutTime, 5000,
                                     TAG_END);
-                        if((nch->nch_EPInBuf = psdAllocVec(1024)))
+                    }
+
+                    if(!nch->nch_EPOut || (nch->nch_EPOutPipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, nch->nch_EPOut)))
+                    {
+                        if(nch->nch_EPOutPipe)
                         {
-                            if((nch->nch_EPOutBuf = psdAllocVec(8192)))
+                            psdSetAttrs(PGA_PIPE, nch->nch_EPOutPipe,
+                                        PPA_NakTimeout, TRUE,
+                                        PPA_AllowRuntPackets, TRUE,
+                                        PPA_NakTimeoutTime, 5000,
+                                        TAG_END);
+                        }
+                        if(!nch->nch_EPIn || (nch->nch_EPInBuf = psdAllocVec(1024)))
+                        {
+                            if(!nch->nch_EPOut || (nch->nch_EPOutBuf = psdAllocVec(8192)))
                             {
                                 nch->nch_Task = thistask;
                                 return(nch);
@@ -1175,6 +1267,7 @@ struct NepClassHid * nAllocHid(void)
     {
         Signal(nch->nch_ReadySigTask, 1L<<nch->nch_ReadySignal);
     }
+    Permit();
     return(NULL);
 }
 /* \\\ */
@@ -1197,6 +1290,7 @@ void nFreeHid(struct NepClassHid *nch)
     {
         Signal(nch->nch_ReadySigTask, 1L<<nch->nch_ReadySignal);
     }
+    Permit();
 }
 /* \\\ */
 
