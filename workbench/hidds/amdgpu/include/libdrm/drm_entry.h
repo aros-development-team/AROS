@@ -52,6 +52,10 @@ struct amdgpu_drm_entry
     void *(*map)(int fd, uint32_t handle);                          /* drmMMap */
     void  (*unmap)(int fd, uint32_t handle);                        /* drmMUnmap */
     int   (*dup)(int fd);                                           /* drmDupFd: dup() of a DRM fd */
+    /* The driver may run several cards. open() is on the first; these name
+       the others. Absent in a table smaller than this (see size). */
+    int   (*card_busid)(int card, char *busid, int len);            /* bus ID of the n-th running card, -ENODEV past the last */
+    int   (*open_busid)(const char *busid);                         /* drmOpen("amdgpu", busid) */
 };
 
 /* Inside amdgpu.hidd */

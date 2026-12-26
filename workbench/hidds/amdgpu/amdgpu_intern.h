@@ -54,6 +54,7 @@ struct Amdgpu_staticdata {
     OOP_Class                   *amdgpudisplayclass;
     OOP_Class                   *amdgpuonbmclass;
     OOP_Class                   *amdgpuoffbmclass;
+    OOP_Class                   *amdgpuvideobmclass;
 
     /* Private object refrences */
     OOP_Object                  *amdgpuhidd;
@@ -67,6 +68,12 @@ struct Amdgpu_staticdata {
     struct Library              *radeonsiAmdd;       /* radeonsi.amdd, the gallium driver */
     const struct amdd_interface *radeonsiIface;      /* its function table */
     BOOL                        radeonsiAmddFailed;  /* not there: do not look again */
+    struct Library              *radvAmdd;           /* radv.amdd, the Vulkan driver */
+    const struct amdd_interface *radvIface;          /* its function table */
+    BOOL                        radvAmddFailed;      /* not there: do not look again */
+    struct Library              *computeBase;        /* compute.hidd, when there is one (amdgpu_compute.c) */
+    OOP_Class                   *computeclass;       /* a card as a compute device */
+    OOP_AttrBase                computeAttrBase;     /* that class's own attributes */
 
     struct Amdgpu_KMS       kms;
     struct MouseData            mouse;
@@ -88,8 +95,36 @@ struct AmdgpuBase
 BOOL HIDDAmdgpuGalliumSupported(struct Amdgpu_staticdata *sd);
 OOP_Object *HIDDAmdgpuAMDDGalliumObject(struct Amdgpu_staticdata *sd, OOP_Class *base,
     OOP_Object *display, struct TagItem *attrs);
+OOP_Object *HIDDAmdgpuAMDDVulkanObject(struct Amdgpu_staticdata *sd, int card, OOP_Class *base,
+    OOP_Object *display, struct TagItem *attrs);
+
+/* Add a compute device for each card the driver runs to the compute subsystem */
+VOID HIDDAmdgpuComputeInit(OOP_Class *cl, OOP_Object *gfx);
 VOID HIDDAmdgpuAMDDInit(struct Amdgpu_staticdata *sd);
 VOID HIDDAmdgpuAMDDExit(struct Amdgpu_staticdata *sd);
+ULONG HIDDAmdgpuDecodeQuery(struct Amdgpu_staticdata *sd, LONG profile, ULONG width, ULONG height,
+    struct HIDD_DecodeCaps *caps);
+BOOL HIDDAmdgpuDecodeOpen(struct Amdgpu_staticdata *sd, APTR obj, LONG profile, ULONG width, ULONG height,
+    struct Hook *resolve);
+VOID HIDDAmdgpuDecodeClose(struct Amdgpu_staticdata *sd, APTR obj);
+extern const struct HIDD_DecodeInterface HIDDAmdgpuDecodeVectors;
+extern const ULONG HIDDAmdgpuDecodeDataSize;
+APTR HIDDAmdgpuDecodeTargetAlloc(struct Amdgpu_staticdata *sd, ULONG videofmt, ULONG width, ULONG height);
+VOID HIDDAmdgpuDecodeTargetFree(struct Amdgpu_staticdata *sd, APTR target);
+BOOL HIDDAmdgpuDecodeTargetLock(struct Amdgpu_staticdata *sd, APTR target, UBYTE **addr, ULONG *pitch, ULONG *offsets);
+VOID HIDDAmdgpuDecodeTargetUnlock(struct Amdgpu_staticdata *sd, APTR target, BOOL written);
+
+/* amdgpu_videobitmapclass.c */
+#define AMDGPU_MAX_VIDEO_BUFFERS    32
+
+/* A decode-target video bitmap: its buffers are the decoder's */
+struct VideoBitmapData
+{
+    ULONG   nbufs;
+    APTR    target[AMDGPU_MAX_VIDEO_BUFFERS];
+};
+
+APTR HIDDAmdgpuVideoBMTarget(struct Amdgpu_staticdata *sd, OOP_Object *bm, ULONG buffer);
 
 #define METHOD(base, id, name) \
   base ## __ ## id ## __ ## name (OOP_Class *cl, OOP_Object *o, struct p ## id ## _ ## name *msg)

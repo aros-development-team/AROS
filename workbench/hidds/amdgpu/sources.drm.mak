@@ -54,6 +54,7 @@ AROS_AMDGPU_DRMCORE_SOURCES = \
             drm-compat/linux_dma \
             drm-compat/linux_dma_fence \
             drm-compat/linux_dma_fence_array \
+            drm-compat/linux_dma_fence_chain \
             drm-compat/linux_dma_resv \
             drm-compat/linux_firmware \
             drm-compat/linux_hdmi \

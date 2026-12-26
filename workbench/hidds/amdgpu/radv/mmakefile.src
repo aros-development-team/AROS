@@ -1,0 +1,248 @@
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/workbench/libs/mesa/mesa.cfg
+
+# radv.amdd: the amdgpu driver's Vulkan part (Mesa's RADV over its amdgpu
+# winsys, every generation from GFX6 to GFX12) as a disk library, opened by
+# the driver the first time its display is asked for a Vulkan object
+# (include/amdd/amdd.h). It carries its own copy of libdrm_amdgpu
+# (libdrm/amdgpu) over the driver's DRM entry table (amdd_drm.c): a DRM
+# client of its own per instance.
+#
+# RADV's acceleration structure build and its
+# ASTC decoder are compute shaders compiled from GLSL at build time
+# (gen-spv.sh) with the build's glslang, $(GLSLANG). Where configure found
+# none and could build none, radv.amdd is not built.
+#
+# The entrypoint tables reference the radv_*/wsi_*/vk_common_* functions
+# weakly, so the module links this archive, libvulkan_wsi and
+# libvulkan_runtime with --whole-archive, as meson's link_whole does.
+
+AMDGPU_DIR     := $(SRCDIR)/workbench/hidds/amdgpu
+RADV_SRCDIR    := $(top_srcdir)/src/amd/vulkan
+VK_RT_SRCDIR   := $(top_srcdir)/src/vulkan/runtime
+RADV_GENDIR    := $(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/gen
+VK_RT_GENDIR   := $(top_builddir)/src/vulkan/runtime
+VK_UTIL_GENDIR := $(top_builddir)/src/vulkan/util
+WSI_GENDIR     := $(top_builddir)/src/vulkan/wsi
+AMD_GENDIR     := $(top_builddir)/src/amd/common
+ACO_GENDIR     := $(top_builddir)/src/amd/compiler
+
+include $(SRCDIR)/$(CURDIR)/sources.radv.mak
+
+#MM- hidd-amdgpu : hidd-amdgpu-radv
+#MM hidd-amdgpu-vulkan-gen : tools-crosstools-glslang
+#MM hidd-amdgpu-radv : includes hidd-amdgpu-vulkan hidd-amdgpu-libdrm-amdgpu hidd-vulkan \
+#MM     mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
+#MM hidd-amdgpu-vulkan : includes hidd-amdgpu-vulkan-gen \
+#MM     mesa3d-generate-vulkan-runtime mesa3d-generate-vulkan-wsi \
+#MM     mesa3d-linklib-vulkan-runtime mesa3d-linklib-vulkan-wsi \
+#MM     mesa3d-linklib-aco mesa3d-linklib-amd-common \
+#MM     mesa3d-linklib-compiler mesa3d-linklib-mesautil
+
+ifneq ($(GLSLANG),)
+
+NOWARN_FLAGS := $(NOWARN_UNUSED_VALUE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_STRICT_ALIASING)
+
+###############################################
+# Generated files
+###############################################
+# radv_entrypoints (vk_entrypoints_gen, with the tracing and annotation
+# layers' device prefixes), radv_drirc (radv_drirc_gen), the annotation
+# layer (radv_annotate_layer_gen) and the tracepoints (radv_tracepoints.py
+# over util's u_trace) are what meson generates for the driver; git_sha1.h
+# stands in for the one meson writes at the tree's root.
+RADV_PY_GENERATED := \
+    $(RADV_GENDIR)/radv_entrypoints.c $(RADV_GENDIR)/radv_entrypoints.h \
+    $(RADV_GENDIR)/radv_drirc.c $(RADV_GENDIR)/radv_drirc.h \
+    $(RADV_GENDIR)/radv_annotate_layer.c \
+    $(RADV_GENDIR)/radv_tracepoints.c $(RADV_GENDIR)/radv_entrypoint_tracepoints.c \
+    $(RADV_GENDIR)/radv_tracepoints.h $(RADV_GENDIR)/radv_tracepoints_perfetto.h \
+    $(RADV_GENDIR)/git_sha1.h
+
+# the compute shaders, as SPIR-V headers (gen-spv.sh); the last one written
+# stands for the set
+RADV_SPV_GENERATED := $(RADV_GENDIR)/astc_spv.h
+
+RADV_GEN_SOURCES := \
+    $(RADV_GENDIR)/radv_entrypoints \
+    $(RADV_GENDIR)/radv_drirc \
+    $(RADV_GENDIR)/radv_annotate_layer \
+    $(RADV_GENDIR)/radv_tracepoints \
+    $(RADV_GENDIR)/radv_entrypoint_tracepoints
+
+hidd-amdgpu-vulkan-gen : $(RADV_PY_GENERATED) $(RADV_SPV_GENERATED) $(RADV_GENDIR)/driconf_static.h
+
+# driconf's built-in defaults (Mesa's and RADV's), for xmlconfig.c without expat
+$(RADV_GENDIR)/driconf_static.h : $(top_srcdir)/src/util/driconf_static.py $(top_srcdir)/src/util/00-mesa-defaults.conf $(RADV_SRCDIR)/00-radv-defaults.conf
+	%mkdir_q dir="$(RADV_GENDIR)"
+	$(Q)$(PYTHON) $(PYTHON_FLAGS) $^ $@
+
+$(RADV_PY_GENERATED) &: $(top_srcdir)/src/vulkan/util/vk_entrypoints_gen.py $(top_srcdir)/src/vulkan/registry/vk.xml \
+        $(RADV_SRCDIR)/radv_drirc_gen.py $(RADV_SRCDIR)/00-radv-defaults.conf $(top_srcdir)/src/util/drirc_gen.py \
+        $(RADV_SRCDIR)/layers/radv_annotate_layer_gen.py \
+        $(RADV_SRCDIR)/radv_tracepoints.py $(top_srcdir)/src/util/perf/u_trace.py
+	%mkdir_q dir="$(RADV_GENDIR)"
+	$(Q)$(ECHO) "Generating RADV entrypoints, drirc, layers and tracepoints"
+	$(Q)VK_XML=$(top_srcdir)/src/vulkan/registry/vk.xml && \
+	PYTHONPATH="$(top_srcdir)/src/vulkan/util:$(top_srcdir)/src/util:$(top_srcdir)/src:$$PYTHONPATH" && \
+	export PYTHONPATH && \
+	$(PYTHON) $(top_srcdir)/src/vulkan/util/vk_entrypoints_gen.py \
+	  --xml "$$VK_XML" --beta false --proto --weak \
+	  --prefix radv \
+	  --device-prefix sqtt --device-prefix rra --device-prefix rmv \
+	  --device-prefix ctx_roll --device-prefix utrace --device-prefix annotate \
+	  --out-c "$(RADV_GENDIR)/radv_entrypoints.c" \
+	  --out-h "$(RADV_GENDIR)/radv_entrypoints.h" && \
+	$(PYTHON) $(RADV_SRCDIR)/radv_drirc_gen.py \
+	  --import-path $(top_srcdir)/src/util \
+	  --drirc-src "$(RADV_GENDIR)/radv_drirc.c" \
+	  --drirc-hdr "$(RADV_GENDIR)/radv_drirc.h" \
+	  --validate $(RADV_SRCDIR)/00-radv-defaults.conf && \
+	$(PYTHON) $(RADV_SRCDIR)/layers/radv_annotate_layer_gen.py \
+	  --xml "$$VK_XML" --beta false \
+	  --out-c "$(RADV_GENDIR)/radv_annotate_layer.c" && \
+	$(PYTHON) $(RADV_SRCDIR)/radv_tracepoints.py \
+	  --import-path $(top_srcdir)/src/util/perf $(top_srcdir)/src/vulkan/util \
+	  --src "$(RADV_GENDIR)/radv_tracepoints.c" \
+	  --entrypoints-src "$(RADV_GENDIR)/radv_entrypoint_tracepoints.c" \
+	  --perfetto-hdr "$(RADV_GENDIR)/radv_tracepoints_perfetto.h" \
+	  --hdr "$(RADV_GENDIR)/radv_tracepoints.h" \
+	  --xml "$$VK_XML" && \
+	$(ECHO) '#define MESA_GIT_SHA1 ""' > "$(RADV_GENDIR)/git_sha1.h" \
+	|| ($(RM) $(RADV_PY_GENERATED); false)
+
+$(RADV_SPV_GENERATED) : $(SRCDIR)/$(CURDIR)/gen-spv.sh \
+        $(wildcard $(RADV_SRCDIR)/bvh/*.comp $(RADV_SRCDIR)/bvh/*.h) \
+        $(wildcard $(VK_RT_SRCDIR)/bvh/*.comp $(VK_RT_SRCDIR)/bvh/*.h) \
+        $(top_srcdir)/src/compiler/glsl/astc_decoder.glsl
+	%mkdir_q dir="$(RADV_GENDIR)"
+	$(Q)$(ECHO) "Compiling the RADV and Vulkan runtime shaders with $(GLSLANG)"
+	$(Q)$(SHELL) $(SRCDIR)/$(CURDIR)/gen-spv.sh $(top_srcdir)/src $(RADV_GENDIR) $(GLSLANG) \
+	|| ($(RM) -r $(RADV_GENDIR)/bvh $@; false)
+
+###############################################
+# RADV + amdgpu winsys -> libvulkan_radeon.a
+###############################################
+# the C library's headers before Mesa's src/util: <libsync.h> is Mesa's
+# (over this directory's poll.h), <xf86drm.h> the driver's
+USER_INCLUDES := \
+            -I$(SRCDIR)/$(CURDIR)/include \
+            -I$(top_srcdir)/include \
+            -I$(top_srcdir)/src \
+            -I$(top_srcdir)/src/util \
+            -I$(AMDGPU_DIR)/include \
+            -I$(AMDGPU_DIR)/include/uapi/drm \
+            -I$(AMDGPU_DIR)/libdrm/amdgpu \
+            -I$(AMDGPU_DIR)/libdrm \
+            -I$(RADV_GENDIR) \
+            -I$(RADV_SRCDIR) \
+            -I$(top_srcdir)/src/amd \
+            -I$(top_srcdir)/src/amd/common \
+            -I$(top_srcdir)/src/amd/common/nir \
+            -I$(top_srcdir)/src/amd/compiler \
+            -I$(AMD_GENDIR) \
+            -I$(ACO_GENDIR) \
+            -I$(top_srcdir)/src/compiler \
+            -I$(top_srcdir)/src/compiler/nir \
+            -I$(top_builddir)/src \
+            -I$(top_builddir)/src/compiler \
+            -I$(top_builddir)/src/compiler/nir \
+            -I$(top_builddir)/src/util \
+            -I$(top_srcdir)/src/util/format \
+            -I$(top_builddir)/src/util/format \
+            -I$(top_srcdir)/src/gallium/include \
+            -I$(top_srcdir)/src/gallium/auxiliary \
+            -I$(top_srcdir)/src/vulkan/runtime \
+            -I$(top_srcdir)/src/vulkan/util \
+            -I$(top_srcdir)/src/vulkan/wsi \
+            -I$(VK_RT_SRCDIR)/bvh \
+            -I$(VK_RT_GENDIR) \
+            -I$(VK_UTIL_GENDIR) \
+            -I$(WSI_GENDIR) \
+            -I$(top_srcdir)/src/virtio \
+            -I$(SRCDIR)/workbench/libs/mesa/aros_compat
+
+# RADV hashes a build id into its cache keys and refuses to start without
+# one; a module carries no build-id note, so the driver version stands in
+# (meson's radv-build-id option). HAVE_LIBDRM selects the real libdrm
+# interface in util/libdrm.h and util/u_sync_provider.h: amdd_drm.c
+# answers it. The video codecs are meson's default (video-codecs=all_free).
+RADV_VIDEO_CODECS := \
+                -DVIDEO_CODEC_VC1DEC=0 -DVIDEO_CODEC_H264DEC=0 -DVIDEO_CODEC_H264ENC=0 \
+                -DVIDEO_CODEC_H265DEC=0 -DVIDEO_CODEC_H265ENC=0 \
+                -DVIDEO_CODEC_AV1DEC=1 -DVIDEO_CODEC_AV1ENC=1 -DVIDEO_CODEC_VP9DEC=1 \
+                -DVIDEO_CODEC_MPEG12DEC=1 -DVIDEO_CODEC_JPEGDEC=1
+
+RADV_BUILD_ID := $(shell printf 'radv %s' "$(MESAGLVERSION)" | od -An -tx1 | tr -d ' \n')
+
+USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
+                -DPACKAGE_VERSION=\"$(MESAGLVERSION)\" \
+                -DAMD_LLVM_AVAILABLE=0 \
+                -DWITH_XMLCONFIG=0 -DNO_REGEX -DHAVE_LIBDRM=1 \
+                -DMESA_VK_LOG=0 $(RADV_VIDEO_CODECS) \
+                -DRADV_BUILD_ID_OVERRIDE=\"$(RADV_BUILD_ID)\" \
+                -include $(AMDGPU_DIR)/include/uapi/drm/drm.h \
+                -include $(SRCDIR)/workbench/libs/mesa/aros_compat/aros_mesa_compat.h
+# the designated initialisers of the extension tables set members twice on
+# purpose (meson's no_override_init_args)
+USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $(NOWARN_FLAGS) -Wno-override-init
+
+# Per Mesa version: the port's sources carry the tarball's timestamps, so an
+# object left from an older Mesa in a shared objdir would pass as up to date.
+%build_linklib mmake=hidd-amdgpu-vulkan libname=vulkan_radeon libdir=$(top_libdir) objdir=$(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/vulkan \
+    files="$(addprefix $(RADV_SRCDIR)/,$(AROS_RADV_C_SOURCES) $(AROS_RADV_WINSYS_SOURCES)) $(addprefix $(VK_RT_SRCDIR)/,$(AROS_RADV_RUNTIME_SOURCES)) $(addprefix $(top_srcdir)/src/util/,$(AROS_RADV_UTIL_SOURCES)) $(RADV_GEN_SOURCES) $(SRCDIR)/$(CURDIR)/radv_display"
+
+#################################################
+# the library -> radv.amdd
+#################################################
+AMDD_SOURCES := \
+	radv_vulkan \
+	amdd_drm \
+	$(AMDGPU_DIR)/radeonsi/amdd_posix \
+	$(AMDGPU_DIR)/radeonsi/amdgpu_pthread \
+	$(AMDGPU_DIR)/radeonsi/amdgpu_util \
+	$(AMDGPU_DIR)/amdgpu_stdio \
+	$(SRCDIR)/workbench/libs/mesa/emul_arosc
+
+USER_INCLUDES := \
+            -I$(AMDGPU_DIR)/include \
+            -I$(AMDGPU_DIR)/include/uapi \
+            -I$(AMDGPU_DIR)/include/uapi/drm \
+            -I$(top_srcdir)/include \
+            -I$(top_srcdir)/src \
+            -iquote $(top_builddir)/src \
+            -iquote $(top_builddir)/src/util
+USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
+                -DPACKAGE_VERSION=\"$(MESAGLVERSION)\" \
+                -DEMBEDDED_DEVICE
+USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $(NOWARN_FLAGS)
+USER_LDFLAGS := -noposixc \
+  -L$(top_libdir) -L$(AROS_LIB) \
+  -Wl,--wrap=pthread_create \
+  -Wl,--whole-archive -lvulkan_radeon -lvulkan_wsi -lvulkan_runtime -Wl,--no-whole-archive \
+  -Wl,--start-group -llibdrm_amdgpu -laco -lamd_common -laddrlib -lcompiler -lmesautil \
+  -loop -lhiddstubs -lz -lpthread -lstdcio -lstdc
+ifneq ($(TARGET_LIBATOMIC),)
+USER_LDFLAGS += $(TARGET_CXX_LIBS)
+endif
+USER_LDFLAGS += -Wl,--end-group
+
+%build_module mmake=hidd-amdgpu-radv modname=radv modtype=library modsuffix=amdd \
+    moduledir=Devs/Drivers conffile=radv.conf \
+    files="$(AMDD_SOURCES)" uselibs="" alwayscxxlink=yes objdir="$(OBJDIR)/$(MESAGLVERSION)"
+
+else
+
+# every metatarget of the two builds above, with nothing to do
+hidd-amdgpu-radv :
+	$(Q)$(ECHO) "radv.amdd is not built: the build has no glslang"
+
+hidd-amdgpu-vulkan : ;
+
+hidd-amdgpu-radv-% : ;
+
+hidd-amdgpu-vulkan-% : ;
+
+endif
+
+%common

@@ -18,7 +18,7 @@ include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 #MM- workbench-hidds-amdgpu : hidd-amdgpu-mesa$(OPT_MESAGL)
 #MM- hidd-amdgpu-mesa26.3.0 : hidd-amdgpu-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)
 #MM- hidd-amdgpu-pc-x86_64 : hidd-amdgpu hidd-amdgpu-ids
-#MM hidd-amdgpu: includes kernel-acpica-sharedlib-includes kernel-acpica-sharedlib-linklib hidd-amdgpu-drmcore hidd-amdgpu-drm hidd-amdgpu-libdrm hidd-gallium mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
+#MM hidd-amdgpu: includes kernel-acpica-sharedlib-includes kernel-acpica-sharedlib-linklib hidd-amdgpu-drmcore hidd-amdgpu-drm hidd-amdgpu-libdrm hidd-gallium hidd-vulkan mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib workbench-hidds-compute-includes
 #MM hidd-amdgpu-libdrm : mesa3dgl-linklibs
 #MM hidd-amdgpu-libdrm-amdgpu : includes
 
@@ -190,7 +190,9 @@ FILES	:=	\
 	amdgpu_kms \
 	amdgpu_offbitmapclass \
 	amdgpu_onbitmapclass \
+	amdgpu_videobitmapclass \
 	amdgpu_amdd \
+	amdgpu_compute \
 	amdgpu_2d \
 	drm_entry \
 	amdgpu_stdio \

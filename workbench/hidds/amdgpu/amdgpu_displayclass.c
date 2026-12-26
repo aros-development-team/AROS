@@ -22,6 +22,7 @@
 #include <hidd/hidd.h>
 #include <hidd/gfx.h>
 #include <hidd/gallium.h>
+#include <hidd/vulkan_hidd.h>
 #include <oop/oop.h>
 
 #include <string.h>
@@ -91,7 +92,14 @@ OOP_Object *AmdgpuDisplay__Hidd_Display__CreateObject(OOP_Class *cl, OOP_Object 
 
         displayable = GetTagData(aHidd_BitMap_Displayable, FALSE, msg->attrList);
         framebuffer = GetTagData(aHidd_BitMap_FrameBuffer, FALSE, msg->attrList);
-        if (framebuffer)
+        if (GetTagData(aHidd_BitMap_VideoFormat, vHidd_VideoFmt_None, msg->attrList) != vHidd_VideoFmt_None)
+        {
+            /* video bitmaps: only the decoder's targets */
+            if (!GetTagData(aHidd_BitMap_DecodeTarget, FALSE, msg->attrList))
+                return NULL;
+            classptr = XSD(cl)->amdgpuvideobmclass;
+        }
+        else if (framebuffer)
             classptr = XSD(cl)->amdgpuonbmclass;
         else if (displayable)
             classptr = XSD(cl)->amdgpuoffbmclass;
@@ -137,11 +145,48 @@ OOP_Object *AmdgpuDisplay__Hidd_Display__CreateObject(OOP_Class *cl, OOP_Object 
         if (HIDDAmdgpuGalliumSupported(XSD(cl)))
             object = HIDDAmdgpuAMDDGalliumObject(XSD(cl), msg->cl, o, msg->attrList);
     }
+    else if (msg->cl && (msg->cl == OOP_FindClass(CLID_Hidd_Vulkan)))
+    {
+        /* A Vulkan object of radv.amdd, for a card it drives; the caller
+           loaded vulkan.hidd */
+        if (HIDDAmdgpuGalliumSupported(XSD(cl)))
+            object = HIDDAmdgpuAMDDVulkanObject(XSD(cl), XSD(cl)->kms.card, msg->cl, o, msg->attrList);
+    }
     else
         object = (OOP_Object *)OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 
     D(bug("[Amdgpu:Display] %s: returning 0x%p\n", __func__, object);)
     return object;
+}
+
+/* --- video decoding (radeonsi.amdd, amdgpu_amdd.c) --------------------------- */
+
+ULONG AmdgpuDisplay__Hidd_Display__QueryDecode(OOP_Class *cl, OOP_Object *o, struct pHidd_Display_QueryDecode *msg)
+{
+    return HIDDAmdgpuDecodeQuery(XSD(cl), msg->profile, msg->width, msg->height, msg->caps);
+}
+
+APTR AmdgpuDisplay__Hidd_Display__GetDecodeInterface(OOP_Class *cl, OOP_Object *o, struct pHidd_Display_GetDecodeInterface *msg)
+{
+    APTR dec = (APTR)OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
+
+    if (dec && !HIDDAmdgpuDecodeOpen(XSD(cl), dec, msg->profile, msg->width, msg->height, msg->resolve))
+    {
+        struct pHidd_Display_FreeDecodeInterface fmsg;
+
+        fmsg.mID = OOP_GetMethodID(IID_Hidd_Display, moHidd_Display_FreeDecodeInterface);
+        fmsg.iface = dec;
+        OOP_DoSuperMethod(cl, o, (OOP_Msg)&fmsg);
+        dec = NULL;
+    }
+    return dec;
+}
+
+VOID AmdgpuDisplay__Hidd_Display__FreeDecodeInterface(OOP_Class *cl, OOP_Object *o, struct pHidd_Display_FreeDecodeInterface *msg)
+{
+    if (msg->iface)
+        HIDDAmdgpuDecodeClose(XSD(cl), msg->iface);
+    OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 }
 
 BOOL AmdgpuDisplay__Hidd_Display__SetGamma(OOP_Class *cl, OOP_Object *o, struct pHidd_Display_SetGamma *msg)
