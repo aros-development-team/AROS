@@ -520,7 +520,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
                   pthread_mutex_lock() path.
 
     RESULT
-        0 when the timed helper reports success; EINVAL for NULL mutex,
+        0 on success; EINVAL for NULL mutex,
         invalid nanoseconds, or timer-device failure; EDEADLK for detected
         nonrecursive self-lock; ETIMEDOUT if the deadline has passed. Other
         try-lock errors propagate.
@@ -532,11 +532,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
     BUGS
         A NULL deadline is treated as an unbounded lock rather than rejected.
-        An immediately successful pthread_mutex_trylock() is followed by
-        another timed semaphore acquisition instead of an immediate return.
-        This can increase the Exec semaphore nest count twice, so one
-        pthread_mutex_unlock() may not fully release the mutex. No
-        independently selected clock is supported.
+        No independently selected clock is supported.
 
     SEE ALSO
         pthread_mutex_lock()
@@ -558,14 +554,14 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     result = pthread_mutex_trylock(mutex);
-    if (result != 0)
-    {
-        // pthread_mutex_trylock returns EBUSY when a deadlock would occur
-        if (result != EBUSY)
-            return result;
-        else if (mutex->kind != PTHREAD_MUTEX_RECURSIVE && SemaphoreIsMine(&mutex->semaphore))
-            return EDEADLK;
-    }
+    if (result == 0)
+        return 0;
+
+    // pthread_mutex_trylock returns EBUSY when a deadlock would occur
+    if (result != EBUSY)
+        return result;
+    else if (mutex->kind != PTHREAD_MUTEX_RECURSIVE && SemaphoreIsMine(&mutex->semaphore))
+        return EDEADLK;
 
     return _obtain_sema_timed(&mutex->semaphore, abstime, SM_EXCLUSIVE);
 }
