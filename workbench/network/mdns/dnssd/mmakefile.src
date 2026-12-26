@@ -13,6 +13,6 @@ USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/..
 
 %build_module mmake=workbench-network-mdns-dnssd \
     modname=dnssd modtype=library \
-    files="dnssd_api ../dnssd_ipc"
+    files="dnssd_api dnssd_find dnssd_text ../dnssd_ipc"
 
 %common
