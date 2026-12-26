@@ -31,6 +31,16 @@
 #define APPNAME "ScreenGrabber"
 #define VERSION "ScreenGrabber 0.4 (29.06.2006)"
 
+#define ARG_TEMPLATE "FILE,SCREEN,DELAY/N"
+
+enum
+{
+    ARG_FILE,
+    ARG_SCREEN,
+    ARG_DELAY,
+    ARG_COUNT
+};
+
 static const char version[] __attribute__((used)) = "$VER: " VERSION " \xA9 2006 AROS Dev Team";
 
 static Object *app, *MainWindow, *ScreenList, *FilenameString, *SaveButton, *RefreshButton, *GrabButton;
@@ -45,19 +55,17 @@ static struct Hook select_hook;
 static struct Hook grab_hook;
 static struct Hook save_hook;
 
-static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename)
+/* Save a public screen (NULL = default public screen) as PNG after waiting
+   for the given number of seconds. */
+static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename,
+    LONG delay)
 {
     struct Screen *screen;
     Object *image = NULL;
     APTR row = NULL;
-    UBYTE *rgb = NULL;
     BPTR fh = BNULL;
     LONG result = RETURN_FAIL;
-    BOOL ppm;
 
-    ppm = strlen((const char *)filename) > 4 &&
-        strcasecmp((const char *)filename + strlen((const char *)filename) - 4,
-            ".ppm") == 0;
     screen = LockPubScreen(screenname);
     if (!screen)
     {
@@ -73,53 +81,8 @@ static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename)
         goto out;
     }
 
-    if (ppm)
-    {
-        ULONG y;
-
-        rgb = AllocVec(3 * screen->Width, MEMF_ANY);
-        if (!rgb)
-        {
-            fprintf(stderr, "%s: unable to allocate PPM row\n", APPNAME);
-            goto out;
-        }
-
-        fh = Open(filename, MODE_NEWFILE);
-        if (!fh)
-        {
-            fprintf(stderr, "%s: unable to open %s (IoErr=%ld)\n",
-                APPNAME, filename, IoErr());
-            goto out;
-        }
-
-        FPrintf(fh, "P6\n%ld %ld\n255\n",
-            (LONG)screen->Width, (LONG)screen->Height);
-        for (y = 0; y < screen->Height; y++)
-        {
-            ULONG x;
-            UBYTE *argb = row;
-
-            ReadPixelArray(row, 0, 0, 4 * screen->Width,
-                &screen->RastPort, 0, y, screen->Width, 1,
-                RECTFMT_ARGB);
-            for (x = 0; x < screen->Width; x++)
-            {
-                rgb[x * 3] = argb[x * 4 + 1];
-                rgb[x * 3 + 1] = argb[x * 4 + 2];
-                rgb[x * 3 + 2] = argb[x * 4 + 3];
-            }
-            if (Write(fh, rgb, 3 * screen->Width) != 3 * screen->Width)
-            {
-                fprintf(stderr, "%s: failed while writing %s (IoErr=%ld)\n",
-                    APPNAME, filename, IoErr());
-                goto out;
-            }
-        }
-        printf("%s: captured %ux%u public screen to %s\n",
-            APPNAME, screen->Width, screen->Height, filename);
-        result = RETURN_OK;
-        goto out;
-    }
+    if (delay > 0)
+        Delay(delay * TICKS_PER_SECOND);
 
     image = NewDTObject((APTR)NULL,
         DTA_SourceType, DTST_RAM,
@@ -199,7 +162,6 @@ static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename)
 out:
     if (fh) Close(fh);
     if (image) DisposeDTObject(image);
-    if (rgb) FreeVec(rgb);
     if (row) FreeVec(row);
     UnlockPubScreen(NULL, screen);
     return result;
@@ -595,15 +557,36 @@ int main(int argc, char **argv)
     static struct WBArg *wb_arg;
     static STRPTR cxname;
     int result = RETURN_OK;
-    if (argc > 1)
-    {
-        CONST_STRPTR screenname = argc > 2 ? argv[2] : NULL;
-
-        return CaptureScreenToFile(screenname, argv[1]);
-    }
 
     if (argc)
     {
+        IPTR args[ARG_COUNT] = { 0 };
+        struct RDArgs *rda = ReadArgs(ARG_TEMPLATE, args, NULL);
+
+        if (!rda)
+        {
+            PrintFault(IoErr(), APPNAME);
+            return RETURN_FAIL;
+        }
+
+        if (args[ARG_FILE])
+        {
+            result = CaptureScreenToFile((CONST_STRPTR)args[ARG_SCREEN],
+                (CONST_STRPTR)args[ARG_FILE],
+                args[ARG_DELAY] ? *(LONG *)args[ARG_DELAY] : 0);
+            FreeArgs(rda);
+            return result;
+        }
+
+        if (args[ARG_SCREEN] || args[ARG_DELAY])
+        {
+            /* Capturing without the GUI needs a file name */
+            FreeArgs(rda);
+            PrintFault(ERROR_REQUIRED_ARG_MISSING, APPNAME);
+            return RETURN_FAIL;
+        }
+        FreeArgs(rda);
+
         cxname=argv[0];
     }
     else
