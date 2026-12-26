@@ -10,15 +10,7 @@
 #include <errno.h>
 
 #include "__upath.h"
-#include <exec/memory.h>
-#include <proto/exec.h>
-#include <fcntl.h>
-#include <string.h>
-#include <strings.h>
-
-#include "__fdesc.h"
-
-static int __utimes_defer(const char *file, const struct DateStamp *ds);
+#include "__utimens.h"
 
 /*****************************************************************************
 
@@ -47,8 +39,9 @@ static int __utimes_defer(const char *file, const struct DateStamp *ds);
         variable errno is set.
 
     NOTES
-        The timeval structure has microsecond resolution, but in reality
-        this function has time resolution of 1 tick.
+        The timeval structure has microsecond resolution; the date is
+        stored with a resolution of 1 tick (1/50 s). A soft link is
+        followed. stat() reads the stored date back.
 
     EXAMPLE
 
@@ -57,12 +50,13 @@ static int __utimes_defer(const char *file, const struct DateStamp *ds);
         and only modification time of the file is set.
 
     SEE ALSO
-        utime()
+        utime(), utimensat()
 
     INTERNALS
 
 ******************************************************************************/
 {
+    struct timespec ts[2];
     struct DateStamp ds;
     int deferred;
 
@@ -72,76 +66,33 @@ static int __utimes_defer(const char *file, const struct DateStamp *ds);
         return -1;
     }
 
+    if (tvp != NULL)
+    {
+        int i;
+
+        for (i = 0; i < 2; i++)
+        {
+            if (tvp[i].tv_usec < 0 || tvp[i].tv_usec >= 1000000)
+            {
+                errno = EINVAL;
+                return -1;
+            }
+            ts[i].tv_sec  = tvp[i].tv_sec;
+            ts[i].tv_nsec = tvp[i].tv_usec * 1000L;
+        }
+    }
+    if (__utimens_date(tvp != NULL ? ts : NULL, &ds) < 0)
+        return -1;
+
     file = __path_u2a(file);
     if (!file)
         return -1;
 
-    if(tvp != NULL)
-    {
-        ULONG t = (ULONG)tvp[1].tv_sec - 2922 * 1440 * 60;
+    deferred = __utimens_defer(file, &ds);
 
-        ds.ds_Days   = t / (60*60*24);
-        ds.ds_Minute = (t / 60) % (60*24);
-        ds.ds_Tick   = (t % 60) * TICKS_PER_SECOND;
-    }
-    else
-        DateStamp(&ds);
-
-    deferred = __utimes_defer(file, &ds);
-
-    if (SetFileDate(file, &ds) || deferred > 0)
+    /* __utimens_set() sets errno */
+    if (__utimens_set(file, &ds, 1) == 0 || deferred > 0)
         return 0;
-    else
-        errno = __stdc_ioerr2errno(IoErr());
 
     return -1;
-}
-
-/* DOS gives a written file the date of its close. Where this program has
-   the file open for writing, leave the date with the open file for close()
-   to set again. Returns the number of open files found. */
-static int __utimes_defer(const char *file, const struct DateStamp *ds)
-{
-    const int namesize = 1024;
-    int fd, slots, found = 0;
-    char *name1, *name2;
-    BPTR lock;
-
-    lock = Lock(file, SHARED_LOCK);
-    if (lock == BNULL)
-        return 0;
-
-    name1 = AllocVec(2 * namesize, MEMF_ANY);
-    name2 = name1 + namesize;
-    if (name1 != NULL && NameFromLock(lock, name1, namesize))
-    {
-        slots = __getfdslots();
-        for (fd = 0; fd < slots; fd++)
-        {
-            fdesc *desc = __getfdesc(fd);
-            fcb *fcb;
-
-            if (desc == NULL)
-                continue;
-            fcb = desc->fcb;
-            if ((fcb->privflags & _FCB_ISDIR)
-                || !(fcb->flags & (O_WRONLY | O_RDWR)))
-                continue;
-            if (!NameFromFH(fcb->handle, name2, namesize)
-                || stricmp(name1, name2) != 0)
-                continue;
-
-            if (fcb->closedate == NULL)
-                fcb->closedate = AllocVec(sizeof(struct DateStamp), MEMF_ANY);
-            if (fcb->closedate != NULL)
-            {
-                *fcb->closedate = *ds;
-                found++;
-            }
-        }
-    }
-    FreeVec(name1);
-    UnLock(lock);
-
-    return found;
 }
