@@ -127,7 +127,13 @@
 #define _POSIX_C_SOURCE         199209
 #endif
 
-/* Deal with various X/Open Portability Guides and Single UNIX Spec. */
+/* Deal with various X/Open Portability Guides and Single UNIX Spec.
+ * Not under _GNU_SOURCE: that requests the maximal set (aros/features.h
+ * already established _POSIX_C_SOURCE=200809L from it), and downgrading here
+ * would hide POSIX.1-2008 declarations (e.g. wchar restartable converters,
+ * _l ctype functions) depending purely on which system header got included
+ * first. */
+#ifndef _GNU_SOURCE
 #ifdef _XOPEN_SOURCE
 #if _XOPEN_SOURCE - 0 >= 700
 #define __XSI_VISIBLE           700
@@ -141,6 +147,7 @@
 #define __XSI_VISIBLE           500
 #undef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE         199506
+#endif
 #endif
 #endif
 
