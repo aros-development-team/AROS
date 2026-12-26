@@ -13,26 +13,38 @@
         struct Library *, AsyncIOBase, 12, Asyncio)
 
 /*  FUNCTION
+        Appends one byte to the asynchronous write buffer. When the
+        buffer is full, delegates the operation to WriteAsync().
 
     INPUTS
+        file - Valid AsyncFile opened with MODE_WRITE or MODE_APPEND.
+        ch - Byte to append.
 
     RESULT
+        1 when accepted into the buffered write path, or -1 if an
+        error is detected.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        Acceptance does not guarantee persistence; a pending error may
+        become visible during a later operation or CloseAsync().
 
     SEE ALSO
-
-    INTERNALS
-
-    HISTORY
+        WriteAsync(), WriteLineAsync(), CloseAsync()
 
 *****************************************************************************/
 {
         AROS_LIBFUNC_INIT
+
+	if( !file )
+	{
+		SetIoErr( ERROR_INVALID_LOCK );
+		return( -1 );
+	}
+	if( file->af_ReadMode )
+	{
+		SetIoErr( ERROR_OBJECT_WRONG_TYPE );
+		return( -1 );
+	}
 
 	if( file->af_BytesLeft )
 	{
