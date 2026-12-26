@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: AArch64 modular startup for Raspberry Pi bootstrap
+    Desc: AArch64 bootstrap entry
 */
 
     .section .aros.startup, "ax"
@@ -192,7 +192,9 @@ boot_sync_handler:
     .byte 0
     /* Assemblers do not concatenate adjacent string literals (C does);
      * emit the pieces with .ascii and terminate with .asciz. */
-    .ascii "$VER: arosraspi-aarch64.img v40.46 ("
+    .ascii "$VER: "
+    .ascii BOOT_IMAGE_NAME
+    .ascii " v40.46 ("
     .ascii __DATE__
     .asciz ")"
     .byte 0

@@ -4,16 +4,18 @@ include $(SRCDIR)/config/aros.cfg
 
 USER_INCLUDES := -I$(SRCDIR)/rom/processor
 
+# Each platform supplies ReadMaxFrequencyInformation() and
+# GetCurrentProcessorFrequency() (processor_frequency.c)
+
 FILES := \
     getcpuinfo \
     getcoreinfo \
     processor_init \
-    processor_util \
-    processor_frequency
+    processor_util
 
-#MM- kernel-processor-raspi-aarch64 : includes kernel-mbox-bcm2708-includes
+#MM- kernel-processor-native-aarch64 : includes
 
 %build_archspecific mainmmake=kernel-processor modname=processor maindir=rom/processor \
-    arch=raspi-aarch64 files=$(FILES)
+    arch=native-aarch64 files=$(FILES)
 
 %common

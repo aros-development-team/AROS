@@ -1,10 +1,9 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: GIC-400 (GICv2) per-core setup, SGI IPIs and the routing of shared
-    interrupts for the Pi 4 and Pi 5, which lack the Pi 3's BCM2836 IPI
-    mailboxes. SGIs are IRQs here: group 0 is secure-only, and Disable()
-    masks I and F alike anyway.
+    Desc: GIC-400 (GICv2) driver: dispatch, per-core setup, SGI IPIs and
+    the routing of shared interrupts. SGIs are IRQs here: group 0 is
+    secure-only, and Disable() masks I and F alike anyway.
 */
 
 #include <aros/kernel.h>
@@ -20,25 +19,37 @@
 #include "kernel_debug.h"
 #include "kernel_cpu.h"
 #include "kernel_interrupts.h"
+#include "tls.h"
 #include "io.h"
 
 #include "exec_platform.h"
 
 #include "gic400.h"
+#include "gentimer.h"
 
 #define GICD(o)     (*(volatile uint32_t *)(gic_dist + (o)))
 #define GICC(o)     (*(volatile uint32_t *)(gic_cpuif + (o)))
 
+#define GICD_CTLR       0x000
 #define GICD_ISENABLER  0x100
+#define GICD_ICENABLER  0x180
 #define GICD_IPRIORITYR 0x400
 #define GICD_ITARGETSR  0x800
+#define GICD_ICFGR      0xC00
 #define GICD_SGIR       0xF00
 
-/* INTIDs below this are private to a core (SGIs and PPIs) */
+/* INTIDs below this are private to a core (SGIs and PPIs); at and above
+   it they are shared and need explicit routing and trigger configuration. */
 #define GIC400_FIRST_SPI    32
+/* INTIDs below this are SGIs (IPIs) */
+#define GIC400_FIRST_PPI    16
 
 #define GICC_CTLR   0x000
 #define GICC_PMR    0x004
+#define GICC_IAR    0x00C
+#define GICC_EOIR   0x010
+
+#define GIC400_SPURIOUS 1023
 
 #define GIC400_MAXCPUS  4
 
@@ -75,6 +86,69 @@ void gic400_init_core(void)
     *((volatile uint8_t *)(gic_dist + GICD_IPRIORITYR + GIC400_IPI_SGI)) = 0xA0;
     GICD(GICD_ISENABLER) = 1u << GIC400_IPI_SGI;
 #endif
+}
+
+/* ARMI_InitCore for a GIC platform */
+void gic400_init_cpu(APTR _kernelBase, APTR _sysBase)
+{
+    /* Per-CPU TLS; PrepareExecBase only sets the boot core's */
+    SCHEDQUANTUM_SET(SCHEDQUANTUM_VALUE);
+    SCHEDELAPSED_SET(SCHEDQUANTUM_VALUE);
+
+    gic400_init_core();
+}
+
+void gic400_irq_init(void)
+{
+    /* Distributor + CPU interface: mask everything, then enable, PMR open. */
+    GICD(GICD_CTLR) = 0;
+    GICC(GICC_CTLR) = 0;
+    GICC(GICC_PMR) = 0xF0;
+    GICD(GICD_CTLR) = 1;
+    GICC(GICC_CTLR) = 1;
+}
+
+void gic400_irq_enable_trigger(int irq, int edge)
+{
+    *((volatile uint8_t *)(gic_dist + GICD_IPRIORITYR + irq)) = 0xA0;
+
+    if (irq >= GIC400_FIRST_SPI)
+    {
+        /* A shared interrupt reaches no core until it is targeted at one */
+        uint32_t cfg;
+
+        gic400_irq_route(irq);
+
+        /*
+         * The only read-modify-write of a register shared between
+         * interrupts. Every caller with a shared interrupt comes through
+         * KrnAddIRQHandler(), which holds kb_IntrSpinLock in write mode;
+         * the per-core timer passes a PPI and does not get here. The
+         * priority and target registers are byte accessible and written
+         * whole, the enable registers are write-one. The same lock keeps
+         * the target written above from changing under the enable
+         * (KrnModifyIRQA()).
+         */
+        cfg = GICD(GICD_ICFGR + 4 * (irq / 16));
+        if (edge)
+            cfg |= (2u << ((irq % 16) * 2));
+        else
+            cfg &= ~(2u << ((irq % 16) * 2));
+        GICD(GICD_ICFGR + 4 * (irq / 16)) = cfg;
+    }
+
+    GICD(GICD_ISENABLER + 4 * (irq / 32)) = 1u << (irq % 32);
+}
+
+/* Peripheral lines are level triggered unless a platform says otherwise */
+void gic400_irq_enable(int irq)
+{
+    gic400_irq_enable_trigger(irq, 0);
+}
+
+void gic400_irq_disable(int irq)
+{
+    GICD(GICD_ICENABLER + 4 * (irq / 32)) = 1u << (irq % 32);
 }
 
 /*
@@ -230,4 +304,84 @@ void gic400_handle_ipi(void)
             handle_ipi(msg, gic_ipi_slot[cpu][src].is_Data);
     }
 #endif
+}
+
+/*
+ * A source that is never acknowledged is re-presented as a fresh exception
+ * rather than looping inside one dispatch, so the run length has to be
+ * tracked across calls to be seen at all.
+ *
+ * It is tracked on the core that takes the interrupt. A shared interrupt
+ * is taken where it is targeted, so its run shows on that core, and two
+ * cores do not reset or tear each other's count. No source is recorded
+ * as INTID 0: that is an SGI, which is never counted.
+ */
+struct irq_storm
+{
+    uint32_t        last;
+    unsigned int    repeats;
+    uint64_t        since;
+};
+
+#if defined(__AROSEXEC_SMP__)
+static struct irq_storm irq_storm[AARCH64_MAXCPUS];
+#define IRQ_STORM()     (&irq_storm[GetCPUNumber()])
+#else
+static struct irq_storm irq_storm[1];
+#define IRQ_STORM()     (&irq_storm[0])
+#endif
+
+void gic400_irq_process(void)
+{
+    for (;;)
+    {
+        uint32_t iar = GICC(GICC_IAR);
+        uint32_t intid = iar & 0x3FF;
+        uint64_t now, freq;
+        struct irq_storm *storm;
+
+        if (intid >= GIC400_SPURIOUS)
+            break;
+
+        /* SGIs and the tick bypass krnRunIRQHandlers: the global
+         * KernelBase is still NULL while the secondaries already tick. */
+        if (intid < GIC400_FIRST_PPI)
+            gic400_handle_ipi();
+        else if (intid == GENTIMER_PPI)
+            gentimer_tick();
+        else if (KernelBase)
+            gic400_run_irq(KernelBase, intid);
+
+        GICC(GICC_EOIR) = iar;
+
+        /* SGIs end with the EOI and the tick repeats by design */
+        if (intid < GIC400_FIRST_PPI || intid == GENTIMER_PPI)
+            continue;
+
+        /*
+         * A level-triggered source that nobody acknowledges would be
+         * re-presented forever and wedge the machine. Mask it once it has
+         * proved it is not being cleared. Any other counted interrupt in
+         * between clears the count.
+         */
+        asm volatile("mrs %0, cntpct_el0" : "=r"(now));
+        asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+
+        storm = IRQ_STORM();
+
+        /* Only a burst within 250ms counts, not a merely busy source */
+        if ((intid != storm->last) || (now - storm->since > freq / 4))
+        {
+            storm->last = intid;
+            storm->repeats = 0;
+            storm->since = now;
+        }
+        else if (++storm->repeats > 10000)
+        {
+            gic400_irq_disable(intid);
+            bug("[Kernel] IRQ %u not cleared by its handler, masked\n", intid);
+            storm->repeats = 0;
+            break;
+        }
+    }
 }
