@@ -45,10 +45,9 @@
         per object, with a resolution of one tick (1/50 s); the access time
         is checked but not stored.
 
-        DOS gives a file that was written the date of its close: a date set
-        through a descriptor that is open for writing does not outlast
-        close(). Set it through a descriptor opened for reading, or by name
-        once the file is closed.
+        DOS gives a file that was written the date of its close. Where the
+        descriptor is open for writing, the date is kept with the open file
+        and set again by close().
 
     EXAMPLE
 
@@ -65,7 +64,7 @@
     struct DateStamp ds;
     STRPTR name = NULL;
     ULONG size = 256;
-    int date, result;
+    int date, result, deferred;
 
     if (desc == NULL)
     {
@@ -104,7 +103,8 @@
     }
 
     /* The name is the object itself: no soft link to follow. */
+    deferred = __utimens_defer((const char *)name, &ds);
     result = __utimens_set((const char *)name, &ds, 0);
     FreeVec(name);
-    return result;
+    return (result == 0 || deferred > 0) ? 0 : -1;
 }

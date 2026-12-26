@@ -145,6 +145,28 @@ int main(void)
     TEST((stat(TESTFILE, &st) == 0));
     TEST((st.st_mtime == TIME_A));
 
+    /* a date set while the file is open for writing stays after close(),
+       although DOS gives a written file the date of its close */
+    fd = open(TESTFILE, O_WRONLY | O_APPEND);
+    TEST((fd != -1));
+    TEST((write(fd, "y", 1) == 1));
+    ts[1].tv_sec = TIME_B; ts[1].tv_nsec = 0;
+    TEST((futimens(fd, ts) == 0));
+    TEST((close(fd) == 0));
+    fd = -1;
+    TEST((stat(TESTFILE, &st) == 0));
+    TEST((st.st_mtime == TIME_B));
+
+    fd = open(TESTFILE, O_WRONLY | O_APPEND);
+    TEST((fd != -1));
+    TEST((write(fd, "z", 1) == 1));
+    ts[1].tv_sec = TIME_A; ts[1].tv_nsec = 0;
+    TEST((utimensat(AT_FDCWD, TESTFILE, ts, 0) == 0));
+    TEST((close(fd) == 0));
+    fd = -1;
+    TEST((stat(TESTFILE, &st) == 0));
+    TEST((st.st_mtime == TIME_A));
+
     /* argument checking */
     ts[1].tv_sec = TIME_B; ts[1].tv_nsec = 1000000000L;
     errno = 0;

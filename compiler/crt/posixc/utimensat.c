@@ -92,7 +92,15 @@
     if (apath == NULL)
         result = -1;
     else
+    {
+        /* A soft link itself is never an open file */
+        int deferred = (flags & AT_SYMLINK_NOFOLLOW)
+                     ? 0 : __utimens_defer(apath, &ds);
+
         result = __utimens_set(apath, &ds, !(flags & AT_SYMLINK_NOFOLLOW));
+        if (deferred > 0)
+            result = 0;
+    }
 
     if (!__at_isabsolute(path))
         __at_leave(oldcd, dirlock);

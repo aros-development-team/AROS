@@ -22,4 +22,10 @@ int __utimens_date(const struct timespec times[2], struct DateStamp *ds);
    or -1 with errno set. */
 int __utimens_set(const char *apath, const struct DateStamp *ds, int follow);
 
+/* DOS gives a written file the date of its close. Where this program has
+   the object named by an AROS path open for writing, leaves the date with
+   the open file for close() to set again. Returns the number of open files
+   found. */
+int __utimens_defer(const char *apath, const struct DateStamp *ds);
+
 #endif /* ___UTIMENS_H */
