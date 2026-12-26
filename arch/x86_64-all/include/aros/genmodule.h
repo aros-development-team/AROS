@@ -2,7 +2,7 @@
 #define AROS_X86_64_GENMODULE_H
 
 /*
-    Copyright © 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: genmodule specific definitions for x86_64
@@ -41,6 +41,12 @@
 /* Macro: AROS_GM_RELLIBFUNCSTUB(functionname, libbasename, lvo)
    Same as AROS_GM_LIBFUNCSTUB but finds libbase at an offset in
    the current libbase
+
+   Every argument register is kept across the call to
+   __aros_getoffsettable(), as in __AROS_GM_STACKCALL below: the integer
+   ones, %rax and %xmm0-%xmm7. On a task's first call it sets up the
+   task's storage (task.resource), which may change any of them.
+   After the seven pushes the stack is 16-byte aligned, as the call needs.
 */
 #define __AROS_GM_RELLIBFUNCSTUB(fname, libbasename, lvo) \
     void __ ## fname ## _ ## libbasename ## _relwrapper(void) \
@@ -55,10 +61,28 @@
             "\tpushq %%rcx\n"     \
             "\tpushq %%r8\n"      \
             "\tpushq %%r9\n"      \
+            "\tsubq  $128,%%rsp\n" \
+            "\tmovdqu %%xmm0,0(%%rsp)\n" \
+            "\tmovdqu %%xmm1,16(%%rsp)\n" \
+            "\tmovdqu %%xmm2,32(%%rsp)\n" \
+            "\tmovdqu %%xmm3,48(%%rsp)\n" \
+            "\tmovdqu %%xmm4,64(%%rsp)\n" \
+            "\tmovdqu %%xmm5,80(%%rsp)\n" \
+            "\tmovdqu %%xmm6,96(%%rsp)\n" \
+            "\tmovdqu %%xmm7,112(%%rsp)\n" \
             "\tmovabsq $__aros_getoffsettable,%%r11\n" \
             "\tcall *%%r11\n" \
             "\taddq __aros_rellib_offset_" #libbasename "(%%rip), %%rax\n" \
             "\tmovq (%%rax),%%r11\n" \
+            "\tmovdqu 0(%%rsp),%%xmm0\n" \
+            "\tmovdqu 16(%%rsp),%%xmm1\n" \
+            "\tmovdqu 32(%%rsp),%%xmm2\n" \
+            "\tmovdqu 48(%%rsp),%%xmm3\n" \
+            "\tmovdqu 64(%%rsp),%%xmm4\n" \
+            "\tmovdqu 80(%%rsp),%%xmm5\n" \
+            "\tmovdqu 96(%%rsp),%%xmm6\n" \
+            "\tmovdqu 112(%%rsp),%%xmm7\n" \
+            "\taddq  $128,%%rsp\n" \
             "\tpopq %%r9\n"      \
             "\tpopq %%r8\n"      \
             "\tpopq %%rcx\n"     \
@@ -90,6 +114,13 @@
  * caller to a stack function will have passed in
  * the base in %r11, since the caller will
  * have used the AROS_LIBFUNCSTUB() macro.
+ *
+ * Every argument register is kept across the call to
+ * __aros_setoffsettable(): the integer ones, %rax (the vector register
+ * count of a variadic call) and %xmm0-%xmm7, which carry floating-point
+ * arguments. The callee may change any of them (they are caller-saved),
+ * and does when it sets up the caller's task storage (task.resource).
+ * After the seven pushes the stack is 16-byte aligned, as the call needs.
  */
 
 #define __GM_STRINGIZE(x) #x
@@ -106,9 +137,27 @@
             "\tpushq %%rcx\n"     \
             "\tpushq %%r8\n"      \
             "\tpushq %%r9\n"      \
+            "\tsubq  $128,%%rsp\n" \
+            "\tmovdqu %%xmm0,0(%%rsp)\n" \
+            "\tmovdqu %%xmm1,16(%%rsp)\n" \
+            "\tmovdqu %%xmm2,32(%%rsp)\n" \
+            "\tmovdqu %%xmm3,48(%%rsp)\n" \
+            "\tmovdqu %%xmm4,64(%%rsp)\n" \
+            "\tmovdqu %%xmm5,80(%%rsp)\n" \
+            "\tmovdqu %%xmm6,96(%%rsp)\n" \
+            "\tmovdqu %%xmm7,112(%%rsp)\n" \
             "\tmovq  %%r11,%%rdi\n" \
             "\tmovabsq $__aros_setoffsettable,%%r11\n" \
             "\tcall *%%r11\n" \
+            "\tmovdqu 0(%%rsp),%%xmm0\n" \
+            "\tmovdqu 16(%%rsp),%%xmm1\n" \
+            "\tmovdqu 32(%%rsp),%%xmm2\n" \
+            "\tmovdqu 48(%%rsp),%%xmm3\n" \
+            "\tmovdqu 64(%%rsp),%%xmm4\n" \
+            "\tmovdqu 80(%%rsp),%%xmm5\n" \
+            "\tmovdqu 96(%%rsp),%%xmm6\n" \
+            "\tmovdqu 112(%%rsp),%%xmm7\n" \
+            "\taddq  $128,%%rsp\n" \
             "\tpopq %%r9\n"      \
             "\tpopq %%r8\n"      \
             "\tpopq %%rcx\n"     \
