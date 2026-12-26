@@ -24,6 +24,7 @@
 
 #define CELL_EXTRAWIDTH 6
 #define CELL_EXTRAHEIGHT 4
+#define GRID_PADDING 2
 
 static STRPTR def_daylabels[] =
 {
@@ -596,10 +597,10 @@ IPTR Calendar__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg
 
     DoSuperMethodA(cl, obj, (Msg)msg);
     
-    msg->MinMaxInfo->MinWidth  += data->cellwidth * 7 + 2;
-    msg->MinMaxInfo->MinHeight += data->cellheight * 7 + 1;
-    msg->MinMaxInfo->DefWidth  += data->cellwidth * 7 + 2;
-    msg->MinMaxInfo->DefHeight += data->cellheight * 7 + 1;
+    msg->MinMaxInfo->MinWidth  += data->base_cellwidth * 7 + 2 * GRID_PADDING;
+    msg->MinMaxInfo->MinHeight += data->base_cellheight * 7 + 2 * GRID_PADDING;
+    msg->MinMaxInfo->DefWidth  += data->base_cellwidth * 7 + 2 * GRID_PADDING;
+    msg->MinMaxInfo->DefHeight += data->base_cellheight * 7 + 2 * GRID_PADDING;
     msg->MinMaxInfo->MaxWidth   = MUI_MAXMAX;
     msg->MinMaxInfo->MaxHeight  = MUI_MAXMAX;
     
@@ -608,189 +609,142 @@ IPTR Calendar__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg
 }
 
 
+/* The same centered grid origin is used for painting and hit-testing. */
+static void Calendar_GridOrigin(Object *obj, struct Calendar_DATA *data,
+    WORD *x, WORD *y)
+{
+    *x = (_mwidth(obj) - data->cellwidth * 7) / 2;
+    *y = (_mheight(obj) - data->cellheight * 7) / 2;
+}
+
 /*
- * Draw and cache month-grid dimensions; suppress drawing for
- * degenerate geometry, leaving an empty Area background.
+ * Draw a flat month grid using the Window's Zune pens. A day-only update
+ * repaints the previous and current cells; full draws repaint every cell.
  */
 IPTR Calendar__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 {
     struct Calendar_DATA *data = INST_DATA(cl, obj);
-    struct Region       *region;
-    struct Rectangle     rect;
-    APTR                 clip = NULL;
-    WORD                 x, y, offx, offy, day, mdays;
+    WORD x, y, offx, offy, day, mdays;
+    WORD oldwidth = data->cellwidth, oldheight = data->cellheight;
+    BOOL dayupdate;
+
+    DoSuperMethodA(cl, obj, (Msg)msg);
 
     if (data->base_cellwidth <= 0 || data->base_cellheight <= 0 ||
-        _mwidth(obj) < 9 || _mheight(obj) < 8)
+        _mwidth(obj) < 7 + 2 * GRID_PADDING ||
+        _mheight(obj) < 7 + 2 * GRID_PADDING)
     {
         data->cellwidth = 0;
         data->cellheight = 0;
-        DoSuperMethodA(cl, obj, (Msg)msg);
         return 0;
     }
 
-    x = (_mwidth(obj) - 2) / 7;
-    y = x * data->base_cellheight / data->base_cellwidth;
-    
-    data->cellheight = (_mheight(obj) - 1) / 7;
-    data->cellwidth = data->cellheight * data->base_cellwidth / data->base_cellheight;
-    
-    if ((data->cellwidth > x) || (data->cellheight > y))
-    {
-        data->cellwidth = x;
-        data->cellheight = y;
-    }
+    /* Distribute spare space independently along the two axes. */
+    data->cellwidth = (_mwidth(obj) - 2 * GRID_PADDING) / 7;
+    data->cellheight = (_mheight(obj) - 2 * GRID_PADDING) / 7;
 
     if (data->cellwidth <= 0 || data->cellheight <= 0)
     {
         data->cellwidth = 0;
         data->cellheight = 0;
-        DoSuperMethodA(cl, obj, (Msg)msg);
         return 0;
     }
 
-    offx = _mleft(obj) + (_mwidth(obj) - data->cellwidth * 7 - 2) / 2 + 1;
-    offy = _mtop(obj) + (_mheight(obj) - data->cellheight * 7 - 1) / 2;
-    
-    region = NewRegion();
-    if (region)
-    {
-        rect.MinX = _left(obj);
-        rect.MinY = _top(obj);
-        rect.MaxX = _right(obj);
-        rect.MaxY = _bottom(obj);
-        
-        OrRectRegion(region, &rect);
-        
-        rect.MinX = offx - 1;
-        rect.MinY = offy;
-        rect.MaxX = offx + data->cellwidth * 7;
-        rect.MaxY = offy + data->cellheight * 7;
-        
-        ClearRectRegion(region, &rect);
-        
-        clip = MUI_AddClipRegion(muiRenderInfo(obj), region);
-    }
-    
-    DoSuperMethodA(cl, obj, (Msg)msg);
-
-    if (region)
-    {
-        MUI_RemoveClipRegion(muiRenderInfo(obj), clip);
-    }
-   
     if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE))) return 0;
-        
+
+    Calendar_GridOrigin(obj, data, &offx, &offy);
+    offx += _mleft(obj);
+    offy += _mtop(obj);
+
     data->mwday =
         (data->clockdata.wday - (data->clockdata.mday - 1) % 7 + 7) % 7;
-    
     mdays = NumMonthDays(&data->clockdata);
+    day = data->firstweekday - data->mwday + 1;
+    if (day > 1) day -= 7;
 
-    //kprintf("actdate = %d.%d.%d  wday = %d\n", data->clockdata.mday, data->clockdata.month, data->clockdata.year, data->clockdata.wday);
+    dayupdate = !(msg->flags & MADF_DRAWOBJECT) && data->old_mday &&
+        oldwidth == data->cellwidth && oldheight == data->cellheight;
 
-    //kprintf("mwday = %d  mdays = %d\n", data->mwday, mdays);
-    
-    day = data->firstweekday - data->mwday + 1 - 7;
-    if (day > -6) day -= 7;
-        
     SetFont(_rp(obj), _font(obj));
     SetDrMd(_rp(obj), JAM1);
-    
-    if (!(msg->flags & MADF_DRAWUPDATE))
-    {
-        SetAPen(_rp(obj), _dri(obj)->dri_Pens[SHADOWPEN]);
-        Move(_rp(obj), offx - 1,
-                       offy);
-        Draw(_rp(obj), offx - 1,
-                       offy + data->cellheight * 7);
-        Draw(_rp(obj), offx +  data->cellwidth * 7,
-                       offy + data->cellheight * 7);
-        Draw(_rp(obj), offx + data->cellwidth * 7,
-                       offy);
-    }
-    
-    for(y = 0; y < 7; y++)
-    {
-        if (!y && (msg->flags & MADF_DRAWUPDATE))
-        {
-            day += 7;
-            continue;
-        }
-        
-        for(x = 0; x < 7; x++)
-        {
-            CONST_STRPTR text;
-            UBYTE buf[7];
-            
-            if (data->old_mday && (day != data->old_mday) && (day != data->clockdata.mday))
-            {
-                day++;
-                continue;
-            }
-            
-            text = NULL;
-            if (day == data->clockdata.mday)
-            {
-                SetAPen(_rp(obj), _pens(obj)[MPEN_FILL]);
-            }
-            else
-            {
-                SetAPen(_rp(obj), _dri(obj)->dri_Pens[y ? SHINEPEN : SHADOWPEN]);
-            }
-            
-            RectFill(_rp(obj), x * data->cellwidth + 1 + offx,
-                               y * data->cellheight + 1 + offy,
-                               x * data->cellwidth + data->cellwidth - 2 + offx,
-                               y * data->cellheight + data->cellheight - 2 + offy);
-                               
-            SetAPen(_rp(obj), _dri(obj)->dri_Pens[SHADOWPEN]);
-            Move(_rp(obj), x * data->cellwidth + offx,
-                           y * data->cellheight + offy);
-            Draw(_rp(obj), x * data->cellwidth + data->cellwidth - 1 + offx,
-                           y * data->cellheight + offy);
-            Draw(_rp(obj), x * data->cellwidth + data->cellwidth - 1 + offx,
-                           y * data->cellheight + data->cellheight - 1 + offy);
-            Draw(_rp(obj), x * data->cellwidth + offx,
-                           y * data->cellheight + data->cellheight - 1 + offy);
-            Draw(_rp(obj), x * data->cellwidth + offx,
-                           y * data->cellheight + offy);
 
-            if (y > 0)
+    if (!dayupdate)
+    {
+        /* Keep the field aligned with the Area, including the grid padding. */
+        SetAPen(_rp(obj), _pens(obj)[MPEN_BACKGROUND]);
+        RectFill(_rp(obj), _mleft(obj), _mtop(obj),
+            _mleft(obj) + _mwidth(obj) - 1,
+            _mtop(obj) + _mheight(obj) - 1);
+    }
+
+    for (y = 0; y < 7; y++)
+    {
+        if (!y && dayupdate) continue;
+        SetSoftStyle(_rp(obj), y ? FS_NORMAL : FSF_BOLD, AskSoftStyle(_rp(obj)));
+
+        for (x = 0; x < 7; x++)
+        {
+            WORD left = offx + x * data->cellwidth;
+            WORD top = offy + y * data->cellheight;
+            CONST_STRPTR text = NULL;
+            char buf[7];
+            BOOL selected = y && day == data->clockdata.mday;
+
+            if (y)
             {
-                if ((day >= 1) && (day <= mdays))
+                if (dayupdate && day != data->old_mday && !selected)
+                {
+                    day++;
+                    continue;
+                }
+                if (dayupdate)
+                {
+                    SetAPen(_rp(obj), _pens(obj)[MPEN_BACKGROUND]);
+                    RectFill(_rp(obj), left, top, left + data->cellwidth - 1,
+                        top + data->cellheight - 1);
+                }
+                if (selected)
+                {
+                    SetAPen(_rp(obj), _pens(obj)[MPEN_FILL]);
+                    RectFill(_rp(obj), left, top, left + data->cellwidth - 1,
+                        top + data->cellheight - 1);
+                }
+                if (day >= 1 && day <= mdays)
                 {
                     sprintf(buf, "%d", day);
-                    SetSoftStyle(_rp(obj), FS_NORMAL, AskSoftStyle(_rp(obj)));
-                    SetAPen(_rp(obj), _dri(obj)->dri_Pens[day == data->clockdata.mday ? SHADOWPEN : FILLTEXTPEN]);
                     text = buf;
                 }
+                day++;
             }
             else
-            {
-                SetSoftStyle(_rp(obj), FSF_BOLD, AskSoftStyle(_rp(obj)));
-                SetAPen(_rp(obj), _dri(obj)->dri_Pens[SHINEPEN]);
-                
                 text = data->daylabels[(x + data->firstweekday) % 7];
-            }
-            
+
             if (text)
             {
-                WORD tx, ty, tw;
-                
-                tw = TextLength(_rp(obj), text, strlen(text));
-                tx = offx + x * data->cellwidth + (data->cellwidth - tw) / 2;
-                ty = offy + y * data->cellheight + (data->cellheight - _font(obj)->tf_YSize) / 2;
-                
-                Move(_rp(obj), tx, ty + _font(obj)->tf_Baseline);
-                Text(_rp(obj), text, strlen(text));
+                WORD tw = TextLength(_rp(obj), text, strlen(text));
+                WORD height = data->cellheight - (y ? 0 : 1);
+
+                /* Do not draw into adjacent cells at undersized geometry. */
+                if (tw <= data->cellwidth && _font(obj)->tf_YSize <= height)
+                {
+                    SetAPen(_rp(obj), _pens(obj)[selected ? MPEN_SHINE : MPEN_TEXT]);
+                    Move(_rp(obj), left + (data->cellwidth - tw) / 2,
+                        top + (height - _font(obj)->tf_YSize) / 2 + _font(obj)->tf_Baseline);
+                    Text(_rp(obj), text, strlen(text));
+                }
             }
-            
-            day++;
-            
-        } /* for(x = 0; x < 7; x++) */
-        
-    } /* for(y = 0; y < 7; y++) */
-    
+        }
+    }
+
+    if (!dayupdate)
+    {
+        SetAPen(_rp(obj), _pens(obj)[MPEN_HALFSHADOW]);
+        Move(_rp(obj), offx, offy + data->cellheight - 1);
+        Draw(_rp(obj), offx + data->cellwidth * 7 - 1,
+            offy + data->cellheight - 1);
+    }
+    SetSoftStyle(_rp(obj), FS_NORMAL, AskSoftStyle(_rp(obj)));
+
     return 0;
 }
 
@@ -806,8 +760,8 @@ static WORD DayUnderMouse(Object *obj, struct Calendar_DATA *data, struct IntuiM
     if (!imsg || data->cellwidth <= 0 || data->cellheight <= 0)
         return 0;
 
-    offx = (_mwidth(obj) - data->cellwidth * 7 - 2) / 2 + 1;
-    offy = (_mheight(obj) - data->cellheight * 7 - 1) / 2 + data->cellheight;
+    Calendar_GridOrigin(obj, data, &offx, &offy);
+    offy += data->cellheight;
     
     x = imsg->MouseX - _mleft(obj) - offx;
     y = imsg->MouseY - _mtop(obj) - offy;
@@ -941,8 +895,9 @@ IPTR Calendar__MUIM_HandleEvent(Class *cl, Object *obj, struct MUIP_HandleEvent 
             return 0;
         }
 
-        x1 = _mleft(obj) + (_mwidth(obj)  - data->cellwidth  * 7 - 2) / 2 + 1;
-        y1 = _mtop(obj)  + (_mheight(obj) - data->cellheight * 7 - 1) / 2 + data->cellheight;
+        Calendar_GridOrigin(obj, data, &x1, &y1);
+        x1 += _mleft(obj);
+        y1 += _mtop(obj) + data->cellheight;
         x2 = x1 + data->cellwidth * 7 - 1;
         y2 = y1 + data->cellheight * 6 - 1;
         in = _between(x1, msg->imsg->MouseX, x2) &&
