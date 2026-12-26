@@ -2,6 +2,69 @@
     Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
+/******************************************************************************
+
+    NAME
+
+        ScreenGrabber
+
+    SYNOPSIS
+
+        FILE,SCREEN,DELAY/N
+
+    LOCATION
+
+        SYS:Tools
+
+    FUNCTION
+
+        Takes a screenshot of a public screen and saves it as a PNG picture.
+
+        When started from Workbench or without arguments, a window is opened
+        in which the screen can be selected. When FILE is given, the
+        screenshot is saved directly without opening the window.
+
+    INPUTS
+
+        FILE    --  name of the picture file. An existing file is
+                    overwritten without a warning.
+        SCREEN  --  name of the public screen (default is the default public
+                    screen)
+        DELAY   --  number of seconds to wait before the screenshot is taken
+                    (default is 0)
+
+    RESULT
+
+        Standard DOS return codes.
+
+    NOTES
+
+        SCREEN and DELAY can only be used together with FILE.
+
+        The screen must already exist when the program is started. It is
+        locked during the delay.
+
+        The picture is always saved in PNG format, regardless of the suffix
+        of the file name. This requires the PNG datatype.
+
+    EXAMPLE
+
+        Save the default public screen:
+
+            ScreenGrabber RAM:shot.png
+
+        Save the Workbench screen after 5 seconds:
+
+            ScreenGrabber RAM:shot.png Workbench DELAY 5
+
+    BUGS
+
+    SEE ALSO
+
+    INTERNALS
+
+******************************************************************************/
+
 //#define DEBUG 1
 
 #include <aros/debug.h>
