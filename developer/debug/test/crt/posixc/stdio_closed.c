@@ -2,6 +2,7 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     Opening a private PosixC base must preserve closed standard descriptors.
+    Writing to such a stream must fail.
 */
 #include <errno.h>
 #include <fcntl.h>
@@ -56,6 +57,16 @@ static void *worker(void *unused)
         error = errno;
         if (result != EOF || error != EBADF)
         { worker_result = 4; break; }
+        if (fd == 0)
+            continue;
+        errno = 0;
+        result = fprintf(streams[fd], "X");
+        error = errno;
+        if (result >= 0 || error != EBADF)
+        {
+            worker_result = 5;
+            break;
+        }
     }
     CloseLibrary((struct Library *)base);
     return NULL;

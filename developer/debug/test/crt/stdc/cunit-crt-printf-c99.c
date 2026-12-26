@@ -12,6 +12,7 @@
     defined in the default "C" locale.
 */
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -212,6 +213,57 @@ void test_swprintf_basic(void)
     CU_ASSERT_TRUE(wcscmp(buf, L"100%") == 0);
 }
 
+/* swprintf() returns a negative value when the output does not fit
+   (C99 7.24.2.3), so a caller can tell it from a complete string. */
+void test_swprintf_overflow(void)
+{
+    wchar_t buf[8];
+
+    CU_ASSERT_EQUAL(swprintf(buf, 8, L"%ls", L"1234567"), 7);
+    CU_ASSERT_TRUE(wcscmp(buf, L"1234567") == 0);
+
+    CU_ASSERT_TRUE(swprintf(buf, 8, L"%ls", L"12345678") < 0);
+    CU_ASSERT_TRUE(wcscmp(buf, L"1234567") == 0);
+
+    CU_ASSERT_TRUE(swprintf(buf, 8, L"%10d", 1) < 0);
+    CU_ASSERT_TRUE(swprintf(buf, 8, L"%-10d", 1) < 0);
+    CU_ASSERT_TRUE(swprintf(buf, 1, L"%d", 1) < 0);
+}
+
+/* Output function that fails after *data characters */
+static int limited_outc(int c, void *data)
+{
+    int *left = data;
+
+    return (*left)-- > 0 ? c : EOF;
+}
+
+static int limited_printf(int limit, const char *format, ...)
+{
+    va_list args;
+    int n;
+
+    va_start(args, format);
+    n = __vcformat(&limit, limited_outc, format, args);
+    va_end(args);
+
+    return n;
+}
+
+/* The printf() family returns a negative value when a write fails
+   (C99 7.19.6.1), wherever in the output that happens. */
+void test_printf_write_error(void)
+{
+    CU_ASSERT_EQUAL(limited_printf(5, "%s", "12345"), 5);
+    CU_ASSERT_TRUE(limited_printf(0, "%s", "12345") < 0);
+    CU_ASSERT_TRUE(limited_printf(4, "%s", "12345") < 0);
+    CU_ASSERT_TRUE(limited_printf(2, "%5d", 1) < 0);
+    CU_ASSERT_TRUE(limited_printf(2, "%-5d", 1) < 0);
+    CU_ASSERT_TRUE(limited_printf(3, "%.3f", 1.5) < 0);
+    CU_ASSERT_TRUE(limited_printf(3, "%ls", L"12345") < 0);
+    CU_ASSERT_TRUE(limited_printf(1, "%%%%") < 0);
+}
+
 /* Wide %ls prints a wchar_t string; wide %s converts a narrow (multibyte)
    string to wide characters. */
 void test_swprintf_strings(void)
@@ -282,6 +334,8 @@ int main(void)
         (NULL == CU_add_test(pSuite, "snprintf_float", test_snprintf_float)) ||
         (NULL == CU_add_test(pSuite, "snprintf_float_rounding", test_snprintf_float_rounding)) ||
         (NULL == CU_add_test(pSuite, "swprintf_basic", test_swprintf_basic)) ||
+        (NULL == CU_add_test(pSuite, "swprintf_overflow", test_swprintf_overflow)) ||
+        (NULL == CU_add_test(pSuite, "printf_write_error", test_printf_write_error)) ||
         (NULL == CU_add_test(pSuite, "swprintf_strings", test_swprintf_strings)) ||
         (NULL == CU_add_test(pSuite, "swprintf_chars", test_swprintf_chars)) ||
         (NULL == CU_add_test(pSuite, "swprintf_float", test_swprintf_float)))
