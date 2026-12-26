@@ -14,7 +14,7 @@
 #include "kernel_cpu.h"
 
 #define KRN_IPICALL
-#define KRN_IPICALL_MAXCPUS     4
+#define KRN_IPICALL_MAXCPUS     AARCH64_MAXCPUS
 /* The queues are set up before exec's allocator can be used */
 #define KRN_IPICALL_STATIC
 
