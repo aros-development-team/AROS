@@ -235,6 +235,9 @@ static const struct special_cmd_descr
     {C_RESET_AUTOSCROLL_MODE, 3, {0x3E, 0x31, 0x6C}}, /* Reset autoscroll mode */
     {C_SET_AUTOWRAP_MODE,     3, {0x3E, 0x37, 0x68}}, /* Set autowrap mode */
     {C_RESET_AUTOWRAP_MODE,   3, {0x3E, 0x37, 0x6C}}, /* Reset autowrap mode */
+    /* Accept M_AWM from include/console.h as well as the existing >7 commands. */
+    {C_SET_AUTOWRAP_MODE,     3, {0x3F, 0x37, 0x68}},
+    {C_RESET_AUTOWRAP_MODE,   3, {0x3F, 0x37, 0x6C}},
     {C_DEVICE_STATUS_REPORT,  2, {0x36, 0x6E}},       /* device status report */
     {C_CURSOR_VISIBLE,        2, {' ', 'p'}},         /* cursor visible */
     {C_CURSOR_VISIBLE,        3, {'1', ' ', 'p'}},    /* cursor visible */
