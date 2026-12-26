@@ -1,0 +1,13 @@
+include $(SRCDIR)/config/aros.cfg
+
+#MM- test : test-datatypeslib
+#MM- test-quick : test-datatypeslib-quick
+#MM test-datatypeslib : includes linklibs
+
+USER_CFLAGS := -Wno-pointer-sign
+
+%build_prog mmake=test-datatypeslib \
+    progname=textmarked targetdir=$(AROS_TESTS)/datatypeslib \
+    files=textmarked
+
+%common
