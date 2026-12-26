@@ -9,6 +9,7 @@ EXEDIR          := $(AROS_TESTS)/dos
 
 FILES := \
     addpart \
+    assigninuse \
     assignlocks \
     auxstartup \
     clicreatenewproc \

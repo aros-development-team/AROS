@@ -90,23 +90,7 @@ static BOOL assign_install(CONST_STRPTR name, struct DosList *newdl, struct DosL
 
     if (dl != NULL)
     {
-        UnLock(dl->dol_Lock);
-
-        if (dl->dol_misc.dol_assign.dol_List != NULL)
-        {
-            struct AssignList *al, *oal;
-
-            for (al = dl->dol_misc.dol_assign.dol_List; al; )
-            {
-                UnLock(al->al_Lock);
-                oal = al;
-                al = al->al_Next;
-                FreeVec(oal);
-            }
-        }
-
-        FreeVec(dl->dol_misc.dol_assign.dol_AssignName);
-        FreeDosEntry(dl);
+        assign_free(dl, DOSBase);
     }
 
     UnLockDosList(LDF_ALL | LDF_WRITE);

@@ -129,21 +129,16 @@ static struct DevProc *deviceproc_internal(struct DosLibrary *DOSBase, CONST_STR
 
         /* if what they passed us is not a multidirectory assign, then there's
          * nothing for us to do */
-        if (dp->dvp_DevNode != NULL &&
-            (dp->dvp_DevNode->dol_Type != DLT_DIRECTORY || !(dp->dvp_Flags & DVPF_ASSIGN))) {
-
-            /* cleanup */
-            if (dp->dvp_Flags & DVPF_UNLOCK)
-                UnLock(dp->dvp_Lock);
-
+        if (!(dp->dvp_Flags & DVPF_ASSIGN))
             goto no_more_entries;
-        }
-
-        /* it's fine, we'll start from here */
-        dl = dp->dvp_DevNode;
 
         /* lock the dos list here, to match the result of the next block */
         LockDosList(LDF_ALL | LDF_READ);
+
+        /* it's fine, we'll start from here. if the assign has been removed
+         * since the previous call, its entry is still there for dp, but has
+         * no further directories */
+        dl = dp->dvp_DevNode;
     }
 
     /* otherwise we need to find a place to start in the doslist based on the
@@ -262,6 +257,13 @@ static struct DevProc *deviceproc_internal(struct DosLibrary *DOSBase, CONST_STR
     /* nonbinding assign. like a late assign, but with no doslist promotion */
     if (dl->dol_Type == DLT_NONBINDING) {
         CONST_STRPTR target = dl->dol_misc.dol_assign.dol_AssignName;
+
+        /* the lock will be the caller's own, but the entry has to be kept
+         * for them, see below */
+        if (!devproc_use(dp, dl, DOSBase)) {
+            err = ERROR_NO_FREE_STORE;
+            goto fail_unlock;
+        }
 
         /*
          * Multi-user: a per-user assign ("Assign T: RAM:T/%u USER") holds
@@ -397,7 +399,15 @@ nonbinding_done:
 
     /* real assigns. first, see if it's just pointing to a single dir */
     if (dp->dvp_Flags != DVPF_ASSIGN) {
-        /* just a plain assign, easy */
+        /* just a plain assign, easy. it can be changed as soon as the dos
+         * list is unlocked, so its lock and entry have to be kept for the
+         * caller until FreeDeviceProc() */
+        if (!devproc_use(dp, dl, DOSBase)) {
+            err = ERROR_NO_FREE_STORE;
+            goto fail_unlock;
+        }
+        devproc_setlock(dp, dl->dol_Lock, DOSBase);
+
         dp->dvp_Port = dl->dol_Task;
         dp->dvp_Lock = dl->dol_Lock;
         dp->dvp_DevNode = dl;
@@ -443,8 +453,11 @@ nonbinding_done:
     dp->dvp_Port = ((struct FileLock *) BADDR(dp->dvp_Lock))->fl_Task;
     dp->dvp_Flags = DVPF_ASSIGN;
     dp->dvp_DevNode = dl;
+    lock = devproc_setlock(dp, dp->dvp_Lock, DOSBase);
 
     UnLockDosList(LDF_READ|LDF_ALL);
+    if (lock != BNULL)
+        UnLock(lock);
     /* phew */
     SetIoErr(0);
     return dp;
@@ -458,7 +471,7 @@ no_more_entries:
 fail_unlock:
     UnLockDosList(LDF_ALL | LDF_READ);
 fail:
-    FreeMem(dp, sizeof(struct DevProc));
+    devproc_free(dp, DOSBase);
     /* without an error of our own, IoErr() is what the failed call left */
     if (err)
         SetIoErr(err);
