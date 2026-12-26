@@ -31,6 +31,8 @@
 #define APPNAME "ScreenGrabber"
 #define VERSION "ScreenGrabber 0.4 (29.06.2006)"
 
+#define DEFAULT_FILENAME "RAM:Screengrabber.png"
+
 #define ARG_TEMPLATE "FILE,SCREEN,DELAY/N"
 
 enum
@@ -502,6 +504,13 @@ BOOL GUIInit()
                                     Child, Hide = MUI_MakeObject(MUIO_Checkmark, "aaaa"),
                                 End,
                             End,
+                            Child, GrabButton = MUI_MakeObject(MUIO_Button, _(MSG_SCREENSHOT)),
+                            Child, Progress = GaugeObject,
+                                GaugeFrame,
+                                MUIA_Gauge_Horiz, TRUE,
+                                MUIA_FixHeight, 8,
+                                MUIA_Gauge_Current, 0,
+                            End,
                             Child, VGroup, GroupFrameT(_(MSG_SAVE_OPTIONS)),
                                 Child, PopaslObject,
                                     ASLFR_DoSaveMode, TRUE,
@@ -510,15 +519,7 @@ BOOL GUIInit()
                                 End,
                                 Child, SaveButton = MUI_MakeObject(MUIO_Button, _(MSG_SAVE_FILE)),
                             End,
-                            Child, Progress = GaugeObject,
-                                GaugeFrame,
-                                MUIA_Gauge_Horiz, TRUE,
-                                MUIA_FixHeight, 8,
-                                MUIA_Gauge_Current, 0,
-                            End,
                         End,
-                    
-                        Child, GrabButton = MUI_MakeObject(MUIO_Button, _(MSG_SCREENSHOT)),
                     End,
                 End, // WindowContents
             End, // WindowObject
@@ -529,6 +530,7 @@ BOOL GUIInit()
         D(bug("app=%p\n",app));
         set(SaveButton, MUIA_Disabled, TRUE);
         set(GrabButton, MUIA_Disabled, TRUE);
+        set(FilenameString, MUIA_String_Contents, DEFAULT_FILENAME);
 
         DoMethod(RefreshButton, MUIM_Notify, MUIA_Pressed, FALSE,
             (IPTR)app, 2, MUIM_CallHook, (IPTR)&refresh_hook);
