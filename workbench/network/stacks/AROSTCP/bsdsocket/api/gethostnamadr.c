@@ -798,6 +798,27 @@ struct hostent *res_gethostbyaddr(UBYTE *addr, int len, int type, struct SocketB
     return anshost;
 }
 
+/* Rebase only offsets within the source array. The two allocations can
+ * be more than INT_MAX apart and do not belong to one C array. */
+static void pack_hostent(struct hoststruct *HS, struct hostent *result,
+                         char *buf, int data_len)
+{
+    int i;
+
+    bcopy(HS->hostbuf, buf, data_len);
+    result->h_name = buf + (HS->host.h_name - HS->hostbuf);
+
+    result->h_aliases = (char **)(buf + data_len);
+    for (i = 0; HS->host_aliases[i]; i++)
+        result->h_aliases[i] = buf + (HS->host_aliases[i] - HS->hostbuf);
+    result->h_aliases[i++] = NULL;
+
+    result->h_addr_list = result->h_aliases + i;
+    for (i = 0; HS->h_addr_ptrs[i]; i++)
+        result->h_addr_list[i] = buf + (HS->h_addr_ptrs[i] - HS->hostbuf);
+    result->h_addr_list[i] = NULL;
+}
+
 static struct hostent *makehostent(struct SocketBase *libPtr,
                                    struct hoststruct *HS,
                                    char *ptr)
@@ -816,31 +837,7 @@ static struct hostent *makehostent(struct SocketBase *libPtr,
         writeErrnoValue(libPtr, ENOMEM);
         return NULL;
     }
-    /*
-     * copy ent data to user buffer (pointers will be set later)
-     */
-    bcopy(HS->hostbuf, (caddr_t)(HOSTENT + 1), i);
-
-    /*
-     * how much to add to old pointers
-     */
-    n = (caddr_t)HOSTENT + sizeof(struct hostent) - (caddr_t)&HS->hostbuf;
-
-    /*
-     * fill vital fields in user hostent structure
-     */
-    HOSTENT->h_name = HS->host.h_name + n;
-
-    HOSTENT->h_aliases = (char **)((char *)(HOSTENT + 1) + i);
-    for(i = 0; HS->host_aliases[i]; i++)
-        HOSTENT->h_aliases[i] = HS->host_aliases[i] + n;
-    HOSTENT->h_aliases[i++] = NULL;
-
-    HOSTENT->h_addr_list = HOSTENT->h_aliases + i;
-    for(i = 0; HS->h_addr_ptrs[i]; i++)
-        HOSTENT->h_addr_list[i] = HS->h_addr_ptrs[i] + n;
-    HOSTENT->h_addr_list[i] = NULL;
-
+    pack_hostent(HS, HOSTENT, (char *)(HOSTENT + 1), i);
     return HOSTENT;
 }
 
@@ -852,8 +849,7 @@ static int
 makehostent_r(struct hoststruct *HS, char *ptr,
               struct hostent *result, char *buf, LONG buflen)
 {
-    int i, data_len, total;
-    long offset;
+    int data_len, total;
 
     /* data_len = aligned size of string/address data in hostbuf */
     data_len = (caddr_t)ALIGN(ptr) - (caddr_t)&HS->hostbuf;
@@ -866,24 +862,7 @@ makehostent_r(struct hoststruct *HS, char *ptr,
     if (total > buflen)
         return ERANGE;
 
-    /* Copy string/address data into buf */
-    bcopy(HS->hostbuf, buf, data_len);
-
-    /* Pointer adjustment: buf base vs HS->hostbuf base */
-    offset = (caddr_t)buf - (caddr_t)&HS->hostbuf;
-
-    result->h_name = HS->host.h_name + offset;
-
-    result->h_aliases = (char **)(buf + data_len);
-    for (i = 0; HS->host_aliases[i]; i++)
-        result->h_aliases[i] = HS->host_aliases[i] + offset;
-    result->h_aliases[i++] = NULL;
-
-    result->h_addr_list = result->h_aliases + i;
-    for (i = 0; HS->h_addr_ptrs[i]; i++)
-        result->h_addr_list[i] = HS->h_addr_ptrs[i] + offset;
-    result->h_addr_list[i] = NULL;
-
+    pack_hostent(HS, result, buf, data_len);
     return 0;
 }
 
