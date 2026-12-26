@@ -92,7 +92,7 @@
 #include "locale.h"
 
 #define APPNAME "ScreenGrabber"
-#define VERSION "ScreenGrabber 0.4 (29.06.2006)"
+#define VERSION "ScreenGrabber 0.5 (26.12.2026)"
 
 #define DEFAULT_FILENAME "RAM:Screengrabber.png"
 
@@ -106,7 +106,7 @@ enum
     ARG_COUNT
 };
 
-static const char version[] __attribute__((used)) = "$VER: " VERSION " \xA9 2006 AROS Dev Team";
+static const char version[] __attribute__((used)) = "$VER: " VERSION " \xA9 2026 AROS Dev Team";
 
 static Object *app, *MainWindow, *ScreenList, *FilenameString, *SaveButton, *RefreshButton, *GrabButton;
 static Object *Size, *Title, *DefTitle, *Pause, *Hide, *Progress;
@@ -498,7 +498,7 @@ BOOL GUIInit()
     app = ApplicationObject,
             MUIA_Application_Title, (IPTR)APPNAME,
             MUIA_Application_Version, (IPTR)VERSION,
-            MUIA_Application_Copyright, (IPTR)"\xA9 2004-2006, The AROS Development Team",
+            MUIA_Application_Copyright, (IPTR)"\xA9 2004-2026, The AROS Development Team",
             MUIA_Application_Author, (IPTR)"Michal Schulz",
             MUIA_Application_Description, _(MSG_WINDOW_TITLE),
         disko ? MUIA_Application_DiskObject : TAG_IGNORE, (IPTR)disko,
@@ -683,7 +683,7 @@ int main(int argc, char **argv)
     else
     {
         MUI_Request(NULL, NULL, 0, _(MSG_ERROR_TITLE), _(MSG_GAD_OK), _(MSG_ERR_APP), NULL);
-    result = RETURN_FAIL;
+        result = RETURN_FAIL;
     }
     if (disko) FreeDiskObject(disko);
     return result;
