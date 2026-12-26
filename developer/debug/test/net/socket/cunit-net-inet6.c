@@ -126,7 +126,7 @@ void testV6_V6ONLY(void)
             &val, &len), 0);
         CU_ASSERT(val != 0);
     } else {
-        CU_PASS("IPV6_V6ONLY not supported - skipping");
+        ST_SKIP_PART("IPV6_V6ONLY not supported");
     }
     CloseSocket(s);
 }
@@ -183,7 +183,7 @@ void testV6_DUAL_ACCEPT(void)
 
     l = dual_listener(0, &port);
     if (l < 0) {
-        CU_PASS("IPV6_V6ONLY cannot be cleared - skipping");
+        ST_SKIP("IPV6_V6ONLY cannot be cleared");
         return;
     }
 
@@ -269,7 +269,7 @@ void testV6_HOPS(void)
             &val, &len), 0);
         CU_ASSERT_EQUAL(val, 47);
     } else {
-        CU_PASS("IPV6_UNICAST_HOPS not supported - skipping");
+        ST_SKIP_PART("IPV6_UNICAST_HOPS not supported");
     }
     CloseSocket(s);
 }

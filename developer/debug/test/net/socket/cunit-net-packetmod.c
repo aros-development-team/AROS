@@ -102,7 +102,8 @@ static int packet_down_or_say(void)
     LONG r = packet_down();
 
     if (r != 0 && r != ENOENT) {
-        printf("\n    the packet services are in use here (error %ld): not tested", (long)r);
+        printf("\n    error %ld", (long)r);
+        ST_SKIP("the packet services are in use here");
         return 0;
     }
     CU_ASSERT_FALSE(packet_running());

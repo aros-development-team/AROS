@@ -39,7 +39,7 @@ static int ready;
 #define SILENT      "fe80::4d54:71"     /* never answers */
 static const u_char probed_mac[6] = { 0x02, 0x00, 0x4d, 0x54, 0x00, 0x70 };
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* -------------------------------------------------------------- capture */
 

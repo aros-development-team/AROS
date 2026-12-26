@@ -70,6 +70,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-sblock \
     cunit-net-scope6 \
     cunit-net-sendto6 \
+    cunit-net-skip \
     cunit-net-slaac6 \
     cunit-net-slaaclife \
     cunit-net-socket \

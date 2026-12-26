@@ -111,7 +111,7 @@ static void testTCP(void)
     int l = socket(AF_INET, SOCK_STREAM, 0), c = socket(AF_INET, SOCK_STREAM, 0);
 
     if (MiamiBase == NULL) {
-        CU_PASS("no miami.library - skipping");
+        ST_SKIP("no miami.library");
     } else if (l >= 0 && c >= 0 && bind(l, (struct sockaddr *)&ss, len) == 0 &&
                listen(l, 1) == 0 && getsockname(l, (struct sockaddr *)&ss, &len) == 0 &&
                connect(c, (struct sockaddr *)&ss, len) == 0 && sock_wait(l, 0, 5) > 0) {

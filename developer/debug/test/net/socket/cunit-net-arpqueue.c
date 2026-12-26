@@ -149,7 +149,7 @@ static void watch(struct in_addr addr, int ticks, int *requests, int *replied,
     }
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 
@@ -168,7 +168,7 @@ void testARPQ_FRAGMENTS(void)
     CU_ASSERT_EQUAL(send_to(peer, BIG), BIG);
     watch(peer, 20, &requests, &replied, &frags, &bytes, &last);
     if (!requests || !replied) {
-        CU_PASS("the neighbour did not answer ARP - skipping");
+        ST_SKIP("the neighbour did not answer ARP");
         return;
     }
     CU_ASSERT_EQUAL(frags, 3);

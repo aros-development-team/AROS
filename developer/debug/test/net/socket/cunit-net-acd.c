@@ -28,7 +28,7 @@ static const char *ifname = "eth0";
 static struct in_addr ifaddr4;          /* the interface's own address */
 static int ready;
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no IPv4 address on the interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no IPv4 address on the interface"); return; } } while (0)
 
 static int ipctl(int leaf, LONG *val, LONG *nval)
 {

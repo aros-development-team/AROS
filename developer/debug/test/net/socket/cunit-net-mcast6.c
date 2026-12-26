@@ -157,7 +157,7 @@ static int got_hlim(int s, const char *msg, int secs)
     return -1;
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no multicast interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no multicast interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

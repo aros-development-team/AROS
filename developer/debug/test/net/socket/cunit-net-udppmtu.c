@@ -48,8 +48,8 @@ static long bpf = -1;
 
 #define ROUNDUP(a) ((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
 
-#define NEED6() do { if (!ready6) { CU_PASS("no IPv6 interface - skipping"); return; } } while (0)
-#define NEED4() do { if (!ready4) { CU_PASS("no IPv4 interface - skipping"); return; } } while (0)
+#define NEED6() do { if (!ready6) { ST_SKIP("no IPv6 interface"); return; } } while (0)
+#define NEED4() do { if (!ready4) { ST_SKIP("no IPv4 interface"); return; } } while (0)
 
 static void sa6(struct sockaddr_in6 *a, const char *addr, unsigned short port)
 {
@@ -470,7 +470,7 @@ void testUDPPMTU_V6_MINMTU(void)
     int s;
     NEED6();
     if (bpf < 0) {
-        CU_PASS("no BPF - skipping");
+        ST_SKIP("no BPF");
         return;
     }
     s = socket(AF_INET6, SOCK_DGRAM, 0);
@@ -508,6 +508,7 @@ void testUDPPMTU_V4_DONTFRAG(void)
 
     /* DF on the wire, to the neighbour */
     if (bpf < 0) {
+        ST_SKIP_PART("no BPF");
         CloseSocket(s);
         return;
     }
@@ -538,7 +539,7 @@ void testUDPPMTU_V4_DONTFRAG(void)
     }
     CloseSocket(s);
     if (!seen) {
-        CU_PASS("no datagram seen (the neighbour did not answer ARP) - skipping");
+        ST_SKIP_PART("no datagram seen (the neighbour did not answer ARP)");
         return;
     }
     CU_ASSERT(df);

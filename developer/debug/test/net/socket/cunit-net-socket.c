@@ -252,7 +252,7 @@ void testLOOPBACK_ECHO(void)
 
     len = st_loopback(FAM, &sa, 0);
     if (bind(ls, (struct sockaddr *)&sa, len) != 0) {
-        CU_PASS("loopback bind failed - loopback not configured, skipping");
+        ST_SKIP("loopback bind failed - loopback not configured");
         CloseSocket(ls);
         return;
     }
@@ -272,7 +272,7 @@ void testLOOPBACK_ECHO(void)
     len = st_loopback(FAM, &da, st_port(&sa));
     r = connect(cs, (struct sockaddr *)&da, len);
     if (r != 0 && Errno() != EINPROGRESS) {
-        CU_PASS("loopback connect failed - skipping");
+        ST_SKIP("loopback connect failed");
         CloseSocket(cs);
         CloseSocket(ls);
         return;
@@ -280,7 +280,7 @@ void testLOOPBACK_ECHO(void)
 
     /* Listener should become readable once the handshake completes. */
     if (waitfd(ls, 0, 3) <= 0) {
-        CU_PASS("no inbound connection - loopback unavailable, skipping");
+        ST_SKIP("no inbound connection - loopback unavailable");
         CloseSocket(cs);
         CloseSocket(ls);
         return;
