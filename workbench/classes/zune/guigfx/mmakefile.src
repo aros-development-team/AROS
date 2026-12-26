@@ -1,0 +1,22 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+USER_CFLAGS := $(PARANOIA_CFLAGS)
+USER_LDFLAGS := -static
+
+FILES         := guigfx guigfx_core zk_picture zk_picture_bitmap zk_picture_core zk_resample_rect
+INCLUDE_FILES := Guigfx_mcc.h
+
+#MM- workbench-classes-zune : workbench-classes-zune-guigfx
+#MM  workbench-classes-zune-guigfx : includes
+
+%build_module \
+    mmake=workbench-classes-zune-guigfx \
+    modname=Guigfx modtype=mcc \
+    conffile=guigfx.conf uselibs=stdc
+
+%copy_includes path=mui
+
+%common
+%include_deps

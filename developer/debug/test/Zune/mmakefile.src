@@ -3,6 +3,8 @@
 
 include $(SRCDIR)/config/aros.cfg
 
+#MM- test-zune : workbench-classes-zune-guigfx
+
 FILES  := test             \
           virttest         \
           gradient         \
@@ -10,6 +12,7 @@ FILES  := test             \
           dirlist          \
           disable          \
           disabledgroup    \
+          guigfx           \
           dtpic            \
           font             \
           string           \
