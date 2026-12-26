@@ -305,6 +305,7 @@ void dispatch_events()
 	extern ULONG sigmainwnd, swinsig;
 	extern UBYTE record;
 	BYTE  scrolldisp=0, state=0, cnt=0, mark=0, quit = 0;
+	Project close_pressed = NULL;
 
 	while( quit == 0 )
 	{
@@ -313,12 +314,12 @@ void dispatch_events()
 
 /*		if(sigrcvd & SIGBREAKF_CTRL_C) break;
 
-		else */ if(sigrcvd & sigport) { handle_port(); continue; }
+		else */ if(sigrcvd & sigport) { close_pressed = NULL; handle_port(); continue; }
 #ifdef __AROS__
-		else if(sigappicon && (sigrcvd & sigappicon)) { handle_appicon(); continue; }
+		else if(sigappicon && (sigrcvd & sigappicon)) { close_pressed = NULL; handle_appicon(); continue; }
 #endif
 
-		else if(sigrcvd & swinsig) { handle_search(); continue; }
+		else if(sigrcvd & swinsig) { close_pressed = NULL; handle_search(); continue; }
 
 		/* Collect messages posted to the window port */
 		while( ( msg = (struct IntuiMessage *) GetMsg(Wnd->UserPort) ) )
@@ -326,6 +327,10 @@ void dispatch_events()
 			/* Copy the entire message into the buffer */
 			CopyMemQuick(msg, &msgbuf, sizeof(msgbuf));
 			ReplyMsg( (struct Message *) msg );
+
+			/* A non-pointer action can change the project list or window. */
+			if(msgbuf.Class != IDCMP_MOUSEBUTTONS && msgbuf.Class != IDCMP_MOUSEMOVE &&
+			   msgbuf.Class != IDCMP_INTUITICKS) close_pressed = NULL;
 
 			switch( msgbuf.Class )
 			{
@@ -342,18 +347,28 @@ void dispatch_events()
 					if(err_time == 0) err_time = msgbuf.Seconds;
 					if(err_time && msgbuf.Seconds-err_time>4) StopError(Wnd);
 					break;
+				case IDCMP_ACTIVEWINDOW:
+					panel_hover_at(edit, Wnd->MouseX, Wnd->MouseY);
+					break;
+				case IDCMP_INACTIVEWINDOW:
+					panel_hover_at(edit, -1, -1);
+					break;
 				case IDCMP_MOUSEBUTTONS:
 					/* Click somewhere in the text */
 					switch( msgbuf.Code )
 					{
 						case SELECTDOWN:
+							close_pressed = panel_close_at(edit, msgbuf.MouseX, msgbuf.MouseY);
+							if(close_pressed) break;
 							/* Click over the project bar ? */
 							if(msgbuf.MouseY < gui.top)
 							{
 								edit = select_panel(edit, msgbuf.MouseX);
+								panel_hover_at(edit, msgbuf.MouseX, msgbuf.MouseY);
 								break;
 							}
 
+							panel_hover_at(edit, -1, -1);
 							click(edit, msgbuf.MouseX, msgbuf.MouseY, FALSE);
 
 							/* Shift-click to use columnar selection */
@@ -361,6 +376,14 @@ void dispatch_events()
 								mark=TRUE;
 							break;
 						case SELECTUP:
+							if(close_pressed)
+							{
+								Project p = close_pressed;
+								close_pressed = NULL;
+								if(p == panel_close_at(edit, msgbuf.MouseX, msgbuf.MouseY))
+									close_panel(p);
+								break;
+							}
 							if(mark) unclick(edit);
 							mark=FALSE; scrolldisp=0; break;
 					}
@@ -384,8 +407,9 @@ void dispatch_events()
 					break;
 				case IDCMP_MOUSEMOVE:
 					if(mark) scrolldisp=2;
-					else
-						if(Prop->scroller.Flags & GFLG_SELECTED) scrolldisp=1;
+					else if(Prop->scroller.Flags & GFLG_SELECTED) scrolldisp=1;
+					else panel_hover_at(edit, msgbuf.MouseX, msgbuf.MouseY);
+					if(mark || scrolldisp == 1) panel_hover_at(edit, -1, -1);
 					break;
 				case IDCMP_MENUPICK:
 				{	struct MenuItem * Item;

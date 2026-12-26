@@ -93,6 +93,10 @@ void    unset_modif_mark  (Project, char showmodif);		/* Unset modification flag
 void    update_panel_name (Project);							/* Change name of ectiv project */
 void    insert_file       (Project);
 
+/* Project bar input. Coordinates are relative to the editor window. */
+void panel_hover_at(Project active, WORD x, WORD y);
+Project panel_close_at(Project active, WORD x, WORD y);
+
 /** Special values for select_panel **/
 #define	NEXT_PROJECT				 0x7FFF
 #define	PREV_PROJECT				-0x7FFF

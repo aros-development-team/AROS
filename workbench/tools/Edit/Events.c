@@ -271,6 +271,35 @@ void handle_kbd(Project p)
 	}
 }
 
+/*** Close one document through the normal save/discard/cancel contract.
+     Closing an inactive tab does not select it or change the editor content. ***/
+void close_panel(Project p)
+{
+	BOOL active = p == edit;
+	Project next = p->prev ? p->prev : p->next;
+
+	if(!close_project(p)) return;
+	FreeVec(p);
+	if(active) edit = next;
+	if(!edit) { cleanup(0,0); return; }
+
+	if(!active && NbProject > 1)
+	{
+		reshape_panel(edit);
+		return;
+	}
+	/* The remaining editor area may have changed height. A paginated
+	   neighbour can fail to load; active_project() removes it on failure. */
+	while(edit)
+	{
+		next = edit->prev ? edit->prev : edit->next;
+		reshape_panel(edit);
+		if(active_project(edit, FALSE)) return;
+		edit = next;
+	}
+	cleanup(0,0);
+}
+
 /*** Handle menu related events ***/
 void handle_menu( LONG MenuID )
 {
@@ -331,21 +360,8 @@ void handle_menu( LONG MenuID )
 			if((edit->state & MODIFIED) && save_project(edit, TRUE, FALSE) == 0)
 				break;
 		case 111:	/* Close project */
-		{	Project new = edit->prev;
-			if(new == NULL) new = edit->next;
-			/* Check if there were modifications */
-			if( close_project(edit) )
-			{
-				/* If there is another opened project, shows it */
-				inv_curs(edit,FALSE); FreeVec(edit);
-				if( new != NULL )
-					reshape_panel(new),
-					active_project(edit = new, FALSE);
-				else
-					/* Otherwise quits */
-					cleanup(0,0);
-			}
-		}	break;
+			close_panel(edit);
+			break;
 		case 112:    /* Quit */
 			/* Modified project not yet saved */
 			inv_curs(edit, FALSE);
