@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 /**********************************************************************/
@@ -112,16 +112,25 @@ typedef struct {
 
 typedef my_source_mgr * my_src_ptr;
 
+/* Refill the decoder source manager from its borrowed DOS stream.
+ * Report JERR_FILE_READ for a negative or oversized read count.
+ * Report JERR_INPUT_EMPTY for EOF before reading any data; at later EOF,
+ * emit JWRN_JPEG_EOF and supply a synthetic EOI marker. On normal
+ * return, update next_input_byte and bytes_in_buffer and return TRUE.
+ */
 METHODDEF(boolean)
 my_fill_input_buffer (j_decompress_ptr cinfo)
 {
   my_src_ptr src = (my_src_ptr) cinfo->src;
-  size_t nbytes;
+  LONG nbytes;
 
 //  D(bug("jpeg.datatype/my_fill_input_buffer\n"));
   nbytes = Read(MKBADDR(src->infile), src->buffer, INPUT_BUF_SIZE);
 
-  if (nbytes <= 0) {
+  if (nbytes < 0 || nbytes > INPUT_BUF_SIZE)
+    ERREXIT(cinfo, JERR_FILE_READ);
+
+  if (nbytes == 0) {
     if (src->start_of_file)     /* Treat empty input file as fatal error */
       ERREXIT(cinfo, JERR_INPUT_EMPTY);
     WARNMS(cinfo, JWRN_JPEG_EOF);
@@ -132,7 +141,7 @@ my_fill_input_buffer (j_decompress_ptr cinfo)
   }
 
   src->pub.next_input_byte = src->buffer;
-  src->pub.bytes_in_buffer = nbytes;
+  src->pub.bytes_in_buffer = (size_t)nbytes;
   src->start_of_file = FALSE;
 
   return TRUE;
@@ -193,7 +202,19 @@ static void JPEG_Exit(JpegHandleType *jpeghandle, LONG errorcode)
 
 /**************************************************************************************************/
 
-static BOOL LoadJPEG(struct IClass *cl, Object *o)
+/* Load file-backed JPEG data into the picture superclass using the
+ * caller's decompressor storage, which must outlive the setjmp frame.
+ * Accept three-component output with width and height in 1 through 65535;
+ * limit the signed page dimensions to 32767. Reject out-of-range image
+ * dimensions with ERROR_OBJECT_TOO_LARGE. Destroy the
+ * decompressor on a libjpeg error jump, invalid dimensions, unsupported
+ * component count, or failed pixel-array write. Leave the borrowed input
+ * stream open. Return FALSE on reported failure, TRUE on success.
+ * A RAM object with a bitmap header and no source handle also returns
+ * TRUE, but sets IoErr to ERROR_NOT_IMPLEMENTED.
+ */
+static BOOL LoadJPEG(struct IClass *cl, Object *o,
+                     struct jpeg_decompress_struct *cinfo)
 {
     JpegHandleType          *jpeghandle;
     union {
@@ -205,7 +226,6 @@ static BOOL LoadJPEG(struct IClass *cl, Object *o)
     struct BitMapHeader     *bmhd;
     STRPTR                  name;
 
-    struct jpeg_decompress_struct cinfo;
     struct my_error_mgr jerr;
     JSAMPARRAY buffer;          /* Output row buffer */
     int row_stride;             /* physical row width in output buffer */
@@ -242,68 +262,82 @@ static BOOL LoadJPEG(struct IClass *cl, Object *o)
     }
 
     D(bug("jpeg.datatype/LoadJPEG(): Setting error handler\n"));
-    cinfo.err = jpeg_std_error(&jerr.pub);
+    memset(cinfo, 0, sizeof(*cinfo));
+    cinfo->err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = my_error_exit;
     jerr.pub.output_message = my_output_message;
     if (setjmp(jerr.setjmp_buffer)) {
         /* If we get here, the JPEG code has signaled an error.
-         * We need to clean up the JPEG object, close the input file, and return.
+         * Destroy the decompressor and leave the borrowed input file open.
          */
-        jpeg_destroy_decompress(&cinfo);
+        jpeg_destroy_decompress(cinfo);
         JPEG_Exit(jpeghandle, 1);
         return FALSE;
     }
 
     D(bug("jpeg.datatype/LoadJPEG(): Create decompressor\n"));
-    jpeg_create_decompress(&cinfo);
-    jpeg_stdio_src(&cinfo, BADDR(filehandle.bptr));
-    src = (my_src_ptr) cinfo.src;
+    jpeg_create_decompress(cinfo);
+    jpeg_stdio_src(cinfo, BADDR(filehandle.bptr));
+    src = (my_src_ptr) cinfo->src;
     src->pub.fill_input_buffer = my_fill_input_buffer;
     src->pub.skip_input_data = my_skip_input_data;
     
     D(bug("jpeg.datatype/LoadJPEG(): Read Header\n"));
-    (void) jpeg_read_header(&cinfo, TRUE);
+    (void) jpeg_read_header(cinfo, TRUE);
     D(bug("jpeg.datatype/LoadJPEG(): Starting decompression\n"));
-    (void) jpeg_start_decompress(&cinfo);
+    (void) jpeg_start_decompress(cinfo);
+    /* The image dimensions in BitMapHeader are unsigned UWORDs. */
+    if (!cinfo->output_width || !cinfo->output_height ||
+        cinfo->output_width > 0xffff || cinfo->output_height > 0xffff)
+    {
+        jpeg_destroy_decompress(cinfo);
+        JPEG_Exit(jpeghandle, ERROR_OBJECT_TOO_LARGE);
+        return FALSE;
+    }
     /* set BitMapHeader with image size */
-    bmhd->bmh_Width  = bmhd->bmh_PageWidth  = width = cinfo.output_width;
-    bmhd->bmh_Height = bmhd->bmh_PageHeight = height = cinfo.output_height;
+    bmhd->bmh_Width  = width = cinfo->output_width;
+    bmhd->bmh_Height = height = cinfo->output_height;
+    /* Page dimensions are signed WORDs; preserve the full image size. */
+    bmhd->bmh_PageWidth  = width > 0x7fff ? 0x7fff : width;
+    bmhd->bmh_PageHeight = height > 0x7fff ? 0x7fff : height;
     bmhd->bmh_Depth  = 24;
-    D(bug("jpeg.datatype/LoadJPEG(): Size %ld x %ld x %d bit\n", width, height, (int)(cinfo.output_components*8)));
-    if (cinfo.output_components != 3)
+    D(bug("jpeg.datatype/LoadJPEG(): Size %ld x %ld x %d bit\n", width, height, (int)(cinfo->output_components*8)));
+    if (cinfo->output_components != 3)
     {
         D(bug("jpeg.datatype/LoadJPEG(): unsupported colormode\n"));
+        jpeg_destroy_decompress(cinfo);
         JPEG_Exit(jpeghandle, ERROR_NOT_IMPLEMENTED);
         return FALSE;
     }
 
     /* Make a one-row-high sample array that will go away when done with image */
     row_stride = width * 3;
-    buffer = (*cinfo.mem->alloc_sarray)
-                ((j_common_ptr) &cinfo, JPOOL_IMAGE, row_stride, 1);
+    buffer = (*cinfo->mem->alloc_sarray)
+                ((j_common_ptr) cinfo, JPOOL_IMAGE, row_stride, 1);
     
-    /* Here we use the library's state variable cinfo.output_scanline as the
+    /* Here we use the library's state variable cinfo->output_scanline as the
     * loop counter, so that we don't have to keep track ourselves.
     */
-    while (cinfo.output_scanline < height)
+    while (cinfo->output_scanline < height)
     {
         /* jpeg_read_scanlines expects an array of pointers to scanlines.
          * Here the array is only one element long, but you could ask for
          * more than one scanline at a time if that's more convenient.
          */
-        (void) jpeg_read_scanlines(&cinfo, buffer, 1);
-        // D(bug("jpeg.datatype/LoadJPEG(): Copy line %ld\n", (long)cinfo.output_scanline));
+        (void) jpeg_read_scanlines(cinfo, buffer, 1);
+        // D(bug("jpeg.datatype/LoadJPEG(): Copy line %ld\n", (long)cinfo->output_scanline));
         if(!DoSuperMethod(cl, o,
                         PDTM_WRITEPIXELARRAY,           /* Method_ID */
                         (IPTR) buffer[0],               /* PixelData */
                         PBPAFMT_RGB,                    /* PixelFormat */
                         row_stride,                     /* PixelArrayMod (number of bytes per row) */
                         0,                              /* Left edge */
-                        cinfo.output_scanline-1,        /* Top edge */
+                        cinfo->output_scanline-1,        /* Top edge */
                         width,                          /* Width */
                         1))                             /* Height (here: one line) */
         {
             D(bug("jpeg.datatype/LoadJPEG(): WRITEPIXELARRAY failed\n"));
+            jpeg_destroy_decompress(cinfo);
             JPEG_Exit(jpeghandle, ERROR_OBJECT_NOT_FOUND);
             return FALSE;
         }
@@ -311,8 +345,8 @@ static BOOL LoadJPEG(struct IClass *cl, Object *o)
     D(bug("jpeg.datatype/LoadJPEG(): WRITEPIXELARRAY of whole picture done\n"));
     
     D(bug("jpeg.datatype/LoadJPEG(): Clean up\n"));
-    (void) jpeg_finish_decompress(&cinfo);
-    jpeg_destroy_decompress(&cinfo);
+    (void) jpeg_finish_decompress(cinfo);
+    jpeg_destroy_decompress(cinfo);
 
     /* Pass picture size to picture.datatype */
     GetDTAttrs( o, DTA_Name, (IPTR)&name, TAG_DONE );
@@ -509,15 +543,21 @@ static BOOL SaveJPEG(struct IClass *cl, Object *o, struct dtWrite *dtw )
 
 /**************************************************************************************************/
 
+/* Create and load a superclass object. Keep decompressor storage in this
+ * frame so LoadJPEG can destroy the decoder after a libjpeg error jump.
+ * Return the object pointer as IPTR, or zero on failure; dispose a created
+ * object when loading fails. IoErr is not saved across disposal.
+ */
 IPTR JPEG__OM_NEW(Class *cl, Object *o, Msg msg)
 {
     Object *newobj;
+    struct jpeg_decompress_struct cinfo;
     
     D(bug("jpeg.datatype/DT_Dispatcher: Method OM_NEW\n"));
     newobj = (Object *)DoSuperMethodA(cl, o, (Msg)msg);
     if (newobj)
     {
-        if (!LoadJPEG(cl, newobj))
+        if (!LoadJPEG(cl, newobj, &cinfo))
         {
             CoerceMethod(cl, newobj, OM_DISPOSE);
             newobj = NULL;
