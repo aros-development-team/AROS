@@ -56,6 +56,7 @@ TLSKey tlskeys[PTHREAD_KEYS_MAX];
 struct SignalSemaphore tls_sem;
 // serialises lazy initialisation of static mutexes, conditions and rwlocks
 static struct SignalSemaphore init_sem;
+static BOOL init_ready;
 // set once the program exits: remaining threads end without TLS destructors
 volatile BOOL __pthread_exiting;
 
@@ -80,10 +81,10 @@ static pthread_t foreignids;
 // ss_Link.ln_Name marks the semaphore of an initialised mutex, condition or
 // rwlock; static initializers leave it NULL. Lazy initialisation runs under
 // init_sem, so two tasks never initialise one object at once, and the mark
-// is published last, so no CPU sees a half-made semaphore as valid. A fixed
-// value, not an address: every copy of this static library must agree.
+// is published last, so no CPU sees a half-made semaphore as valid. Every
+// copy of this static library sees the same SysBase.
 // The name of a private semaphore is never read.
-#define SEMMARK_VALID ((char *)(IPTR)0x7074686d)
+#define SEMMARK_VALID ((char *)SysBase)
 
 int SemaphoreIsInvalid(struct SignalSemaphore *sem)
 {
@@ -97,13 +98,17 @@ void SemaphorePublish(struct SignalSemaphore *sem)
     __atomic_store_n(&sem->ss_Link.ln_Name, SEMMARK_VALID, __ATOMIC_RELEASE);
 }
 
-// TRUE, holding init_sem, if the caller must initialise the object and then
+// TRUE, holding init_sem once it is set up, if the caller must initialise the object and then
 // call SemaphoreInitDone(). A task finding another one initialising it
 // blocks on init_sem rather than spinning on it.
 int SemaphoreClaimInit(struct SignalSemaphore *sem)
 {
     if (!SemaphoreIsInvalid(sem))
         return FALSE;
+
+    // before __pthread_Init_Func() no other pthread exists
+    if (!init_ready)
+        return TRUE;
 
     ObtainSemaphore(&init_sem);
     if (!SemaphoreIsInvalid(sem))
@@ -116,7 +121,8 @@ int SemaphoreClaimInit(struct SignalSemaphore *sem)
 
 void SemaphoreInitDone(void)
 {
-    ReleaseSemaphore(&init_sem);
+    if (init_ready)
+        ReleaseSemaphore(&init_sem);
 }
 
 int SemaphoreIsMine(struct SignalSemaphore *sem)
@@ -2802,6 +2808,7 @@ int __pthread_Init_Func(void)
     InitSemaphore(&thread_sem);
     InitSemaphore(&tls_sem);
     InitSemaphore(&init_sem);
+    init_ready = TRUE;
 
     // reserve ID 0 for the main thread
     ThreadInfo *inf = &mainthread;
