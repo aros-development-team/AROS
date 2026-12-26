@@ -104,7 +104,8 @@
 		--numBytes;
 		++length;
 
-		if( *p++ == '\n' )
+		/* Stop at the EOL char, or when only the \0 still fits */
+		if( ( *p++ == '\n' ) || ( numBytes <= 0 ) )
 		{
 			break;
 		}

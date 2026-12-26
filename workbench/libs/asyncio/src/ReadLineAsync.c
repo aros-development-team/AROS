@@ -75,7 +75,8 @@
 					file->af_BytesLeft -= i;
 					file->af_Offset    += i;
 
-					if( i < count )
+					/* The LF may be the last char in the buffer */
+					if( ch == '\n' )
 					{
 						/* All done */
 						break;
