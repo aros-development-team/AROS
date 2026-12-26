@@ -13,4 +13,11 @@ USER_LDFLAGS := -static
     files=$(FILES) targetdir=$(EXEDIR) \
     usestartup=no uselibs=autoinit
 
+# The trapping instructions need a 68020 and an FPU, so without -msoft-float.
+TRAPFORWARD_AFLAGS = $(CONFIG_AFLAGS) $(filter-out $(ISA_FLOAT_FLAGS),$(ISA_MC68020_FLAGS))
+
+%build_prog mmake=test-m68k-trapforward \
+    progname=trapforward files=trapforward asmfiles=trapforward_asm \
+    targetdir=$(EXEDIR) aflags="$(TRAPFORWARD_AFLAGS)"
+
 %common
