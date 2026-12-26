@@ -113,7 +113,7 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
     switch (id)
     {
     case KATTR_Architecture:
-        return (intptr_t)"aarch64-raspi";
+        return (intptr_t)AROS_ARCHITECTURE;
 
     case KATTR_PeripheralBase:
         return (intptr_t)__arm_arosintern.ARMI_PeripheralBase;

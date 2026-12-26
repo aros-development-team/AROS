@@ -82,6 +82,7 @@ $(OSGENDIR)/boot/core.elf: $(KOBJSDIR)/kernel_resource.o $(KOBJSDIR)/exec_librar
 USER_CFLAGS := $(KERNEL_OPTIMIZATION_CFLAGS)
 
 USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include -I$(SRCDIR)/rom/openfirmware
+USER_CPPFLAGS += -DAROS_ARCHITECTURE="\"$(AROS_TARGET_PLATFORM)\""
 %build_archspecific \
   mainmmake=kernel-kernel modname=kernel maindir=rom/kernel arch=raspi-aarch64 \
   files="$(CFILES) $(PLATFILES)" asmfiles="$(AFILES)" compiler=kernel
