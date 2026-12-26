@@ -7,9 +7,11 @@
 */
 
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
+#include <utime.h>
 #include <errno.h>
 #include <stdio.h>
 #include "test.h"
@@ -39,6 +41,8 @@ static int is_now(time_t before)
 int main(void)
 {
     struct timespec ts[2];
+    struct timeval tv[2];
+    struct utimbuf ut;
     struct stat st;
     time_t before;
 
@@ -166,6 +170,20 @@ int main(void)
     fd = -1;
     TEST((stat(TESTFILE, &st) == 0));
     TEST((st.st_mtime == TIME_A));
+
+    /* utimes() and utime() set the same time that stat() reads back */
+    tv[0].tv_sec = TIME_A; tv[0].tv_usec = 0;
+    tv[1].tv_sec = TIME_B; tv[1].tv_usec = 999999;
+    TEST((utimes(TESTFILE, tv) == 0));
+    TEST((stat(TESTFILE, &st) == 0));
+    TEST((st.st_mtime == TIME_B));
+    ut.actime = TIME_B; ut.modtime = TIME_A;
+    TEST((utime(TESTFILE, &ut) == 0));
+    TEST((stat(TESTFILE, &st) == 0));
+    TEST((st.st_mtime == TIME_A));
+    tv[1].tv_usec = 1000000;
+    errno = 0;
+    TEST((utimes(TESTFILE, tv) == -1 && errno == EINVAL));
 
     /* argument checking */
     ts[1].tv_sec = TIME_B; ts[1].tv_nsec = 1000000000L;
