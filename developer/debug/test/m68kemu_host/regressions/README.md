@@ -1402,6 +1402,37 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## GadTools slider display functions
+
+```sh
+make -C developer/debug/test/m68kemu_host test-gtsl-dispfunc
+make -C developer/debug/test/m68kemu_host test-gtsl-dispfunc-sanitize
+```
+
+The fixture runs a 68k function on the input callback CPU. Native GadTools
+and task scheduling are simulated. It checks the address passed to GadTools,
+the stack arguments and D0 during creation, a level update and a drag, the
+busy lock fallback, failed creation, list removal and context teardown.
+The runner builds the CPU core from `rom/m68kemu/Moira`.
+
+## GadTools native child gadgets
+
+```sh
+make -C developer/debug/test/m68kemu_host test-gadtools-children
+make -C developer/debug/test/m68kemu_host test-gadtools-children-sanitize
+```
+
+The C fixture supplies the native chains built for a slider and a listview.
+It runs the bridge's mirror and list conversion code and records the arguments
+passed to Intuition. It checks a window handover, single and counted calls,
+positions in both directions, a prop refresh, plain and mixed lists, reordering,
+shortening and the native chain passed to `FreeGadgets`. The doubles do not
+draw gadgets or run the input handler.
+
+On a tree without the recorded children the converter links the context
+directly to the slider. The first handover check reports the missing level
+text and exits with failure.
+
 ## GadTools menu strips
 
 ```sh

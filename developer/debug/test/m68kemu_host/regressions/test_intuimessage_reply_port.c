@@ -65,7 +65,7 @@ struct M68KEmuContext
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
     char program_name[16];
-    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
+    struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_gadmap, num_menumap;
 };
 
@@ -189,6 +189,8 @@ static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMe
 static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g) { (void)ctx; (void)g; return FALSE; }
 static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }
 static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
+static void gt_disp_drop(struct M68KEmuContext *ctx, struct Gadget *g)
+{ (void)ctx; (void)g; }
 static void gt_labels_drop(struct M68KEmuContext *ctx, struct Gadget *g)
 { (void)ctx; (void)g; } /* Only generic gadgets in this chain. */
 static void menus_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }

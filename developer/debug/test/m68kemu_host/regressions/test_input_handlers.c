@@ -357,6 +357,11 @@ static BOOL M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx)
     return TRUE;
 }
 
+static void m68k_gt_disp_cleanup(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+}
+
 static void M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx)
 {
     (void)ctx;

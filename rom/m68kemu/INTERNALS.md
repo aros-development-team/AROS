@@ -1378,6 +1378,16 @@ The library tables together hold 454 entries.
   copies kept in `ctx->gadmap`, so `IntuiMessage.IAddress` names the program's own
   gadget; `GFLG_SELECTED`/`GFLG_DISABLED` and prop pots are copied back when a
   message arrives
+
+  `NewWindow.FirstGadget`, `WA_Gadgets` and both add calls follow the
+  program's `NextGadget` links. Each mapped gadget contributes one position
+  plus any native children recorded by GadTools. List calls start at the
+  first child, even when the program starts at the owner. Positive counts
+  include the children of every requested gadget, also for the trailing
+  refresh in `NewModifyProp`. Negative counts retain their Intuition meaning.
+  Add positions expand on entry and add and remove positions contract on
+  return. System gadgets keep their native positions in the count.
+  `window_gadgets_sync()` writes only mapped addresses into the program's list.
 - Menus: `SetMenuStrip`, `ResetMenuStrip`, `ClearMenuStrip`, `ItemAddress`,
   `OnMenu`, `OffMenu`. The m68k Menu/MenuItem strip is copied into native
   structures (`ctx->menumap`); `MENUPICK` syncs `Flags` and `NextSelect` back
@@ -1416,7 +1426,8 @@ becomes the default backfill. `gt_tags_in()` does the same for
 `GTST_EditHook` (also `GTIN_EditHook`) and `STRINGA_EditHook` in
 `CreateGadgetA` and `GT_SetGadgetAttrsA`. The gadget then edits with the
 native default and the program's edit hook never runs. A 68k dispatcher still
-receives the program's own tag list.
+receives the program's own tag list. The GadTools slider display function
+is a stack call with a separate bridge, described below.
 
 A native object is handed to the program as an m68k stand-in: a 12-byte
 `_Object` header whose class is an m68k `IClass` (52 bytes + the class ID), and a
@@ -1567,6 +1578,45 @@ buffer pointer differs from the one recorded at creation.
 Values flow from native to 68k only. Writing `Buffer` or `LongInt` and
 refreshing has no native effect. `Extension` and `AltKeyMap` stay 0.
 The contents are a snapshot from the last successful message or attribute sync.
+
+`CreateGadgetA` returns the last native gadget it creates. At creation
+`gt_mirror()` records the first child and the number of unmapped gadgets
+between the previous gadget and that result. A level display precedes its
+slider. The increment and decrement arrows precede their scroller. A
+listview has both arrows and the scroller before it. A show-selected string
+has its own mirror. Relinking moves each prefix with its owner and cuts
+the link after the last requested owner. Classic copies have no prefix.
+Removal keeps detached GadTools groups linked across released classic
+copies and cuts the link back into the window. `FreeGadgets` follows the
+native list, starting at the first child if present.
+
+For `SLIDER_KIND`, `gt_tags_in()` reserves a 68k gadget before installing
+the native bridge for `GTSL_DispFunc`. During `CreateGadgetA` the bridge
+finds the pending registration by task. Its first stack argument is the
+address that creation will return. The mirror already contains `GadgetID`,
+`UserData` and the geometry from the program's `NewGadget`. On success
+`gt_mirror()` fills the same block from the native slider and links it
+into the list. Later calls find the registration by native slider. The
+second stack argument holds the sign-extended level. The bridge reads D0
+as a signed long. Failed creation releases the reservation and removes
+the pending registration. `FreeGadgets` and context teardown remove live
+registrations.
+
+The bridge supports numeric results only. With a display function and a
+`GTSL_LevelFormat` containing a C or BCPL string conversion (`%s` or `%b`,
+including modifiers), GadTools receives no function and a static `%ld`
+format for the plain level. An escaped `%%` is literal. The same fallback
+applies if a non-null format cannot be read as a terminated string in
+program memory. The native level text passes a single `ULONG` to `RawDoFmt`,
+which cannot supply a native string pointer on 64-bit targets.
+`GT_SetGadgetAttrsA` can change the level. Both the display function and
+the slider's level format are fixed at creation.
+
+Creation, updates and knob drags use the bounded input callback CPU and
+stack under the program lock. A program task already holds the lock.
+The input task tries it once without waiting or publishing itself as
+`ThisTask`. Context teardown takes the lock and removes the registrations
+before freeing the CPU.
 
 `gt_tags_in()` rebuilds `GTLV_Labels` as a native Exec list on every attachment,
 including reuse of the same program address. Each gadget keeps its own nodes
@@ -2835,8 +2885,19 @@ Further limitations visible in the code:
   count, pens, pointer dimensions and offsets, GZZ fields and `MoreFlags` are
   snapshots at open. A native class that calls `ModifyIDCMP` directly, such as
   `window.class` setting `WA_IDCMP` on an open window, bypasses the mask update.
+- Walks over a program's gadget list, and the count and position
+  conversions, stop at `M68KEMU_MAX_GADGETS` (256) groups. A repeated
+  program address ends conversion. Only native children recorded during
+  creation move with a mirror. Adding a list that is still attached to a
+  window relinks it, as on a classic system. Classic `Requester.ReqGadget`
+  lists require fresh, unmapped gadgets and cannot include GadTools
+  mirrors. `AddGList` still addresses the window only.
 - The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
   An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
+- `GTSL_DispFunc` has the same instruction budget and library call limits
+  as an input handler, even during creation and updates. A busy lock,
+  a stopped program, failed setup or a failed call gives the plain level.
+  The bridge does not replay a missed call.
 - `m68kjit` sees current memory where uninterrupted execution in Moira
   can still use the old next opcode or the word after it if fetched
   before the write. The slice transfers the PC without the prefetch

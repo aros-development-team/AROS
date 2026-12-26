@@ -293,7 +293,8 @@ struct M68KEmuContext
 
     /* m68k Gadget <-> native copy (AddGList & co translate the list) */
     #define M68KEMU_MAX_GADGETS 256
-    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; STRPTR msi_buffer, msi_undo; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
+    /* first and children describe the native prefix of a GadTools mirror. */
+    struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; STRPTR msi_buffer, msi_undo; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
     ULONG   num_gadmap;
     struct GTLabels *gt_labels; /* attached listview copies in gfx_owned */
     UWORD   num_requesters;     /* classic Requester twins in the shadow map */
@@ -656,6 +657,7 @@ void  m68k_devices_cleanup(struct M68KEmuContext *ctx);
 void  m68k_input_init(struct M68KEmuContext *ctx);
 void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
+void  m68k_gt_disp_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
@@ -668,6 +670,7 @@ BOOL  M68KEmu_CallBlitNode(struct M68KEmuContext *ctx, void *outer_cpu, ULONG en
 void  M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu);
 BOOL  M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx);
 BOOL  M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const ULONG regs[15], ULONG *result);
+BOOL  M68KEmu_CallSlider(struct M68KEmuContext *ctx, ULONG entry, ULONG gadget, WORD level, ULONG *result);
 void  M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx);
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu);

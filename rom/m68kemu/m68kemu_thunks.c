@@ -7282,16 +7282,63 @@ static void gadget_unmap(struct M68KEmuContext *ctx, APTR native)
         }
 }
 
+/* A group starts at its first native child and ends at the gadget with
+   the mirror. Only the two ends are used as list arguments. Keep address
+   translation (in particular IAddress) separate from list translation. */
+static ULONG gadget_index(const struct M68KEmuContext *ctx, const struct Gadget *g)
+{
+    ULONG i;
+    for (i = 0; i < ctx->num_gadmap; i++)
+        if (ctx->gadmap[i].native == g || ctx->gadmap[i].first == g)
+            break;
+    return i;
+}
+
+static struct Gadget *gadget_first(const struct M68KEmuContext *ctx, const struct Gadget *g)
+{
+    ULONG i = gadget_index(ctx, g);
+    if (i == ctx->num_gadmap) return NULL;
+    return ctx->gadmap[i].first ? ctx->gadmap[i].first : (struct Gadget *)ctx->gadmap[i].native;
+}
+
+/* Convert a count or a position in either direction. A system gadget
+   still takes one position. Leave negative counts and append alone. */
+static LONG gadget_units(const struct M68KEmuContext *ctx, const struct Gadget *g, LONG n, BOOL to_native)
+{
+    LONG result = n;
+    if (n == (UWORD)-1) return n;
+    for (ULONG guard = 0; g && n > 0 && guard < M68KEMU_MAX_GADGETS; guard++)
+    {
+        ULONG i = gadget_index(ctx, g);
+        if (i < ctx->num_gadmap && ctx->gadmap[i].first == g)
+        {
+            LONG extra = ctx->gadmap[i].children;
+            result += to_native ? extra : -extra;
+            if (!to_native) n -= extra;
+            g = (const struct Gadget *)ctx->gadmap[i].native;
+        }
+        n--;
+        g = g->NextGadget;
+    }
+    /* Positive counts are WORDs. An oversized request already covers the
+       entire list and must not wrap into a negative count. */
+    return to_native && result > 0x7fff ? 0x7fff : result;
+}
+
 /* Translate up to n gadgets of an m68k list (n < 0: all), linked natively */
 static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LONG n)
 {
     struct Gadget *first = NULL, *prev = NULL;
-    while (mg && n-- != 0 && ctx->num_gadmap < M68KEMU_MAX_GADGETS)
+    UBYTE seen[M68KEMU_MAX_GADGETS] = { 0 };
+
+    for (ULONG guard = 0; mg && n != 0 && guard < M68KEMU_MAX_GADGETS; guard++)
     {
-        struct Gadget *g = gadget_native(ctx, mg);
+        struct Gadget *g = gadget_native(ctx, mg), *head;
+        ULONG i;
         if (!g)
         {
             UWORD type;
+            if (ctx->num_gadmap >= M68KEMU_MAX_GADGETS) break;
             g = AllocMem(sizeof(struct Gadget), MEMF_CLEAR);
             if (!g) break;
             g->LeftEdge   = (WORD)m68k_read16(ctx, mg + M68K_GAD_LEFT);
@@ -7371,6 +7418,8 @@ static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LO
             }
             ctx->gadmap[ctx->num_gadmap].m68k = mg;
             ctx->gadmap[ctx->num_gadmap].native = g;
+            ctx->gadmap[ctx->num_gadmap].first = NULL;
+            ctx->gadmap[ctx->num_gadmap].children = 0;
             ctx->gadmap[ctx->num_gadmap].gt = 0;
             ctx->gadmap[ctx->num_gadmap].msi = 0;
             ctx->gadmap[ctx->num_gadmap].msi_maxc = 0;
@@ -7382,9 +7431,15 @@ static struct Gadget *gadgets_from_m68k(struct M68KEmuContext *ctx, ULONG mg, LO
                     (unsigned long)mg, g->GadgetID, g->GadgetType, g->Activation, g->Flags,
                     g->LeftEdge, g->TopEdge, g->Width, g->Height, g->GadgetRender, g->GadgetText);
         }
+        i = gadget_index(ctx, g);
+        if (i == ctx->num_gadmap || seen[i]) break;
+        seen[i] = 1;
         g->NextGadget = NULL;
-        if (prev) prev->NextGadget = g; else first = g;
+        head = ctx->gadmap[i].first ? ctx->gadmap[i].first : g;
+        if (prev) prev->NextGadget = head;
+        else first = head;
         prev = g;
+        if (n > 0) n--;
         mg = m68k_read32(ctx, mg + M68K_GAD_NEXT);
     }
     return first;
@@ -8042,17 +8097,23 @@ static void gadget_strinfo_sync(struct M68KEmuContext *ctx)
     }
 }
 
-static void window_gadgets_sync(struct M68KEmuContext *ctx, ULONG mw, struct Window *w)
+static void window_gadgets_sync(struct M68KEmuContext *ctx, ULONG mw, const struct Window *w)
 {
-    ULONG link = mw + M68K_WIN_FIRSTGADGET, mg;
-    struct Gadget *g;
+    ULONG link = mw + M68K_WIN_FIRSTGADGET;
+    const struct Gadget *g;
 
+    /* The window's own list, with its system gadgets, has no fixed length. */
     for (g = w->FirstGadget; g; g = g->NextGadget)
-        if ((mg = gadget_m68k(ctx, g)))
+    {
+        ULONG i = gadget_index(ctx, g);
+        if (i < ctx->num_gadmap)
         {
+            ULONG mg = ctx->gadmap[i].m68k;
             m68k_write32(ctx, link, mg);
             link = mg + M68K_GAD_NEXT;
+            g = (const struct Gadget *)ctx->gadmap[i].native;
         }
+    }
     m68k_write32(ctx, link, 0);
 }
 
@@ -8060,20 +8121,20 @@ static void window_gadgets_sync(struct M68KEmuContext *ctx, ULONG mw, struct Win
 static IPTR thunk_intuition_AddGList_t(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
-    LONG n = (LONG)THUNK_D(1), r;
-    struct Gadget *g = gt_gadget_native(ctx, THUNK_A(1));
-    /* a GadTools list is already linked natively, with gadgets the m68k mirror skips */
-    if (g)
+    LONG n = (WORD)THUNK_D(1), pos = (WORD)THUNK_D(0), r;
+    struct Gadget *g;
+    if (!w) return (IPTR)-1;
+    if (gt_gadget_native(ctx, THUNK_A(1)))
         gt_generic_in(ctx, THUNK_A(1));
-    else
-        g = w ? gadgets_from_m68k(ctx, THUNK_A(1), n) : NULL;
+    g = gadgets_from_m68k(ctx, THUNK_A(1), n);
     if (ctx->trace_calls)
         bug("[m68kemu] AddGList window %08lx (%p) first %08lx n %ld -> native %p\n",
             (unsigned long)THUNK_A(0), w, (unsigned long)THUNK_A(1), (long)n, g);
     if (!g) return (IPTR)-1;
-    r = AddGList(w, g, (LONG)(WORD)THUNK_D(0), n, NULL);
+    pos = gadget_units(ctx, w->FirstGadget, pos, TRUE);
+    r = AddGList(w, g, pos, gadget_units(ctx, g, n, TRUE), NULL);
     window_gadgets_sync(ctx, THUNK_A(0), w);
-    return (IPTR)r;
+    return (IPTR)gadget_units(ctx, w->FirstGadget, r, FALSE);
 }
 
 /* -42: AddGadget(A0=window, A1=gadget, D0=position) */
@@ -8081,11 +8142,13 @@ static IPTR thunk_intuition_AddGadget_t(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
     struct Gadget *g = w ? gadgets_from_m68k(ctx, THUNK_A(1), 1) : NULL;
-    LONG r;
+    LONG n, pos, r;
     if (!g) return (IPTR)-1;
-    r = AddGadget(w, g, (LONG)(WORD)THUNK_D(0));
+    pos = gadget_units(ctx, w->FirstGadget, (WORD)THUNK_D(0), TRUE);
+    n = gadget_units(ctx, g, 1, TRUE);
+    r = n == 1 ? AddGadget(w, g, pos) : AddGList(w, g, pos, n, NULL);
     window_gadgets_sync(ctx, THUNK_A(0), w);
-    return (IPTR)r;
+    return (IPTR)gadget_units(ctx, w->FirstGadget, r, FALSE);
 }
 
 /* -432: RefreshGList(A0=gadgets, A1=window, A2=requester, D0=numGad) */
@@ -8094,11 +8157,12 @@ static IPTR thunk_intuition_RefreshGList_t(struct M68KEmuContext *ctx, void *cpu
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
     struct Requester *r = requester_of_call(ctx, THUNK_A(2));
-    LONG n = (LONG)THUNK_D(0);
+    LONG n = (WORD)THUNK_D(0);
     /* -2 on a requester gadget refreshes the requester's list: Intuition
        reads it from the requester, which needs a twin */
     if (!g || !w || (n == -2 && (g->GadgetType & GTYP_REQGADGET) && !r)) return 0;
-    RefreshGList(g, w, r, n);
+    g = gadget_first(ctx, g);
+    RefreshGList(g, w, r, gadget_units(ctx, g, n, TRUE));
     return 0;
 }
 
@@ -8107,41 +8171,54 @@ static IPTR thunk_intuition_RefreshGadgets_t(struct M68KEmuContext *ctx, void *c
 {
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
-    if (g && w) RefreshGList(g, w, requester_of_call(ctx, THUNK_A(2)), -1);
+    if (g && w) RefreshGList(gadget_first(ctx, g), w, requester_of_call(ctx, THUNK_A(2)), -1);
     return 0;
+}
+
+static IPTR remove_gadgets(struct M68KEmuContext *ctx, ULONG mw, ULONG mg, LONG n, BOOL single)
+{
+    struct Window *w = (struct Window *)shadow_lookup(ctx, mw);
+    struct Gadget *g = gadget_native(ctx, mg), *prev = NULL;
+    LONG count, r;
+    if (!w || !g) return (IPTR)-1;
+    g = gadget_first(ctx, g);
+    count = gadget_units(ctx, g, n, TRUE);
+    r = single && count == 1 ? RemoveGadget(w, g) : RemoveGList(w, g, count);
+    if (r == (UWORD)-1) return (IPTR)r;
+
+    /* Intuition leaves the last removed link intact. Keep the removed
+       GadTools groups together for FreeGadgets, skipping classic copies
+       as we release them and stopping before the remaining window list. */
+    for (ULONG guard = 0; g && n && guard < M68KEMU_MAX_GADGETS; guard++)
+    {
+        ULONG i = gadget_index(ctx, g);
+        struct Gadget *last = i < ctx->num_gadmap ? (struct Gadget *)ctx->gadmap[i].native : g;
+        struct Gadget *next = last->NextGadget;
+        if (i < ctx->num_gadmap && ctx->gadmap[i].gt)
+        {
+            if (prev) prev->NextGadget = g;
+            prev = last;
+            prev->NextGadget = NULL;
+        }
+        else
+            gadget_unmap(ctx, last);
+        g = next;
+        if (n > 0) n--;
+    }
+    window_gadgets_sync(ctx, mw, w);
+    return (IPTR)gadget_units(ctx, w->FirstGadget, r, FALSE);
 }
 
 /* -444: RemoveGList(A0=window, A1=gadget, D0=numGad) */
 static IPTR thunk_intuition_RemoveGList_t(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
-    struct Gadget *g = gadget_native(ctx, THUNK_A(1)), *n;
-    ULONG mg = THUNK_A(1), next, guard = 0;
-    LONG cnt = (LONG)THUNK_D(0), r;
-    if (!w || !g) return (IPTR)-1;
-    r = RemoveGList(w, g, cnt);
-    /* the removed gadgets by the program's own list: the native sublist is not terminated */
-    for (; mg && cnt-- != 0 && guard++ < M68KEMU_MAX_GADGETS; mg = next)
-    {
-        next = m68k_read32(ctx, mg + M68K_GAD_NEXT);
-        if ((n = gadget_native(ctx, mg)))
-            gadget_unmap(ctx, n);
-    }
-    window_gadgets_sync(ctx, THUNK_A(0), w);
-    return (IPTR)r;
+    return remove_gadgets(ctx, THUNK_A(0), THUNK_A(1), (WORD)THUNK_D(0), FALSE);
 }
 
 /* -228: RemoveGadget(A0=window, A1=gadget) */
 static IPTR thunk_intuition_RemoveGadget_t(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(0));
-    struct Gadget *g = gadget_native(ctx, THUNK_A(1));
-    LONG r;
-    if (!w || !g) return (IPTR)-1;
-    r = RemoveGadget(w, g);
-    gadget_unmap(ctx, g);
-    window_gadgets_sync(ctx, THUNK_A(0), w);
-    return (IPTR)r;
+    return remove_gadgets(ctx, THUNK_A(0), THUNK_A(1), 1, TRUE);
 }
 
 /* -156: ModifyProp(A0=gadget, A1=window, A2=req, D0=flags, D1-D4=pots/bodies) */
@@ -8161,7 +8238,8 @@ static IPTR thunk_intuition_NewModifyProp_t(struct M68KEmuContext *ctx, void *cp
     struct Gadget *g = gadget_native(ctx, THUNK_A(0));
     struct Window *w = (struct Window *)shadow_lookup(ctx, THUNK_A(1));
     if (!g) return 0;
-    NewModifyProp(g, w, requester_of_call(ctx, THUNK_A(2)), THUNK_D(0) | AUTOKNOB, THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), (LONG)THUNK_D(5));
+    NewModifyProp(g, w, requester_of_call(ctx, THUNK_A(2)), THUNK_D(0) | AUTOKNOB, THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4),
+                  gadget_units(ctx, g, (WORD)THUNK_D(5), TRUE));
     gadgets_sync_back(ctx);
     return 0;
 }
@@ -9147,10 +9225,13 @@ static ULONG gt_strinfo_buf(struct M68KEmuContext *ctx, ULONG mg)
     return 0;
 }
 
-static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev, ULONG kind)
+/* A slider display function may already have seen mg during construction. */
+static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev, ULONG kind, ULONG mg)
 {
-    ULONG mg, idx;
-    if (ctx->num_gadmap >= M68KEMU_MAX_GADGETS || !(mg = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_GADGET, 0)))
+    ULONG idx;
+    if (ctx->num_gadmap >= M68KEMU_MAX_GADGETS)
+        return 0;
+    if (!mg && !(mg = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_GADGET, 0)))
         return 0;
     memset(ctx->mem + mg, 0, M68K_SIZEOF_GADGET);
     m68k_write16(ctx, mg + M68K_GAD_LEFT,   (UWORD)g->LeftEdge);
@@ -9166,6 +9247,28 @@ static ULONG gt_mirror(struct M68KEmuContext *ctx, struct Gadget *g, ULONG mprev
     ctx->gadmap[idx].m68k = mg;
     ctx->gadmap[idx].native = g;
     ctx->gadmap[idx].gt = (UWORD)kind + 1;
+    ctx->gadmap[idx].first = NULL;
+    ctx->gadmap[idx].children = 0;
+    /* CreateGadgetA has just replaced previous->NextGadget and returned
+       the last object. Save the prefix now, while previous is still known. */
+    if (mprev)
+    {
+        const struct Gadget *prev = gadget_native(ctx, mprev);
+        struct Gadget *first = prev ? prev->NextGadget : NULL;
+        struct Gadget *item = first;
+        UWORD children = 0;
+
+        while (item && item != g && children < M68KEMU_MAX_GADGETS && !gadget_m68k(ctx, item))
+        {
+            children++;
+            item = item->NextGadget;
+        }
+        if (item == g && children)
+        {
+            ctx->gadmap[idx].first = first;
+            ctx->gadmap[idx].children = children;
+        }
+    }
     ctx->gadmap[idx].msi = 0;
     ctx->gadmap[idx].msi_maxc = 0;
     if ((kind == STRING_KIND || kind == INTEGER_KIND) && g->SpecialInfo)
@@ -9198,6 +9301,7 @@ static BOOL gt_numeric_tag(ULONG tag)
         case GTIN_Number: case GTIN_MaxChars: case GTST_MaxChars:
         case GTNM_Number:
         case GTSL_Min: case GTSL_Max: case GTSL_Level: case GTSL_MaxPixelLen:
+        case GTSL_DispFunc:
         case GTSC_Top: case GTSC_Total: case GTSC_Visible:
         case GTLV_Top: case GTLV_Selected: case GTLV_MakeVisible:
         case GTLV_Labels: case GTLV_ShowSelected: case GTLV_CallBack:
@@ -9336,12 +9440,204 @@ static IPTR gt_show_selected(struct M68KEmuContext *ctx, ULONG mg)
     return 0;
 }
 
+/* The display function gets the slider but no user data. During OM_NEW
+   only the creating task knows which call is in progress. */
+struct GTDisplay
+{
+    struct GTDisplay *next;
+    struct M68KEmuContext *ctx;
+    struct Task *creator;
+    const struct Gadget *gadget;
+    ULONG entry, mirror;
+};
+
+static struct GTDisplay *gt_displays;
+static ULONG gt_display_guard;
+
+static void gt_disp_lock(void)
+{
+    Forbid();
+    while (__atomic_exchange_n(&gt_display_guard, 1, __ATOMIC_ACQUIRE))
+        ;
+}
+
+static void gt_disp_unlock(void)
+{
+    __atomic_store_n(&gt_display_guard, 0, __ATOMIC_RELEASE);
+    Permit();
+}
+
+static IPTR gt_display(struct Gadget *g, WORD level)
+{
+    struct Task *me = FindTask(NULL);
+    struct GTDisplay *d, *pending = NULL;
+    struct M68KEmuContext *ctx;
+    struct M68KInputOwner owner;
+    ULONG result;
+    BOOL held;
+    LONG value = level;
+
+    /* Pin the record with the program lock before dropping the list guard.
+       Never wait for a task that may itself be waiting on input.device. */
+    gt_disp_lock();
+    for (d = gt_displays; d; d = d->next)
+    {
+        if (d->gadget == g && g) break;
+        if (!pending && d->creator == me) pending = d;
+    }
+    if (!d) d = pending;
+    if (!d)
+    {
+        gt_disp_unlock();
+        return (IPTR)value;
+    }
+    ctx = d->ctx;
+    held = __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == me;
+    if (!held && !m68k_gil_try_hold(ctx, &owner))
+    {
+        gt_disp_unlock();
+        return (IPTR)value;
+    }
+    gt_disp_unlock();
+
+    if (ctx->running && !ctx->faulted && (!held || m68k_ts_find(ctx, me)) &&
+        M68KEmu_CallSlider(ctx, d->entry, d->mirror, level, &result) && !ctx->faulted)
+        value = (LONG)result;
+    if (!held) m68k_gil_unhold(ctx);
+    return (IPTR)value;
+}
+
+static struct GTDisplay *gt_disp_begin(struct M68KEmuContext *ctx, const struct NewGadget *ng,
+                                      ULONG entry, struct TagItem *ti)
+{
+    struct GTDisplay *d;
+    ULONG mg;
+
+    if ((entry & 1) || !m68k_in_mem(ctx, entry, 4) ||
+        ctx->num_gadmap >= M68KEMU_MAX_GADGETS || !M68KEmu_PrepareInputCallback(ctx))
+        return NULL;
+    d = AllocVec(sizeof(*d), MEMF_CLEAR);
+    if (!d) return NULL;
+    mg = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_GADGET, MEMF_CLEAR);
+    if (!mg)
+    {
+        FreeVec(d);
+        return NULL;
+    }
+    /* The level text can call the program before CreateGadgetA returns. */
+    m68k_write16(ctx, mg + M68K_GAD_LEFT,   (UWORD)ng->ng_LeftEdge);
+    m68k_write16(ctx, mg + M68K_GAD_TOP,    (UWORD)ng->ng_TopEdge);
+    m68k_write16(ctx, mg + M68K_GAD_WIDTH,  (UWORD)ng->ng_Width);
+    m68k_write16(ctx, mg + M68K_GAD_HEIGHT, (UWORD)ng->ng_Height);
+    m68k_write16(ctx, mg + M68K_GAD_ID,     ng->ng_GadgetID);
+    m68k_write32(ctx, mg + M68K_GAD_USERDATA, (ULONG)(IPTR)ng->ng_UserData);
+    d->ctx = ctx;
+    d->creator = FindTask(NULL);
+    d->entry = entry;
+    d->mirror = mg;
+    gt_disp_lock();
+    d->next = gt_displays;
+    gt_displays = d;
+    gt_disp_unlock();
+    ti->ti_Tag = GTSL_DispFunc;
+    ti->ti_Data = (IPTR)gt_display;
+    return d;
+}
+
+/* The caller holds the program lock. Unlink under the guard, free outside it. */
+static void gt_disp_drop(struct M68KEmuContext *ctx, const struct Gadget *g)
+{
+    struct GTDisplay **slot, *d, *removed = NULL;
+
+    gt_disp_lock();
+    slot = &gt_displays;
+    while ((d = *slot))
+    {
+        if (d->ctx == ctx && (!g || d->gadget == g))
+        {
+            *slot = d->next;
+            d->next = removed;
+            removed = d;
+        }
+        else
+            slot = &d->next;
+    }
+    gt_disp_unlock();
+    while ((d = removed))
+    {
+        removed = d->next;
+        FreeVec(d);
+    }
+}
+
+/* On success the gadget map owns the mirror. Otherwise undo the reservation. */
+static void gt_disp_finish(struct GTDisplay *d, const struct Gadget *g)
+{
+    gt_disp_lock();
+    d->creator = NULL;
+    d->gadget = g;
+    if (!g)
+    {
+        struct GTDisplay **slot = &gt_displays;
+        while (*slot != d) slot = &(*slot)->next;
+        *slot = d->next;
+    }
+    gt_disp_unlock();
+    if (!g)
+    {
+        M68KEmu_HeapFree(d->ctx, d->mirror, M68K_SIZEOF_GADGET);
+        FreeVec(d);
+    }
+}
+
+void m68k_gt_disp_cleanup(struct M68KEmuContext *ctx)
+{
+    m68k_gil_hold(ctx);
+    gt_disp_drop(ctx, NULL);
+    m68k_gil_unhold(ctx);
+}
+
+/* RawDoFmt fetches a pointer for both C and BCPL strings. The level text
+   supplies only a ULONG. Treat an unreadable format as unsafe too. */
+static BOOL gt_level_needs_string(const struct M68KEmuContext *ctx, IPTR format)
+{
+    IPTR offset = format - (IPTR)ctx->mem;
+    const char *p = (const char *)format;
+
+    if (!format) return FALSE;
+    if (offset >= ctx->mem_size || !memchr(p, 0, ctx->mem_size - offset))
+        return TRUE;
+    while (*p)
+    {
+        if (*p++ != '%') continue;
+        if (*p == '%')
+        {
+            p++;
+            continue;
+        }
+        if (*p == '-') p++;
+        /* The width includes an optional zero padding flag. */
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p == '.')
+        {
+            p++;
+            while (*p >= '0' && *p <= '9') p++;
+        }
+        if (*p == 'l' || *p == 'i') p++;
+        if (*p == 's' || *p == 'b') return TRUE;
+        if (*p) p++;
+    }
+    return FALSE;
+}
+
 /* GadTools tags: the generic copy, with the label string arrays rebuilt
    natively (they stay with the gadget, so gfx_own keeps them) */
-static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
+static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags,
+                                  const struct NewGadget *ng, struct GTDisplay **display)
 {
     struct TagItem *tags = m68k_to_native_taglist_typed(ctx, mtags, gt_numeric_tag);
-    struct TagItem *ti, *tstate = tags;
+    struct TagItem *ti, *tstate = tags, *disp = NULL, *format = NULL;
+    ULONG entry = 0;
 
     while (tags && (ti = NextTagItem(&tstate)))
     {
@@ -9351,6 +9647,16 @@ static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
             ti->ti_Data = gt_show_selected(ctx, (ULONG)ti->ti_Data);
         else if (ti->ti_Tag == GTLV_CallBack)
             ti->ti_Tag = TAG_IGNORE; /* A 68k Hook cannot render native nodes. */
+        else if (display && ti->ti_Tag == GTSL_LevelFormat)
+            format = ti;
+        else if (ti->ti_Tag == GTSL_DispFunc)
+        {
+            /* makeslider uses the last occurrence, only at creation. */
+            disp = ti;
+            entry = (ULONG)ti->ti_Data;
+            ti->ti_Tag = TAG_IGNORE;
+            ti->ti_Data = 0;
+        }
         else if ((ti->ti_Tag == GTCY_Labels || ti->ti_Tag == GTMX_Labels) && ti->ti_Data)
         {
             ULONG ma = host_to_m68k(ctx, (APTR)ti->ti_Data), n = 0, i;
@@ -9369,6 +9675,16 @@ static struct TagItem *gt_tags_in(struct M68KEmuContext *ctx, ULONG mtags)
             ti->ti_Tag = TAG_IGNORE;
             ti->ti_Data = 0;
         }
+    }
+    if (display && disp && entry)
+    {
+        if (format && gt_level_needs_string(ctx, format->ti_Data))
+        {
+            static const char numeric[] = "%ld";
+            format->ti_Data = (IPTR)numeric;
+        }
+        else
+            *display = gt_disp_begin(ctx, ng, entry, disp);
     }
     return tags;
 }
@@ -9446,7 +9762,7 @@ static IPTR thunk_gadtools_CreateContext_g(struct M68KEmuContext *ctx, void *cpu
     ULONG mlist = THUNK_A(0), mg;
     struct Gadget *nlist = NULL, *g = CreateContext(&nlist);
 
-    mg = g ? gt_mirror(ctx, g, 0, GENERIC_KIND) : 0;
+    mg = g ? gt_mirror(ctx, g, 0, GENERIC_KIND, 0) : 0;
     if (m68k_in_mem(ctx, mlist, 4)) m68k_write32(ctx, mlist, mg);
     return mg;
 }
@@ -9457,7 +9773,8 @@ static IPTR thunk_gadtools_CreateContext_g(struct M68KEmuContext *ctx, void *cpu
 static IPTR thunk_gadtools_CreateGadgetA_g(struct M68KEmuContext *ctx, void *cpu)
 {
     struct Gadget *prev = gadget_native(ctx, THUNK_A(0)), *g;
-    ULONG mng = THUNK_A(1);
+    struct GTDisplay *display = NULL;
+    ULONG mng = THUNK_A(1), mg;
     struct NewGadget ng;
     struct TextAttr ta;
     struct TextFont *font = NULL;
@@ -9484,7 +9801,7 @@ static IPTR thunk_gadtools_CreateGadgetA_g(struct M68KEmuContext *ctx, void *cpu
                  ctx->program_name[0] ? ctx->program_name : "68k program", ta.ta_Name, ta.ta_YSize);
         ng.ng_TextAttr = NULL;
     }
-    tags = gt_tags_in(ctx, THUNK_A(2));
+    tags = gt_tags_in(ctx, THUNK_A(2), &ng, THUNK_D(0) == SLIDER_KIND ? &display : NULL);
     g = CreateGadgetA(THUNK_D(0), prev, &ng, tags);
     if (font) CloseFont(font);
     if (ctx->trace_calls)
@@ -9498,31 +9815,38 @@ static IPTR thunk_gadtools_CreateGadgetA_g(struct M68KEmuContext *ctx, void *cpu
             bug("[m68kemu]   tag %08lx = %p\n", (unsigned long)t->ti_Tag, (APTR)t->ti_Data);
     }
     gt_tags_done(ctx, g, tags);
-    return g ? gt_mirror(ctx, g, THUNK_A(0), THUNK_D(0)) : 0;
+    mg = g ? gt_mirror(ctx, g, THUNK_A(0), THUNK_D(0), display ? display->mirror : 0) : 0;
+    if (display) gt_disp_finish(display, mg ? g : NULL);
+    return mg;
 }
 
 /* -36: FreeGadgets(A0=glist) */
 static IPTR thunk_gadtools_FreeGadgets_g(struct M68KEmuContext *ctx, void *cpu)
 {
-    struct Gadget *g = gt_gadget_native(ctx, THUNK_A(0));
+    struct Gadget *g = gt_gadget_native(ctx, THUNK_A(0)), *item;
 
     if (!g) return 0;
     /* Drop the mirrors for the list that native FreeGadgets will walk. */
-    for (struct Gadget *item = g; item; item = item->NextGadget)
+    g = gadget_first(ctx, g);
+    item = g;
+    for (ULONG guard = 0; item && guard < M68KEMU_MAX_GADGETS; guard++)
     {
+        ULONG i = gadget_index(ctx, item);
+        if (i < ctx->num_gadmap)
+            item = (struct Gadget *)ctx->gadmap[i].native;
         gt_labels_drop(ctx, item);
-        for (ULONG i = 0; i < ctx->num_gadmap; i++)
-            if (ctx->gadmap[i].native == item && ctx->gadmap[i].gt)
-            {
-                if (ctx->gadmap[i].gt == GENERIC_KIND + 1)
-                    gt_generic_free(item);
-                if (ctx->gadmap[i].msi)
-                    M68KEmu_HeapFree(ctx, ctx->gadmap[i].msi,
-                                     M68K_SIZEOF_STRINGINFO + gt_strinfo_stride(ctx->gadmap[i].msi_maxc) * 2);
-                M68KEmu_HeapFree(ctx, ctx->gadmap[i].m68k, M68K_SIZEOF_GADGET);
-                ctx->gadmap[i] = ctx->gadmap[--ctx->num_gadmap];
-                break;
-            }
+        gt_disp_drop(ctx, item);
+        if (i < ctx->num_gadmap && ctx->gadmap[i].gt)
+        {
+            if (ctx->gadmap[i].gt == GENERIC_KIND + 1)
+                gt_generic_free(item);
+            if (ctx->gadmap[i].msi)
+                M68KEmu_HeapFree(ctx, ctx->gadmap[i].msi,
+                                 M68K_SIZEOF_STRINGINFO + gt_strinfo_stride(ctx->gadmap[i].msi_maxc) * 2);
+            M68KEmu_HeapFree(ctx, ctx->gadmap[i].m68k, M68K_SIZEOF_GADGET);
+            ctx->gadmap[i] = ctx->gadmap[--ctx->num_gadmap];
+        }
+        item = item->NextGadget;
     }
     FreeGadgets(g);
     return 0;
@@ -9537,7 +9861,7 @@ static IPTR thunk_gadtools_GT_SetGadgetAttrsA_g(struct M68KEmuContext *ctx, void
     struct TagItem *tags;
 
     if (!g) return 0;
-    tags = gt_tags_in(ctx, THUNK_A(3));
+    tags = gt_tags_in(ctx, THUNK_A(3), NULL, NULL);
     GT_SetGadgetAttrsA(g, w, NULL, tags);
     gt_tags_done(ctx, g, tags);
     m68k_write16(ctx, mg + M68K_GAD_FLAGS, GT_MIRROR_FLAGS(g->Flags));

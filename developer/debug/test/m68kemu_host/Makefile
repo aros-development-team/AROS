@@ -741,6 +741,28 @@ test-gtlv-labels-sanitize:
 
 .PHONY: test-gtlv-labels test-gtlv-labels-sanitize
 
+# GadTools slider display functions on the input callback CPU.
+test: test-gtsl-dispfunc test-gtsl-dispfunc-sanitize
+
+test-gtsl-dispfunc:
+	CXX="$(CXX)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gtsl_dispfunc.py"
+
+test-gtsl-dispfunc-sanitize:
+	CXX="$(CXX)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gtsl_dispfunc.py" --sanitize
+
+.PHONY: test-gtsl-dispfunc test-gtsl-dispfunc-sanitize
+
+# GadTools native children and Intuition list counts and positions.
+test: test-gadtools-children test-gadtools-children-sanitize
+
+test-gadtools-children:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gadtools_children.py"
+
+test-gadtools-children-sanitize:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gadtools_children.py" --sanitize
+
+.PHONY: test-gadtools-children test-gadtools-children-sanitize
+
 # GadTools INTEGER_KIND and STRING_KIND StringInfo mirroring.
 GADTOOLS_STRINGINFO_ARGS ?=
 test: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
