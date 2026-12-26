@@ -97,6 +97,11 @@ static BOOL csi_incomplete(const UBYTE *buf, LONG len)
 }
 
 
+/* Interpret the supplied bytes and dispatch text and control commands.
+ * Join a retained incomplete CSI prefix when necessary; keep a bounded
+ * incomplete suffix for the next write. Return the original input count,
+ * or zero if allocation for the joined input fails. The unit owns cursor
+ * advancement and rendering. The input buffer is borrowed during dispatch. */
 ULONG writeToConsole(struct ConUnit *unit, STRPTR buf, ULONG towrite,
     struct ConsoleBase *ConsoleDevice)
 {
@@ -354,6 +359,10 @@ static BOOL check_special(STRPTR string, LONG toparse)
         find_ctrl_code(*string, NUM_CTRL_CODES - NUM_TEXT_CTRL_CODES) >= 0;
 }
 
+/* Decode the next control sequence, standalone control, or plain-text run.
+ * Advance *writestr_ptr to the next unconsumed byte and return the command
+ * and parameters through the output arguments. Text parameters borrow
+ * the input buffer for the duration of dispatch. */
 static BOOL string2command(BYTE *cmd_ptr, UBYTE ** writestr_ptr,
     UBYTE *numparams_ptr, LONG toparse, IPTR *p_tab, Object *unit,
     struct ConsoleBase *ConsoleDevice)
@@ -573,6 +582,10 @@ struct cmd_params
 };
 
 
+/* Decode a parameterized CSI from the bytes following its introducer.
+ * Supply defaults and parsed parameters when a command is recognized.
+ * Consume a recognized sequence with overflowing numeric parameters as
+ * C_NIL rather than dispatching the parameterized command. */
 static BOOL getparamcommand(BYTE *cmd_ptr, UBYTE ** writestr_ptr,
     UBYTE *numparams_ptr, LONG toparse, IPTR *p_tab, Object *unit,
     struct ConsoleBase *ConsoleDevice)
@@ -590,7 +603,7 @@ static BOOL getparamcommand(BYTE *cmd_ptr, UBYTE ** writestr_ptr,
        its parameter starts */
     struct cmd_params params;
     BYTE cmd = -1;
-    BYTE cmd_next_idx = 0;      /* Index to byte after the command */
+    LONG cmd_next_idx = 0;      /* Offset within the supplied input buffer */
 
     /* write_str points to first character after <CSI> */
     UBYTE *write_str = *writestr_ptr;
