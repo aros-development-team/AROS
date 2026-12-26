@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2013-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2013-2026, The AROS Development Team. All rights reserved.
 */
 
 #ifndef DEBUG
@@ -108,8 +108,14 @@ OOP_Object *MouseHW__HW__AddDriver(OOP_Class *cl, OOP_Object *o, struct pHW_AddD
         .driverClass = CSD(cl)->dataClass,
         .tags        = tags
     };
+    struct MouseInput_DriverData *dn;
 
-    return (OOP_Object *)OOP_DoSuperMethod(cl, o, &add_msg.mID);
+    /*
+     * The caller gets the driver, not our proxy: that is what
+     * moHW_RemoveDriver and moHW_EnumDrivers work with.
+     */
+    dn = (struct MouseInput_DriverData *)OOP_DoSuperMethod(cl, o, &add_msg.mID);
+    return dn ? dn->drv : NULL;
 }
 
 /*
@@ -141,7 +147,8 @@ BOOL MouseHW__HW__RemoveDriver(OOP_Class *cl, OOP_Object *o, struct pHW_RemoveDr
 {
     /*
      * We are given driver object, and now we need to look up
-     * its proxy. We use moHW_EnumDrivers method for this purpose.
+     * its proxy. We use moHW_EnumDrivers method of our superclass for this
+     * purpose, because our own one shows the drivers and not the proxies.
      * Our hook's h_Data will be filled in with proxy pointer.
      * This double traversing objects list is what i really dislike
      * in this design. An alternative would be to add some means
@@ -157,9 +164,15 @@ BOOL MouseHW__HW__RemoveDriver(OOP_Class *cl, OOP_Object *o, struct pHW_RemoveDr
         .h_Entry = (HOOKFUNC)searchFunc,
         .h_Data  = NULL
     };
+    struct pHW_EnumDrivers enum_msg =
+    {
+        .mID      = Msg->mID - moHW_RemoveDriver + moHW_EnumDrivers,
+        .callback = &searchHook,
+        .hookMsg  = Msg->driverObject
+    };
 
-    HW_EnumDrivers(o, &searchHook, Msg->driverObject);
-    
+    OOP_DoSuperMethod(cl, o, &enum_msg.mID);
+
     if (searchHook.h_Data) {
         struct pHW_RemoveDriver rem_msg =
         {
@@ -172,7 +185,7 @@ BOOL MouseHW__HW__RemoveDriver(OOP_Class *cl, OOP_Object *o, struct pHW_RemoveDr
     return FALSE;
 }
 
-AROS_UFH3(static void, enumFunc,
+AROS_UFH3(static BOOL, enumFunc,
     AROS_UFHA(struct Hook *, h,  A0),
     AROS_UFHA(struct MouseInput_DriverData *, dn, A2),
     AROS_UFHA(OOP_Object *, hookMsg, A1))
@@ -182,8 +195,9 @@ AROS_UFH3(static void, enumFunc,
     struct Hook *user_hook = h->h_Data;
 
     D(bug("[Mouse:HW] Enum: node 0x%p driver 0x%p\n", dn, dn->drv));
-    CALLHOOKPKT(user_hook, dn->drv, hookMsg);
-    
+    /* TRUE stops the enumeration. */
+    return (BOOL)CALLHOOKPKT(user_hook, dn->drv, hookMsg);
+
     AROS_USERFUNC_EXIT
 }
 
