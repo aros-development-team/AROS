@@ -87,6 +87,8 @@ BOOL cmp64(struct timeval *tv1, struct timeval *tv2);
 ULONG sub64(struct timeval *larger, struct timeval *smaller);
 void add64(struct timeval *dst, struct timeval *src);
 void inc64(struct timeval *dst);
+void addticks(struct TimerBase *TimerBase, struct timeval *dst, struct timeval *src);
+void vb_now(struct TimerBase *TimerBase, struct timeval *now);
 BOOL equ64(struct timeval *tv1, struct timeval *tv2);
 void convertunits(struct TimerBase *TimerBase, struct timeval *tr, int unit);
 
