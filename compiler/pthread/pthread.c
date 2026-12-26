@@ -251,6 +251,12 @@ static int __m68k_sync_lock_test_and_set(int *v, int n)
 #define __sync_lock_release(v) __m68k_sync_lock_test_and_set(v, 0)
 #endif
 
+#if defined(__AROS__) && !defined(__AMIGA__)
+// UNIT_MICROHZ opened once per program: timed waits copy its device and unit
+static struct timerequest timertemplate;
+static BOOL timeropen;
+#endif
+
 BOOL OpenTimerDevice(struct IORequest *io, struct MsgPort *mp, struct Task *task)
 {
     BYTE signal;
@@ -290,6 +296,11 @@ BOOL OpenTimerDevice(struct IORequest *io, struct MsgPort *mp, struct Task *task
     io->io_Unit = DOSBase->dl_TimeReq->tr_node.io_Unit;
     io->io_Error = 0;
     return TRUE;
+#elif defined(__AROS__)
+    io->io_Device = timeropen ? timertemplate.tr_node.io_Device : NULL;
+    io->io_Unit = timertemplate.tr_node.io_Unit;
+    io->io_Error = 0;
+    return timeropen;
 #else
     return !OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, io, 0);
 #endif
@@ -309,6 +320,8 @@ void CloseTimerDevice(struct IORequest *io)
 
 #if defined(__AMIGA__) && !defined(__MORPHOS__)
     io->io_Device = (struct Device *)-1;
+#elif defined(__AROS__)
+    io->io_Device = NULL;
 #else
     if (io->io_Device != NULL)
         CloseDevice(io);
@@ -2760,6 +2773,10 @@ int __pthread_Init_Func(void)
 #ifdef __AROS__
     __stdc_set_taskexit(__pthread_TaskExit);
 #endif
+#if defined(__AROS__) && !defined(__AMIGA__)
+    timertemplate.tr_node.io_Message.mn_Length = sizeof(timertemplate);
+    timeropen = !OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)&timertemplate, 0);
+#endif
     return TRUE;
 }
 
@@ -2802,6 +2819,15 @@ void __pthread_Exit_Func(void)
         FreeVec(threads[i]);
     threads_used = 1;
     ReleaseSemaphore(&thread_sem);
+
+#if defined(__AROS__) && !defined(__AMIGA__)
+    // no thread is left to wait on it
+    if (timeropen)
+    {
+        CloseDevice((struct IORequest *)&timertemplate);
+        timeropen = FALSE;
+    }
+#endif
 
 #if defined(__AROS__)
     // Freed slots are not cleared in the tasks that used them, so give
