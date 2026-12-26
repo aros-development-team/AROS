@@ -11,6 +11,7 @@ POSIXCTESTFILES := \
         exec_closed_stdin \
         exec_credentials \
         exec_empty \
+        expunge_output \
         execl2 execl2_vfork execl2_slave \
         fchdir \
         fchmod \
