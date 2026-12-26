@@ -73,6 +73,7 @@ struct workqueue_struct {
     struct nouveau_krnspin lock;    /* guards items and the work states */
     struct wq_worker w[WQ_WORKERS];
     int nworkers;
+    int leaving;                    /* workers yet to leave a stopped queue */
     struct Task *creator;
     volatile ULONG generation;
     volatile ULONG done_generation;
@@ -136,6 +137,7 @@ static void worker_main(void)
     struct Task *self = FindTask(NULL);
     struct wq_worker *me = self->tc_UserData;
     struct workqueue_struct *wq = me->wq;
+    BOOL stopping, last;
 
     me->sigbit = AllocSignal(-1);
     compat_startup_signal(&me->su);
@@ -147,7 +149,11 @@ static void worker_main(void)
         struct MinNode *node;
 
         Wait(1UL << me->sigbit);
-        if (wq->stopping)
+        /* under the lock: destroy_workqueue() has then signalled every worker */
+        wq_lock(wq);
+        stopping = wq->stopping;
+        wq_unlock(wq);
+        if (stopping)
             break;
 
         for (;;) {
@@ -190,6 +196,13 @@ static void worker_main(void)
         }
     }
     FreeSignal(me->sigbit);
+
+    /* the last worker out frees the queue; none may touch it after this */
+    wq_lock(wq);
+    last = (--wq->leaving == 0);
+    wq_unlock(wq);
+    if (last)
+        kfree(wq);
 }
 
 struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, int max_active, ...)
@@ -254,10 +267,15 @@ void destroy_workqueue(struct workqueue_struct *wq)
     if (!wq)
         return;
     flush_workqueue(wq);
+    /*
+     * The workers free their own resources, and the last one frees the
+     * queue. The lock keeps them from leaving before all are signalled.
+     */
+    wq_lock(wq);
+    wq->leaving = wq->nworkers;
     wq->stopping = TRUE;
     wq_wake(wq);
-    /* the processes free their own resources; the descriptor stays until
-       the driver goes away */
+    wq_unlock(wq);
 }
 
 void __init_work(struct work_struct *work, work_func_t func)
