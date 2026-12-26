@@ -196,6 +196,7 @@ static LONG sendit(struct SocketBase *p,
     auio.uio_iovcnt = mp->msg_iovlen;
     auio.uio_procp = p;
     auio.uio_resid = 0;
+    auio.uio_done = 0;
     iov = mp->msg_iov;
 
     for(i = 0; i < mp->msg_iovlen; i++, iov++) {
@@ -365,6 +366,7 @@ static LONG recvit(struct SocketBase *p,
     auio.uio_iovcnt = mp->msg_iovlen;
     auio.uio_procp = p;
     auio.uio_resid = 0;
+    auio.uio_done = 0;
 
     iov = mp->msg_iov;
     for(i = 0; i < mp->msg_iovlen; i++, iov++) {
