@@ -54,6 +54,9 @@ MMAKE                    := @MMAKE@
 CMAKE                    := @CMAKE@
 MESON                    := @MESON@
 NINJA                    := @NINJA@
+# yes when glslang is built into the crosstools. MetaMake reads this file to
+# expand the variable in #MM lines.
+GLSLANG_BUILD            := @aros_build_glslang@
 AWK                      := @AWK@
 RM                       := @RM@
 CP                       := @CP@
