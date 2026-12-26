@@ -23,7 +23,9 @@ FILES := \
     windowinputregion \
     windowinputdrop \
     strgtextval \
+    wanderertitle \
     windownosignal
+
 
 EXEDIR := $(AROS_TESTS)/intuition
 
