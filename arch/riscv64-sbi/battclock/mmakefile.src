@@ -9,7 +9,7 @@ include $(SRCDIR)/config/aros.cfg
 # still has to be arranged in rom/battclock/mmakefile.src, with
 # uselibs="fdt" and USER_LDFLAGS := -static (the parser uses strcmp()).
 #
-USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+USER_INCLUDES := -I$(SRCDIR)/arch/all-native/linklibs/fdt/include
 
 # hidd/i2c.h comes from the base class, hidd/dwi2c.h from the controller
 # driver - both are needed to build against, neither to link against

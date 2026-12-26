@@ -15,7 +15,7 @@ EXEDIR := $(AROS_TESTS)/kernel
 # fdtprobe reads the firmware's device tree, so it needs the parser the
 # riscv port keeps as a linklib - and the parser uses strcmp(), hence
 # the static link.
-USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+USER_INCLUDES := -I$(SRCDIR)/arch/all-native/linklibs/fdt/include
 
 #MM test-kernel : linklibs-fdt
 
