@@ -16,15 +16,16 @@
 *
 *   FUNCTION
 *       Initializes descriptor state from the command line, processes the input
-*       and descriptor output, then releases the descriptor state.
+*       for checking or descriptor output, then releases the descriptor state.
 *
 *   INPUTS
 *       argc - Command argument count supplied by the host C runtime.
 *       argv - Command argument vector supplied by the host C runtime.
 *
 *   RESULT
-*       EXIT_SUCCESS when initialization, input handling and descriptor output
-*       succeed, or when -h requests usage. EXIT_FAILURE otherwise.
+*       EXIT_SUCCESS when initialization, input handling and the selected
+*       check/output action succeed, or when -h requests usage. EXIT_FAILURE
+*       otherwise.
 *
 ****************************************************************************
 *
@@ -223,6 +224,89 @@ int HandlePattern(struct DTDesc *TheDTDesc)
  return(TRUE);
 }
 
+/****i* createdtdesc/ValidateMaskData **************************************
+*
+*   NAME
+*       ValidateMaskData -- Validate the documented Mask= token grammar.
+*
+*   FUNCTION
+*       Accepts quoted bytes, numeric byte values, and the ANY wildcard,
+*       separated by spaces or tabs. Numeric values use the normal parser
+*       base detection and must fit in one byte.
+*
+*   INPUTS
+*       DataPtr - Mask data after the Mask= keyword.
+*
+*   RESULT
+*       TRUE when the complete mask text matches the documented grammar.
+*       FALSE for malformed input or a NULL pointer.
+*
+****************************************************************************
+*
+*/
+
+static int ValidateMaskData(const uint8_t *DataPtr)
+{
+ if(!DataPtr)
+ {
+  return(FALSE);
+ }
+
+ while(*DataPtr)
+ {
+  while((*DataPtr==' ') || (*DataPtr=='\t'))
+  {
+   DataPtr++;
+  }
+
+  if(!*DataPtr)
+  {
+   break;
+  }
+
+  if(strncmp((const char *) DataPtr, "ANY", 3)==0)
+  {
+   DataPtr+=3;
+  }
+  else if(*DataPtr=='\'')
+  {
+   DataPtr++;
+
+   if(!DataPtr[0] || (DataPtr[1]!='\''))
+   {
+    return(FALSE);
+   }
+
+   DataPtr+=2;
+  }
+  else
+  {
+   char *EndPtr;
+   unsigned long Value;
+
+   if((*DataPtr<'0') || (*DataPtr>'9'))
+   {
+    return(FALSE);
+   }
+
+   Value=strtoul((const char *) DataPtr, &EndPtr, 0);
+   if((EndPtr==(char *) DataPtr) || (Value>255))
+   {
+    return(FALSE);
+   }
+
+   DataPtr=(const uint8_t *) EndPtr;
+  }
+
+  if(*DataPtr && (*DataPtr!=' ') && (*DataPtr!='\t'))
+  {
+   return(FALSE);
+  }
+ }
+
+ return(TRUE);
+}
+
 /****i* createdtdesc/HandleMask *********************************************
 *
 *   NAME
@@ -237,10 +321,13 @@ int HandlePattern(struct DTDesc *TheDTDesc)
 *       TheDTDesc - Descriptor state whose ReadBuffer contains the input line.
 *
 *   RESULT
-*       TRUE on success; FALSE when TheDTDesc is NULL.
+*       TRUE on success. FALSE when TheDTDesc is NULL or check-only validation
+*       finds malformed mask text.
 *
 *   NOTES
-*       Unrecognized mask text is skipped rather than reported as an error.
+*       Normal creation keeps the historical behavior of skipping unrecognized
+*       mask text. Check-only mode accepts the documented quoted-byte, numeric,
+*       and ANY forms only.
 *
 ****************************************************************************
 *
@@ -259,6 +346,11 @@ int HandleMask(struct DTDesc *TheDTDesc)
  TheDTDesc->ReadBuffer[READBUFFERSIZE-1]='\0';
 
  DataPtr=TheDTDesc->ReadBuffer+KeywordLength[Mask];
+
+ if(TheDTDesc->CheckOnly && !ValidateMaskData(DataPtr))
+ {
+  return(FALSE);
+ }
 
 #if 1
  {
@@ -439,14 +531,16 @@ int HandleID(struct DTDesc *TheDTDesc)
 *
 *   FUNCTION
 *       Clears dth_Flags, scans the data after Flags= for the supported flag
-*       names, and ORs the corresponding values into dth_Flags. Other text is
-*       skipped.
+*       names, and ORs the corresponding values into dth_Flags. Normal creation
+*       skips other text. Check-only mode requires exact comma-separated flag
+*       names and rejects duplicates.
 *
 *   INPUTS
 *       TheDTDesc - Descriptor state whose ReadBuffer contains the input line.
 *
 *   RESULT
-*       TRUE on success; FALSE when TheDTDesc is NULL.
+*       TRUE on success. FALSE when TheDTDesc is NULL or check-only validation
+*       finds malformed flag text.
 *
 ****************************************************************************
 *
@@ -502,6 +596,63 @@ int HandleFlags(struct DTDesc *TheDTDesc)
  TheDTDesc->DTH.dth_Flags=0;
 
  Len=strlen(DataPtr);
+
+ if(TheDTDesc->CheckOnly)
+ {
+  const uint8_t *FlagPtr=DataPtr;
+  unsigned int SeenFlags=0;
+
+  while(*FlagPtr)
+  {
+   const uint8_t *EndPtr=FlagPtr;
+   int TokenLen;
+   int Match=-1;
+
+   while(*EndPtr && (*EndPtr!=','))
+   {
+    EndPtr++;
+   }
+
+   TokenLen=(int) (EndPtr-FlagPtr);
+   if(!TokenLen)
+   {
+    return(FALSE);
+   }
+
+   for(i=0; i<NumFlags; i++)
+   {
+    if((TokenLen==FlagLength[i]) &&
+       (strncmp(TheFlags[i], (const char *) FlagPtr, TokenLen)==0))
+    {
+     Match=i;
+     break;
+    }
+   }
+
+   if(Match<0)
+   {
+    return(FALSE);
+   }
+
+   if(SeenFlags & (1U << Match))
+   {
+    return(FALSE);
+   }
+   SeenFlags |= (1U << Match);
+
+   if(!*EndPtr)
+   {
+    break;
+   }
+
+   FlagPtr=EndPtr+1;
+   if(!*FlagPtr)
+   {
+    return(FALSE);
+   }
+  }
+ }
+
  if(!Len)
  {
   return(TRUE);
@@ -541,16 +692,21 @@ int HandleFlags(struct DTDesc *TheDTDesc)
 *
 *   FUNCTION
 *       Parses the data after Priority= with strtoul() in base 10 and stores
-*       the result in the 16-bit dth_Priority field.
+*       the result in the 16-bit dth_Priority field. Check-only mode accepts
+*       decimal digits with an optional leading minus in the runtime
+*       node-priority range.
 *
 *   INPUTS
 *       TheDTDesc - Descriptor state whose ReadBuffer contains the input line.
 *
 *   RESULT
-*       TRUE on success; FALSE when TheDTDesc is NULL.
+*       TRUE on success. FALSE when TheDTDesc is NULL or a check-only priority
+*       is not a complete decimal value in the supported range.
 *
 *   NOTES
-*       The parsed value is not range-validated before conversion to uint16_t.
+*       Normal creation keeps the historical conversion behavior. Check-only
+*       validation accepts values from -128 through 127, matching the range used
+*       when AddDataTypes assigns dth_Priority to Node.ln_Pri.
 *
 ****************************************************************************
 *
@@ -570,6 +726,37 @@ int HandlePriority(struct DTDesc *TheDTDesc)
 
  DataPtr=TheDTDesc->ReadBuffer+KeywordLength[Priority];
 
+ if(TheDTDesc->CheckOnly)
+ {
+  const uint8_t *CheckPtr=DataPtr;
+  long SignedPri;
+
+  if(*CheckPtr=='-')
+  {
+   CheckPtr++;
+  }
+
+  if(!*CheckPtr)
+  {
+   return(FALSE);
+  }
+
+  while(*CheckPtr)
+  {
+   if((*CheckPtr<'0') || (*CheckPtr>'9'))
+   {
+    return(FALSE);
+   }
+   CheckPtr++;
+  }
+
+  SignedPri=strtol((const char *) DataPtr, NULL, 10);
+  if((SignedPri < -128L) || (SignedPri > 127L))
+  {
+   return(FALSE);
+  }
+ }
+
  Pri=strtoul(DataPtr, NULL, 10);
 
  TheDTDesc->DTH.dth_Priority=(uint16_t) Pri;
@@ -584,15 +771,16 @@ int HandlePriority(struct DTDesc *TheDTDesc)
 *
 *   FUNCTION
 *       Compares ReadBuffer with the known Keyword= prefixes and calls the
-*       corresponding field handler for the first match. Lines with no known
-*       prefix are ignored.
+*       corresponding field handler for the first match. Normal creation ignores
+*       lines with no known prefix. Check-only mode accepts only empty lines,
+*       comments beginning with '#', and known keywords.
 *
 *   INPUTS
 *       TheDTDesc - Descriptor state containing the current input line.
 *
 *   RESULT
-*       The matched handler result, TRUE when no keyword matched, or FALSE when
-*       TheDTDesc is NULL.
+*       The matched handler result, TRUE for an ignored line in normal creation,
+*       or FALSE when TheDTDesc is NULL or check-only mode sees unknown text.
 *
 ****************************************************************************
 *
@@ -620,45 +808,44 @@ int HandleLine(struct DTDesc *TheDTDesc)
   }
  }
 
+ if((i==NumKeywords) && TheDTDesc->CheckOnly &&
+    TheDTDesc->ReadBuffer[0] && (TheDTDesc->ReadBuffer[0]!='#'))
+ {
+  return(FALSE);
+ }
+
  return(RetVal);
 }
 
-/****i* createdtdesc/RemoveNewLine ******************************************
+/****i* createdtdesc/ValidateDescription ***********************************
 *
 *   NAME
-*       RemoveNewLine -- Remove the trailing newline from an input line.
+*       ValidateDescription -- Validate required description fields.
 *
 *   FUNCTION
-*       Replaces a final '\n' in ReadBuffer with a NUL character.
+*       Checks the common required-field contract for both validation and
+*       descriptor output without creating an output file.
 *
 *   INPUTS
-*       TheDTDesc - Descriptor state containing a NUL-terminated line read by
-*                   Work().
+*       TheDTDesc - Parsed descriptor state.
 *
 *   RESULT
-*       TRUE after processing; FALSE when TheDTDesc is NULL.
-*
-*   NOTES
-*       A carriage return is not removed.
+*       TRUE when Name and BaseName are present and non-empty. FALSE otherwise.
 *
 ****************************************************************************
 *
 */
 
-int RemoveNewLine(struct DTDesc *TheDTDesc)
+static int ValidateDescription(const struct DTDesc *TheDTDesc)
 {
- int Len;
-
  if(!TheDTDesc)
  {
   return(FALSE);
  }
 
- Len=strlen(TheDTDesc->ReadBuffer);
-
- if(TheDTDesc->ReadBuffer[Len-1]=='\n')
+ if(!TheDTDesc->Name[0] || !TheDTDesc->BaseName[0])
  {
-  TheDTDesc->ReadBuffer[Len-1]='\0';
+  return(FALSE);
  }
 
  return(TRUE);
@@ -667,24 +854,26 @@ int RemoveNewLine(struct DTDesc *TheDTDesc)
 /****i* createdtdesc/Work ***************************************************
 *
 *   NAME
-*       Work -- Parse the input stream and request descriptor output.
+*       Work -- Parse the input stream and perform the selected action.
 *
 *   FUNCTION
-*       Reads lines into ReadBuffer, removes the trailing newline, and dispatches
-*       each line until end of input or a field handler fails. WriteOutDTD() is
-*       then called once, including after a handler failure.
+*       Reads complete text lines of at most READBUFFERSIZE-1 bytes, excluding
+*       the newline. A final line without a newline is accepted. Each line is
+*       NUL-terminated before dispatch. Embedded NUL bytes, longer lines and
+*       stream read errors fail before descriptor output. Check-only mode
+*       validates required fields without writing a descriptor.
 *
 *   INPUTS
 *       TheDTDesc - Initialized descriptor state and input stream.
 *
 *   RESULT
-*       TRUE when all dispatched lines and WriteOutDTD() succeed; FALSE when the
-*       descriptor state is invalid, a field handler fails, or output fails.
+*       TRUE when parsing and the selected check/output action succeed. FALSE
+*       for invalid state, invalid input, read error, field validation failure,
+*       or output failure.
 *
 *   NOTES
-*       Descriptor output is only attempted after all input lines parse
-*       successfully. A parse failure leaves an existing OutputName untouched
-*       and does not create a new partial descriptor.
+*       An input failure leaves any existing output untouched. Carriage returns
+*       are not stripped; the historical text parser's semantics are retained.
 *
 ****************************************************************************
 *
@@ -692,27 +881,55 @@ int RemoveNewLine(struct DTDesc *TheDTDesc)
 
 int Work(struct DTDesc *TheDTDesc)
 {
+ size_t Len=0;
+ int Ch;
+
  if(!TheDTDesc)
  {
   return(FALSE);
  }
 
- memset(TheDTDesc->ReadBuffer, '\0', READBUFFERSIZE);
-
- while(fgets(TheDTDesc->ReadBuffer, READBUFFERSIZE, TheDTDesc->Input))
+ while((Ch=fgetc(TheDTDesc->Input))!=EOF)
  {
-  RemoveNewLine(TheDTDesc);
+  if(Ch=='\n')
+  {
+   TheDTDesc->ReadBuffer[Len]='\0';
+   if(!HandleLine(TheDTDesc))
+   {
+    return(FALSE);
+   }
+   Len=0;
+  }
+  else
+  {
+   if(!Ch || (Len==READBUFFERSIZE-1))
+   {
+    return(FALSE);
+   }
+   TheDTDesc->ReadBuffer[Len++]=(uint8_t) Ch;
+  }
+ }
 
+ if(ferror(TheDTDesc->Input))
+ {
+  return(FALSE);
+ }
+
+ if(Len)
+ {
+  TheDTDesc->ReadBuffer[Len]='\0';
   if(!HandleLine(TheDTDesc))
   {
    return(FALSE);
   }
+ }
 
-  memset(TheDTDesc->ReadBuffer, '\0', READBUFFERSIZE);
+ if(TheDTDesc->CheckOnly)
+ {
+  return(ValidateDescription(TheDTDesc));
  }
 
  return(WriteOutDTD(TheDTDesc));
-
 }
 
 /****i* createdtdesc/WriteOutDTD ********************************************
@@ -754,17 +971,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  size_t DTCDsize = 0;
  int i;
 
- if(!TheDTDesc)
- {
-  return(FALSE);
- }
-
- if(strlen(TheDTDesc->Name)==0)
- {
-  return(FALSE);
- }
-
- if(strlen(TheDTDesc->BaseName)==0)
+ if(!ValidateDescription(TheDTDesc))
  {
   return(FALSE);
  }
@@ -781,6 +988,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
   TheDTDesc->Pattern[0]='#';
   TheDTDesc->Pattern[1]='?';
   TheDTDesc->Pattern[2]='\0';
+  TheDTDesc->DTH.dth_Pattern=TheDTDesc->Pattern;
  }
 
  if(TheDTDesc->DTCD)
@@ -1111,9 +1319,10 @@ int OpenInput(struct DTDesc *TheDTDesc)
 *       ParseArgs -- Parse createdtdesc command-line arguments.
 *
 *   FUNCTION
-*       Processes -o and -m option arguments, displays usage for -h, and stores
-*       other arguments as InputName. A later non-option argument replaces an
-*       earlier InputName.
+*       Processes -c, -o and -m options, displays usage for -h, and stores other
+*       arguments as InputName. -c selects check-only mode and cannot be combined
+*       with output or DTCD options. A later non-option argument replaces an
+*       earlier InputName. -h returns help immediately when encountered.
 *
 *   INPUTS
 *       argc      - Command argument count.
@@ -1122,7 +1331,8 @@ int OpenInput(struct DTDesc *TheDTDesc)
 *
 *   RESULT
 *       TRUE after normal parsing; DTDESC_HELP after displaying usage for -h;
-*       FALSE for invalid pointers or a missing -o/-m value.
+*       FALSE for invalid pointers, a missing -o/-m value, or an invalid
+*       check-only option combination.
 *
 ****************************************************************************
 *
@@ -1139,7 +1349,11 @@ int ParseArgs(int argc, char **argv, struct DTDesc *TheDTDesc)
 
  for(i=1; i<argc; i++)
  {
-  if(strcmp(argv[i], "-o") == 0)
+  if(strcmp(argv[i], "-c") == 0)
+  {
+   TheDTDesc->CheckOnly=TRUE;
+  }
+  else if(strcmp(argv[i], "-o") == 0)
   {
    if(++i >= argc)
    {
@@ -1172,6 +1386,13 @@ int ParseArgs(int argc, char **argv, struct DTDesc *TheDTDesc)
   }
  }
 
+ if(TheDTDesc->CheckOnly &&
+    ((TheDTDesc->OutputName!=(char *) TheDTDesc->Name) || TheDTDesc->DTCD))
+ {
+  Usage(TheDTDesc->ProgName);
+  return(FALSE);
+ }
+
  return(TRUE);
 }
 
@@ -1181,8 +1402,8 @@ int ParseArgs(int argc, char **argv, struct DTDesc *TheDTDesc)
 *       Usage -- Print the createdtdesc command syntax.
 *
 *   FUNCTION
-*       Writes the usage line to stderr, using the supplied program name or
-*       createdtdesc when ProgName is NULL.
+*       Writes the normal and check-only usage forms to stderr, using the
+*       supplied program name or createdtdesc when ProgName is NULL.
 *
 *   INPUTS
 *       ProgName - Program name to display, or NULL for the default name.
@@ -1199,9 +1420,10 @@ void Usage(char *ProgName)
  NamePtr = ProgName ? ProgName : DefaultName;
 
  fprintf(stderr, "\n"
-                 "usage: %s [-o <Output-Name>] [-m <DTCD HUNK binary>] <Input-Name>\n"
+                 "usage: %s [-o <Output-Name>] [-m <DTCD HUNK binary>] [Input-Name]\n"
+                 "       %s -c [Input-Name]\n"
                  "\n",
-        NamePtr);
+        NamePtr, NamePtr);
 }
 
 /****i* createdtdesc/Cleanup ************************************************

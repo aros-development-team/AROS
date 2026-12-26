@@ -6,8 +6,9 @@ examinedtdesc creates one out of a DataType-descriptor.
 These ASCII-files are the DataTypeDescriptions (*.dtd) .
 *.dtd files consist of Keyword=Data pairs in separate lines.
 Lines starting with a '#' or empty lines are ignored.
-In fact, my parser is so dumb, that it ignores anything
-but the keywords. But this may change in future!
+Normal creation keeps the historical parser behavior and ignores lines
+that do not begin with one of the known keywords. createdtdesc -c performs a
+strict check instead and does not write a descriptor.
 Currently you can feed this file FORMAT to createdtdesc and
 it will produce a valid DataType descriptor.
 Comments in lines are not allowed, even when they start with a '#'!
@@ -79,6 +80,20 @@ Currently the following 9 Keywords are defined:
 
 9)  Priority    In most cases priority is 0. When this Keyword
                 is missing 0 is assumed.
+
+Both modes accept at most 255 bytes per line, excluding newline, and reject
+embedded NUL bytes and input read errors before writing a descriptor. A final
+line without a newline is accepted.
+
+Strict check mode (-c) validates known keywords.
+Mask accepts the documented quoted-byte, numeric-byte, and ANY forms separated
+by spaces or tabs. Numeric bytes use base detection as in normal creation. Flags
+may be empty or use the supported comma-separated names without duplicates.
+Priority must contain decimal digits, optionally preceded by a minus, and be
+in the range -128 through 127. Name and BaseName are required and
+non-empty. ID and GroupID retain normal creation semantics; Pattern remains
+optional and defaults to #?, and Mask may be empty. Check mode does not
+validate Amiga pattern syntax or evaluate recognition collisions.
 
 Example:
 
