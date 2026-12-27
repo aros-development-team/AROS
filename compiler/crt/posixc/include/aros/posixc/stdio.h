@@ -64,9 +64,15 @@ void funlockfile(FILE *);
 
 /* Extensions requiring feature guards */
 
+/* POSIX.1-1990 */
+#if defined(__cplusplus) || !defined(__STRICT_ANSI__) \
+    || defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+    || defined(_XOPEN_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
+FILE *fdopen(int filedes, const char *mode);
+#endif
+
 /* GNU or XSI */
 #if defined(_GNU_SOURCE) || defined(_XOPEN_SOURCE)
-FILE *fdopen(int filedes, const char *mode);
 int pclose(FILE *);
 FILE *popen(const char *, const char *);
 char *tempnam(const char *dir, const char *pfx);
