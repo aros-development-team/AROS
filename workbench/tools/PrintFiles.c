@@ -1,3 +1,32 @@
+/****** PrintFiles
+    NAME
+        PrintFiles -- Print one or more files using DataTypes.
+
+    SYNOPSIS
+        PrintFiles [-f] [-u N] file [file...]
+
+    FUNCTION
+        Prints files in argument order using their DataTypes print methods.
+        The file format must be supported by a datatype that can print it.
+        When launched from Wanderer, the program accepts project files
+        supplied with the startup message.
+
+    INPUTS
+        -f - Send a form feed after each successful datatype print call.
+        -u N - Printer unit number. Default: 0.
+        file - File to print. Specify options before filenames.
+        Icon ToolTypes FORMFEED and UNIT select the corresponding options
+        when launched from Wanderer.
+
+    EXAMPLE
+        PrintFiles -f -u 0 RAM:Report.txt RAM:Picture.iff
+
+    NOTES
+        A zero return code does not guarantee that all files were printed.
+        Files that cannot be opened as datatype objects may be skipped
+        without a diagnostic.
+*******/
+
 /*
     Copyright (C) 2012, The AROS Development Team. All rights reserved.
 
