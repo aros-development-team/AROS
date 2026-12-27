@@ -1,6 +1,6 @@
 Assign EXISTS "Developer:" >NIL:
 If WARN
-    If EXISTS "$DEVELPATH"
+    If EXISTS "$DEVELPATH" NOREQ
         Assign "Developer:" "$DEVELPATH"
     EndIf
 Endif
