@@ -1,3 +1,43 @@
+/****** FKey
+    NAME
+        FKey -- Assign actions to keyboard shortcuts.
+
+    SYNOPSIS
+        FKey [CX_PRIORITY <n>] [CX_POPKEY <expression>] [CX_POPUP]
+
+    FUNCTION
+        Open the configuration window with the popup shortcut. Create or
+        delete key assignments, select an action and supply its parameter
+        where required. Save the assignments to the program icon to retain
+        them across restarts. Hide or iconify the window to keep FKey running.
+
+        Available actions:
+        Cycle windows - Bring the rearmost eligible window on the active
+            window's screen to the front and activate it.
+        Cycle screens - Send the front screen to the back.
+        Enlarge window - Resize a window with a sizing gadget to its maximum
+            dimensions, limited by the screen dimensions.
+        Shrink window - Resize a window with a sizing gadget to its minimum.
+        Toggle window size - Use the window's native zip operation.
+        Rescue window - Move the active window toward the visible screen area.
+        Insert text - Insert the configured text.
+        Run program - Execute the configured Shell command asynchronously.
+        Run ARexx - Send the configured command to the REXX interpreter and
+            wait for its reply. FKey attempts to start RexxMast if necessary.
+            Script output is directed to a console window.
+
+    INPUTS
+        CX_PRIORITY - Commodity priority (default 0).
+        CX_POPKEY   - Popup key expression (default ctrl alt f).
+        CX_POPUP    - Open the configuration window at startup.
+
+        Workbench tooltypes use the same names; set CX_POPUP=YES to open
+        the window at startup.
+
+    BUGS
+        The Shell accepts PORT and QUIET, but FKey does not use them.
+*******/
+
 /*
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
