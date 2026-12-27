@@ -1,3 +1,34 @@
+/****** GraphicDump
+    NAME
+        GraphicDump -- Print the frontmost public screen.
+
+    TEMPLATE
+        SIZE/K,TINY/S,SMALL/S,MEDIUM/S,LARGE/S,DELAY/N/K,UNIT/N/K,DOTS
+
+    FUNCTION
+        After a delay, GraphicDump prints the frontmost screen if it is
+        public and can be locked. Fractional sizes preserve aspect ratio.
+        Ctrl-C requests cancellation of an outstanding print operation.
+
+    INPUTS
+        SIZE - TINY, SMALL, MEDIUM, LARGE, or dimensions X:Y in printer dots.
+        TINY, SMALL, MEDIUM, LARGE - One quarter, one half, three quarters,
+            or the full available print width. Default: SMALL.
+        DELAY - Delay in seconds before capturing the screen. Default: 10.
+        UNIT - Intended printer selection. See BUGS. Default: 0.
+        DOTS - Dimensions X:Y in printer dots. Initial values: 300:300.
+        Size switches override SIZE; DOTS overrides the switches.
+        The same option names are available as icon ToolTypes.
+
+    EXAMPLE
+        GraphicDump LARGE DELAY 5
+
+    BUGS
+        UNIT is passed as device flags rather than the printer unit number.
+        The program opens printer unit 0 regardless of this argument.
+        Printing errors do not necessarily produce a nonzero return code.
+*******/
+
 /*
     Copyright (C) 2012, The AROS Development Team. All rights reserved.
 
