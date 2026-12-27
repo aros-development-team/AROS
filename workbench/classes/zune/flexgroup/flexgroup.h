@@ -14,16 +14,11 @@
 #define MUIB_Flexgroup             (MUIB_AROS | 0x00000700)
 
 /*** Attributes *************************************************************/
-#define MUIA_Flexgroup_Direction \
-    (MUIB_Flexgroup | 0x00000000)   /* Zune: V1 isg LONG */
-#define MUIA_Flexgroup_Justify \
-    (MUIB_Flexgroup | 0x00000001)   /* Zune: V1 isg LONG */
-#define MUIA_Flexgroup_Align \
-    (MUIB_Flexgroup | 0x00000002)   /* Zune: V1 isg LONG */
-#define MUIA_Flexgroup_Gap \
-    (MUIB_Flexgroup | 0x00000003)   /* Zune: V1 isg LONG */
-#define MUIA_Flexgroup_Wrap \
-    (MUIB_Flexgroup | 0x00000004)   /* Zune: V1 isg BOOL */
+#define MUIA_Flexgroup_Direction   (MUIB_Flexgroup | 0x00000000)   /* ISG  LONG */
+#define MUIA_Flexgroup_Justify     (MUIB_Flexgroup | 0x00000001)   /* ISG  LONG */
+#define MUIA_Flexgroup_Align       (MUIB_Flexgroup | 0x00000002)   /* ISG  LONG */
+#define MUIA_Flexgroup_Gap         (MUIB_Flexgroup | 0x00000003)   /* ISG  LONG */
+#define MUIA_Flexgroup_Wrap        (MUIB_Flexgroup | 0x00000004)   /* ISG  BOOL */
 
 enum
 {

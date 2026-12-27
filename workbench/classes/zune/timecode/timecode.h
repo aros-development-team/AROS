@@ -1,7 +1,9 @@
 #ifndef ZUNE_TIMECODE_H
 #define ZUNE_TIMECODE_H
 
-/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+*/
 
 #include <libraries/mui.h>
 #include <exec/types.h>
