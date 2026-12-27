@@ -1,3 +1,26 @@
+/****** KeyShow
+    NAME
+        KeyShow -- Display keyboard character assignments.
+
+    SYNOPSIS
+        KeyShow
+
+    FUNCTION
+        KeyShow displays the current default keymap in a graphical keyboard.
+        Use Shift, Alt and Control to examine supported modifier combinations.
+        The program icon ToolType TYPE selects the keyboard representation:
+        PC104 or PC105. Other values, or an absent TYPE, select Amiga.
+        The icon is read even when starting from the Shell.
+        TYPE does not change the system keymap.
+        Commodities appear and disappear commands show and hide the window.
+        Closing the window quits the program. A Ctrl-C process break signal
+        quits; a Ctrl-F process break signal requests the window to appear.
+
+    NOTES
+        Some dead-key and control-character combinations are not fully
+        represented.
+*******/
+
 /*
     Copyright (C) 2012, The AROS Development Team. All rights reserved.
 */
