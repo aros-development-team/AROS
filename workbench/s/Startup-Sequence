@@ -72,12 +72,14 @@ EndIf
 
 Copy >NIL: "ENVARC:" "ENV:" ALL NOPRO NOREQ PAT "~(def_#?.info)"
 
-If EXISTS "ENV:SYS/theme.var"
+If EXISTS "${SYS/theme.var}" NOREQ
     Assign "THEME:" "${SYS/theme.var}"
 Else
-    Assign "THEME:" "THEMES:AROSDefault"
+    If EXISTS "THEMES:AROSDefault" NOREQ
+        Assign "THEME:" "THEMES:AROSDefault"
+    EndIf
 EndIf
-If EXISTS "THEME:Images"
+If EXISTS "THEME:Images" NOREQ
     Assign "IMAGES:"  "THEME:Images" PREPEND
 
     ; THEMEIMAGES: is where the images of the theme are found. It starts with
@@ -146,7 +148,9 @@ EndIf
 
 If EXISTS "C:Decoration"
     If EXISTS "ENV:SYS/theme.var"
-        C:Decoration <NIL: >NIL:
+        If EXISTS "THEME:" NOREQ
+            C:Decoration <NIL: >NIL:
+        EndIf
     EndIf
 EndIf
 
@@ -154,7 +158,7 @@ IPrefs
 
 Assign EXISTS "Extras:" >NIL:
 If WARN
-    If EXISTS "$EXTRASPATH"
+    If EXISTS "$EXTRASPATH" NOREQ
         Assign "Extras:" "$EXTRASPATH"
     Else
         Assign "Extras:" "SYS:Extras" >NIL:
@@ -165,7 +169,7 @@ If WARN
 EndIf
 
 If EXISTS "ENV:SYS/Packages"
-    List "ENV:SYS/Packages" NOHEAD FILES TO "T:P" LFORMAT="If EXISTS ${SYS/Packages/%N}*NCD ${SYS/Packages/%N}*NIf EXISTS S/%N-Startup*NExecute S/%N-Startup*NElse*NIf EXISTS S/Package-Startup*NExecute S/Package-Startup*NEndIf*NEndIf*NEndIf*N"
+    List "ENV:SYS/Packages" NOHEAD FILES TO "T:P" LFORMAT="If EXISTS ${SYS/Packages/%N} NOREQ*NCD ${SYS/Packages/%N}*NIf EXISTS S/%N-Startup*NExecute S/%N-Startup*NElse*NIf EXISTS S/Package-Startup*NExecute S/Package-Startup*NEndIf*NEndIf*NEndIf*N"
     Execute "T:P"
     Delete "T:P" QUIET
     CD "SYS:"
