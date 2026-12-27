@@ -1,3 +1,31 @@
+/****** Opaque
+    NAME
+        Opaque -- Move and resize windows with their contents visible.
+
+    SYNOPSIS
+        Opaque [CX_PRIORITY <n>]
+
+    FUNCTION
+        Opaque updates window position or size while dragging a window's
+        drag or sizing gadget. Release the mouse button to finish the action.
+        It observes the Intuition preference for off-screen layers and
+        updates that preference when the IControl settings change.
+
+        During resizing, Opaque may defer updates while an application has
+        an unprocessed size notification. This wait is bounded.
+        Use Exchange to enable, disable or remove the commodity.
+
+    INPUTS
+        CX_PRIORITY - Commodity priority. The Shell also accepts PRI.
+            The default is -120 when started from the Shell and 0 when
+            started from Workbench without a CX_PRIORITY tooltype.
+
+    BUGS
+        Some application-defined drag and sizing gadgets in GZZ inner
+        layers and BOOPSI gadgets with custom hit testing are not handled
+        correctly.
+*******/
+
 /*
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
