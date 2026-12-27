@@ -296,6 +296,7 @@ static int InitText(struct Text_Data *td)
 	    return 1;
 
 	FreeVec(td->attr.ta_Name);
+	td->attr.ta_Name = NULL;
 
 	/* The opening has failed, so try to open the topaz font */
 	td->attr.ta_Name = StrCopy("topaz.font");
@@ -306,6 +307,7 @@ static int InitText(struct Text_Data *td)
 	    return 1;
 
 	FreeVec(td->attr.ta_Name);
+	td->attr.ta_Name = NULL;
     }
 
     return 0;
@@ -356,60 +358,71 @@ static int LoadText(struct Text_Data *td, STRPTR filename, BPTR file)
 **************************************************************************/
 static int LoadTextAsIFF(struct Text_Data *td, STRPTR filename, struct IFFHandle *iff)
 {
-    StopChunk(iff, MAKE_ID('F','T','X','T'), MAKE_ID('C','H','R','S'));
+    if (StopChunk(iff, MAKE_ID('F','T','X','T'), MAKE_ID('C','H','R','S')))
+        return 0;
 
     td->buffer_allocated_len = 0;
-    td->buffer_allocated = 0;
+    td->buffer_allocated = NULL;
 
     while (1)
     {
-	struct ContextNode *cn;
-	LONG error = ParseIFF(iff, IFFPARSE_SCAN);
+        struct ContextNode *cn;
+        LONG add_size;
+        ULONG pre_size, new_size;
+        QUAD requested;
+        UBYTE *newbuf;
 
-	if (!(!error || error == IFFERR_EOC))
-	    break;
+        LONG error = ParseIFF(iff, IFFPARSE_SCAN);
+        /* Keep text from complete chunks if the remaining stream is damaged. */
+        if (error != 0 && error != IFFERR_EOC)
+            break;
 
-	cn = CurrentChunk(iff);
-	if (!cn)
-	    continue;
+        cn = CurrentChunk(iff);
+        if (!cn || cn->cn_ID != MAKE_ID('C','H','R','S'))
+            continue;
 
-	if (cn->cn_ID == MAKE_ID('C','H','R','S'))
-	{
-	    LONG pre_size = td->buffer_allocated_len;
-	    LONG add_size = cn->cn_Size;
+        add_size = cn->cn_Size;
+        pre_size = td->buffer_allocated_len;
+        requested = (QUAD)pre_size + (QUAD)add_size + 1;
+        /* Keep two full text buffers within the signed LONG byte-count range. */
+        if (add_size < 0 || requested > 0x7FFFFFFFLL / 2 || !DTIO_SIZE_OK(requested))
+        {
+            SetIoErr(ERROR_OBJECT_TOO_LARGE);
+            return 0;
+        }
+        if (add_size == 0)
+            continue;
 
-	    if (td->buffer_allocated)
-	    {
-		STRPTR newbuf = (STRPTR) AllocVec(pre_size + add_size, 0);
-		if (newbuf)
-		{
-		    CopyMem(td->buffer_allocated, newbuf, pre_size);
-		    FreeVec(td->buffer_allocated);
-		    td->buffer_allocated = newbuf;
-		}
-		else
-		{
-		    FreeVec(td->buffer_allocated);
-		    td->buffer_allocated = NULL;
-		}
-	    }
-	    else
-		td->buffer_allocated = (STRPTR) AllocVec(add_size, 0);
+        new_size = pre_size + (ULONG)add_size;
+        newbuf = AllocVec(new_size + 1, MEMF_PUBLIC);
+        if (!newbuf)
+        {
+            SetIoErr(ERROR_NO_FREE_STORE);
+            return 0;
+        }
 
-	    if (td->buffer_allocated)
-	    {
-		td->buffer_allocated_len = pre_size + add_size;
-		ReadChunkBytes(iff, &td->buffer_allocated[pre_size], add_size);
-	    }
-	}
+        if (td->buffer_allocated)
+            CopyMem(td->buffer_allocated, newbuf, pre_size);
+        if (ReadChunkBytes(iff, newbuf + pre_size, add_size) != add_size)
+        {
+            FreeVec(newbuf);
+            if (!td->buffer_allocated)
+                SetIoErr(ERROR_OBJECT_WRONG_TYPE);
+            break;
+        }
+
+        newbuf[new_size] = 10;
+        if (td->buffer_allocated)
+            FreeVec(td->buffer_allocated);
+        td->buffer_allocated = newbuf;
+        td->buffer_allocated_len = new_size;
     }
 
     if (!td->buffer_allocated)
-	return 0;
+        return 0;
 
     td->title = StrCopy(filename);
-
-    return 1;
+    return td->title != NULL;
 }
 
 /**************************************************************************
@@ -1218,7 +1231,7 @@ static struct Line *NewFindWordBegin(struct Text_Data *td, LONG x, LONG y, LONG 
 #endif
     if (!line) return NULL;
 
-    if (line_xpos == -1) return line;
+    if (line_xpos < 0 || line_xpos >= line->ln_TextLen) return line;
 #ifdef MORPHOS_AG_EXTENSION
         *lxpos = line_xpos;
 #endif
@@ -1269,7 +1282,7 @@ static struct Line *NewFindWordEnd(struct Text_Data *td, LONG x, LONG y, LONG *x
 #endif
     if (!line) return NULL;
 
-    if (line_xpos == -1) return line;
+    if (line_xpos < 0 || line_xpos >= line->ln_TextLen) return line;
 #ifdef MORPHOS_AG_EXTENSION
         *lxpos = line_xpos;
 #endif
@@ -1304,6 +1317,8 @@ static struct Line *NewFindWordEnd(struct Text_Data *td, LONG x, LONG y, LONG *x
 static int HandleMouse(struct Text_Data *td, struct RastPort *rp, LONG x, LONG y, LONG code, ULONG secs, ULONG mics)
 {
     LONG xcur;
+
+    if (!rp) return 0;
 
     x += td->horiz_top * td->horiz_unit;
 #ifdef MORPHOS_AG_EXTENSION
@@ -1346,17 +1361,19 @@ static int HandleMouse(struct Text_Data *td, struct RastPort *rp, LONG x, LONG y
 #ifdef MORPHOS_AG_EXTENSION
         	LONG txtstart, txtend;
         	struct Line *newline = NewFindWordBegin(td, x, y, &xstart, &txtstart);
-        	NewFindWordEnd(td, x, y, &xend, &txtend);
+		struct Line *endline = NewFindWordEnd(td, x, y, &xend, &txtend);
 
-		if (newline != NULL) { /* if below all text, NewFindWordBegin returns \0 */
-        	    if (newline->ln_Text[txtstart] != '\0')
-        	    {
-                        strcpy(td->word, "link ");
-                        strncpy(&td->word[5], &newline->ln_Text[txtstart], txtend-txtstart);
-                        td->word[5+txtend-txtstart] = 0;
-                        D(bug("%ld %ld %s\n", txtstart, txtend, td->word));
-                        TriggerWord(td, td->word);
-        	    }
+		/* An overlong or cross-segment word is not a valid link command. */
+		if (newline != NULL && endline == newline &&
+		    txtstart >= 0 && txtend > txtstart &&
+		    txtend <= newline->ln_TextLen &&
+		    (ULONG)(txtend - txtstart) < sizeof(td->word) - 5)
+		{
+		    ULONG wordlen = (ULONG)(txtend - txtstart);
+		    CopyMem(newline->ln_Text + txtstart, td->word + 5, wordlen);
+		    CopyMem("link ", td->word, 5);
+		    td->word[5 + wordlen] = '\0';
+		    TriggerWord(td, td->word);
 		}
 #else
  
@@ -2248,7 +2265,12 @@ STATIC struct Gadget *_OM_NEW(struct IClass *cl, Object * o, struct opSet *msg)
 	    td->attr.ta_Name = StrCopy(ta->ta_Name);
 	    td->attr.ta_YSize = ta->ta_YSize;
 	}
-	InitText(td);
+	if (!InitText(td))
+	{
+	    SetIoErr(ERROR_OBJECT_NOT_FOUND);
+	    CoerceMethod(cl, (Object *) g, OM_DISPOSE);
+	    return NULL;
+	}
 #ifdef MORPHOS_AG_EXTENSION
         /* remember our object pointer for internal use */
         td->obj = (Object *) g;
@@ -2944,6 +2966,11 @@ LONG DT_HandleInputMethod(struct IClass * cl, struct Gadget * g, struct gpInput 
     {
 	struct RastPort *rp;
 	rp = ObtainGIRPort(msg->gpi_GInfo);
+	if (!rp)
+	{
+	    ReleaseSemaphore(&(si->si_Lock));
+	    return GMR_NOREUSE;
+	}
 #ifdef MORPHOS_AG_EXTENSION
         /* remember object and gadgetinfo used by TriggerLink() */
         td->ginfo = msg->gpi_GInfo;
@@ -2973,9 +3000,11 @@ LONG DT_HandleInputMethod(struct IClass * cl, struct Gadget * g, struct gpInput 
 	{
 	    struct RastPort *rp = ObtainGIRPort(msg->gpi_GInfo);
 
-	    HandleMouse(td, rp, msg->gpi_Mouse.X, msg->gpi_Mouse.Y, 0, ievent->ie_TimeStamp.tv_secs, ievent->ie_TimeStamp.tv_micro);
 	    if (rp)
+	    {
+	        HandleMouse(td, rp, msg->gpi_Mouse.X, msg->gpi_Mouse.Y, 0, ievent->ie_TimeStamp.tv_secs, ievent->ie_TimeStamp.tv_micro);
 	        ReleaseGIRPort(rp);
+	    }
 	} else
 	{
 	    if (ievent->ie_Class == IECLASS_RAWKEY)

@@ -79,6 +79,7 @@
 #include <sys/syslog.h>
 
 #include <kern/amiga_includes.h>
+#include <kern/syscall_fence.h>
 
 #include <exec/libraries.h>
 #include <exec/memory.h>
@@ -271,7 +272,7 @@ netmodule_load1(const char *libname, struct netmodule **nmp, int optional, int n
         return (ENOENT);
     }
 
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
 
     res = NetModuleAttach(base, &nm);
     if(res != NMA_OK) {
@@ -321,7 +322,7 @@ netmodule_load1(const char *libname, struct netmodule **nmp, int optional, int n
 
     if(nostart) {
         /* known by name from here on; whoever asked starts it or unloads it */
-        ReleaseSemaphore(&syscall_semaphore);
+        syscall_fence_release();
         if(nmp != NULL)
             *nmp = nm;
         return (0);
@@ -334,7 +335,7 @@ netmodule_load1(const char *libname, struct netmodule **nmp, int optional, int n
         Remove((struct Node *)&nl->nl_node);
         goto fail_attached;
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
 
     __log(LOG_NOTICE, "module %s loaded from %s.", nm->nm_name, file);
     if(nmp != NULL)
@@ -344,7 +345,7 @@ netmodule_load1(const char *libname, struct netmodule **nmp, int optional, int n
 fail_attached:
     NetModuleDetach(base);
 fail_open:
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
     netmodlib_close(base);
     FreeMem(nl, size);
     return (error);
@@ -361,7 +362,7 @@ netmodule_unload(struct netmodule *nm)
         return (EINVAL);
     base = nl->nl_base;
 
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
     /*
      * Stopped first, and only if it lets itself be stopped: in use, the
      * module stays as it is and its library stays open. A module that was
@@ -369,7 +370,7 @@ netmodule_unload(struct netmodule *nm)
      * it.
      */
     if((nm->nm_flags & NMF_STARTED) && (error = netmodule_unregister(nm)) != 0) {
-        ReleaseSemaphore(&syscall_semaphore);
+        syscall_fence_release();
         __log(LOG_NOTICE, "module %s is not unloaded: it %s (error %ld).", nm->nm_name,
               error == EBUSY ? "is in use" : "cannot be stopped", (long)error);
         return (error);
@@ -378,7 +379,7 @@ netmodule_unload(struct netmodule *nm)
     __log(LOG_NOTICE, "module %s unloaded (%s).", nm->nm_name, nl->nl_file);
     nm->nm_library = NULL;
     NetModuleDetach(base);      /* the module closes arostcp.library */
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
 
     netmodlib_close(base);      /* nm is gone with it */
     FreeMem(nl, nl->nl_size);

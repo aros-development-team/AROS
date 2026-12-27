@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/kernel.h>
@@ -296,7 +296,8 @@ int __startup startup(struct TagItem *msg, ULONG magic)
 
     /* The following is a typical AROS bootup sequence */
     InitCode(RTF_SINGLETASK, 0);        /* Initialize early modules. This includes hostlib.resource. */
-    core_Start(hostlib);                /* Got hostlib.resource. Initialize our interrupt mechanism. */
+    if (!core_Start(hostlib))           /* Initialize our interrupt mechanism. */
+        return 1;
     InitCode(RTF_COLDSTART, 0);         /* Boot!                                                     */
 
     /* If we returned here, something went wrong, and dos.library failed to take over */

@@ -1581,6 +1581,11 @@ static int PCIDT_InitClass(LIBBASETYPEPTR LIBBASE)
     struct Library *UtilityBase = psd->utilityBase;
     APTR KernelBase = psd->kernelBase;
     struct pHidd_PCI_AddHardwareDriver msg, *pmsg = &msg;
+    struct TagItem tags[] =
+    {
+        { TAG_IGNORE,               0 },
+        { TAG_DONE,                 0 }
+    };
     OOP_Object *pci;
     APTR bootinfo;
     APTR dtb;
@@ -1643,12 +1648,15 @@ static int PCIDT_InitClass(LIBBASETYPEPTR LIBBASE)
 
     msg.mID = OOP_GetMethodID(IID_Hidd_PCI, moHidd_PCI_AddHardwareDriver);
     msg.driverClass = psd->pcidtDriverClass;
-    msg.instanceTags = NULL;
+    msg.instanceTags = tags;
 
     /* One driver instance per bridge, in the order discovered */
     for (i = 0; i < psd->bridgeCount; i++)
     {
         D(bug("[PCIDT:Driver] %s: registering bridge %u\n", __func__, i);)
+        /* The bus numbers behind a bridge need not start at 0 */
+        tags[0].ti_Tag  = psd->hiddPCIDriverAB + aoHidd_PCIDriver_FirstBus;
+        tags[0].ti_Data = psd->bridges[i].busStart;
         OOP_DoMethod(pci, (OOP_Msg)pmsg);
     }
 

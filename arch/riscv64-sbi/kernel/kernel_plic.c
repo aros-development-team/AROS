@@ -140,9 +140,13 @@ int krnPLICInit(struct krnFDTInfo *info)
         krnSBIPutStr("plic:      UltraRISC claim erratum - sources are"
                      " isolated before each claim\n");
 
-    plic_nctx = info->plic_ncontexts;
-    for (n = 0; n < plic_nctx; n++)
-        plic_ctxlist[n] = info->plic_contexts[n];
+    /* A hart without a supervisor context has -1 in the table */
+    plic_nctx = 0;
+    for (n = 0; n < info->plic_ncontexts; n++)
+    {
+        if (info->plic_contexts[n] >= 0)
+            plic_ctxlist[plic_nctx++] = info->plic_contexts[n];
+    }
 
     /* A warm restart comes through here with the old kernel's targets */
     for (n = 0; n < RISCV_MAXCPUS; n++)

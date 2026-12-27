@@ -2,7 +2,6 @@
     Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Thailand
-    Author: software.thai.net/locale/
 */
 
 #include "country_locale.h"

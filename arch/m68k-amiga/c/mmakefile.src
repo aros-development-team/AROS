@@ -1,4 +1,4 @@
-# Copyright (C) 2003-2019, The AROS Development Team. All rights reserved.
+# Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros.cfg
 
@@ -27,7 +27,7 @@ TARGET_ISA_AFLAGS:=$(ISA_MC68060_FLAGS)
 
 #MM workbench-c-m68k-gdbstub : linklibs-romhack
 
-#MM workbench-c-m68k-arosbootstrap : linklibs-loadseg
+#MM workbench-c-m68k-arosbootstrap-elf : linklibs-loadseg
 
 #MM workbench-c-m68k-setpatcharos : linklibs-loadseg
 #MM workbench-c-m68k-setpatch : kernel-setpatch-includes kernel-setpatch-linklib
@@ -57,9 +57,25 @@ USER_LDFLAGS  := -L$(GENDIR)/lib -static
 
 CFILES	      := AROSBootstrap
 
-%build_prog mmake=workbench-c-m68k-arosbootstrap progname=AROSBootstrap \
-    files=$(CFILES) targetdir=$(AROSARCHDIR) \
+%build_prog mmake=workbench-c-m68k-arosbootstrap-elf progname=AROSBootstrap \
+    files=$(CFILES) targetdir=$(GENDIR)/$(CURDIR)/arosbootstrap \
     usestartup=no uselibs="loadseg z.static" lto=no
+
+# AROSBootstrap is loaded by the LoadSeg() of Kickstart 1.3 and 2.0, which
+# reject HUNK_RELRELOC32. elf2hunk writes one for the references from
+# libgcc's .eh_frame into .text, and AROSBootstrap does no unwinding.
+$(AROSARCHDIR)/AROSBootstrap : $(GENDIR)/$(CURDIR)/arosbootstrap/AROSBootstrap
+	%fileactionmsg msg="Removing .eh_frame from" file="$@"
+	$(Q)$(MKDIR) $(AROSARCHDIR)
+	$(Q)$(TARGET_OBJCOPY) --remove-section=.eh_frame $< $@
+
+#MM workbench-c-m68k-arosbootstrap : workbench-c-m68k-arosbootstrap-elf
+workbench-c-m68k-arosbootstrap : $(AROSARCHDIR)/AROSBootstrap
+	@$(NOP)
+
+#MM workbench-c-m68k-arosbootstrap-quick : workbench-c-m68k-arosbootstrap-elf-quick
+workbench-c-m68k-arosbootstrap-quick : $(AROSARCHDIR)/AROSBootstrap
+	@$(NOP)
 
 CFILES	      := mmudump
 

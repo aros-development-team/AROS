@@ -39,12 +39,21 @@ struct Process {
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KStructLayout { UWORD shadow_type; };
+#include "file-record.inc"
+
 struct M68KEmuContext {
+    struct M68KFileHandle *files;
     UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr;
     struct Task *emu_task;
+    BOOL main_task_reused;
     unsigned num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[16];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3];
+        UBYTE exec_task;
+    } shadow_map[16];
     BPTR *handles; ULONG num_handles;
+    unsigned char handle_lock[1024];   /* m68k_bptr_out/m68k_bptr_drop keep the lock marks (M68KEMU_MAX_HANDLES) */
     char program_name[108];
     void *wb_startup; BOOL wb_queued;
     ULONG entry_point,m68k_argsize,m68k_sysbase;
@@ -70,9 +79,13 @@ static void fixture_bug(const char *format,...) {(void)format;}
 #define bug(...) fixture_bug(__VA_ARGS__)
 static void *AllocVec(size_t n,ULONG flags) {(void)flags;void *p=calloc(1,n);assert(p);return p;}
 static void *m68k_to_host(struct M68KEmuContext *ctx,ULONG a) {return ctx->mem+a;}
-static ULONG read32(struct M68KEmuContext *ctx,ULONG a) {
+static ULONG m68k_read32(struct M68KEmuContext *ctx,ULONG a) {
     assert(a<=sizeof(ctx->mem)-4);
     return ((ULONG)ctx->mem[a]<<24)|((ULONG)ctx->mem[a+1]<<16)|((ULONG)ctx->mem[a+2]<<8)|ctx->mem[a+3];
+}
+static void m68k_write16(struct M68KEmuContext *ctx,ULONG a,UWORD v) {
+    assert(a<=sizeof(ctx->mem)-2);
+    ctx->mem[a]=(UBYTE)(v>>8);ctx->mem[a+1]=(UBYTE)v;
 }
 static void m68k_write32(struct M68KEmuContext *ctx,ULONG a,ULONG v) {
     assert(a<=sizeof(ctx->mem)-4);
@@ -109,7 +122,16 @@ static void *shadow_lookup(struct M68KEmuContext *ctx,ULONG a) {
     return NULL;
 }
 static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) {(void)ctx;(void)a;(void)task;}
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{ (void)ctx; (void)task; (void)addr; }
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task)
+{ (void)ctx; (void)a; (void)task; }
 #include "handles.inc"
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)proc; m68k_write32(ctx, a + M68K_PR_WINDOWPTR, 0); }
 #include "initial.inc"
 #include "process.inc"
 static int m68kemu_thunks_exec[1],m68kemu_thunks_exec_gen[1],m68kemu_thunks_dos[1],m68kemu_thunks_dos_gen[1];
@@ -124,6 +146,9 @@ static BPTR SetProgramDir(BPTR dir) {(void)dir;return 7;}
 static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message;++messages_enqueued;}
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
+static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_chipset_settings(struct M68KEmuContext *ctx) {(void)ctx;}
+static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}
 static void M68KEmu_AutoOpenLibs(struct M68KEmuContext *ctx) {auto_argptr=ctx->m68k_argptr;auto_argsize=ctx->m68k_argsize;}
@@ -159,7 +184,7 @@ static void reset(struct M68KEmuContext *ctx) {
 }
 static void release(struct M68KEmuContext *ctx) {free(ctx->handles);ctx->handles=NULL;}
 static void expect_stream(struct M68KEmuContext *ctx,ULONG a,BPTR native,const char *label) {
-    ULONG v=read32(ctx,a);int valid=native?(v>=M68KEMU_HANDLE_BASE&&v<M68KEMU_HANDLE_BASE+M68KEMU_MAX_HANDLES*4):v==0;
+    ULONG v=m68k_read32(ctx,a);int valid=native?(v>=M68KEMU_HANDLE_BASE&&v<M68KEMU_HANDLE_BASE+M68KEMU_MAX_HANDLES*4):v==0;
     check(valid,label);check(valid&&m68k_bptr_in(ctx,v)==native,"full-width BPTR roundtrip");
 }
 static void expect_projection(struct M68KEmuContext *ctx,ULONG a,struct Process *proc) {
@@ -189,7 +214,7 @@ static void test_launches(void) {
     check(unlocks==2&&!caller_stream_closes,"failure releases directory locks and keeps caller streams");release(&ctx);
     reset(&ctx);ctx.wb_startup=&parent;
     check(setup_and_execute(&ctx,0x800,NULL,0,0,"io-fixture",9,&base)==17,"zero stack keeps direct route");
-    check(!creates&&executes==1&&messages_enqueued==1&&wb_done==1&&restores==1&&unlocks==1,"direct route ownership unchanged");release(&ctx);
+    check(!creates&&executes==1&&messages_enqueued==0&&wb_done==1&&restores==1&&unlocks==1,"direct route leaves wb_startup queuing to M68KEmu_Execute");release(&ctx);
     reset(&ctx);execbase_fail=1;
     check(setup_and_execute(&ctx,0x800,NULL,0,4096,NULL,0,&base)==-1&&!creates&&!executes,"early setup failure does not launch");release(&ctx);
     printf("GROUP launch: %u failed\n",failures-before);
@@ -197,15 +222,15 @@ static void test_launches(void) {
 static void test_projections(void) {
     struct M68KEmuContext ctx;unsigned before=failures;ULONG a,b;
     reset(&ctx);strcpy(ctx.program_name,"io-fixture");initial_process_projection(&ctx,0x80);a=ctx.m68k_proc;
-    check(a!=0&&read32(&ctx,0x80+276)==a,"real initial Process publication");expect_projection(&ctx,a,&parent);
+    check(a!=0&&m68k_read32(&ctx,0x80+276)==a,"real initial Process publication");expect_projection(&ctx,a,&parent);
     parent.pr_CES=UINT64_C(0x700000070);
     check(m68k_process_of(&ctx,current)==a,"owner refresh retains guest identity");expect_projection(&ctx,a,&parent);
     b=m68k_process_of(&ctx,&other.pr_Task);check(b&&b!=a,"new other Process gets its own shadow");expect_projection(&ctx,b,&other);
     other.pr_CIS=0;other.pr_CES=other.pr_COS;
     check(m68k_process_of(&ctx,&other.pr_Task)==b,"cached other Process retains identity");expect_projection(&ctx,b,&other);
-    check(read32(&ctx,b+160)==read32(&ctx,b+224),"aliased stdout/stderr share handle");
+    check(m68k_read32(&ctx,b+160)==m68k_read32(&ctx,b+224),"aliased stdout/stderr share handle");
     a=m68k_process_of(&ctx,&only_task);check(a!=0,"non-Process Task still supported");
-    check(!read32(&ctx,a+156)&&!read32(&ctx,a+160)&&!read32(&ctx,a+224),"non-Process Task does not expose invalid Process fields");
+    check(!m68k_read32(&ctx,a+156)&&!m68k_read32(&ctx,a+160)&&!m68k_read32(&ctx,a+224),"non-Process Task does not expose invalid Process fields");
     check(!caller_stream_closes,"shadow publication never closes caller handles");release(&ctx);
     printf("GROUP projection: %u failed\n",failures-before);
 }
@@ -227,13 +252,13 @@ static void test_arguments(void) {
         LONG rc;
         reset(&ctx);
         rc=setup_and_execute(&ctx,0x800,(CONST_STRPTR)args[i].text,n,route?1048576:0,"args-fixture",0,&base);
-        ptr=ctx.m68k_argptr;published=read32(&ctx,ctx.m68k_proc+204);
+        ptr=ctx.m68k_argptr;published=m68k_read32(&ctx,ctx.m68k_proc+204);
         check(rc==17,"argument case returns actual execution result");
         check(ctx.m68k_argsize==n&&(n?ptr!=0:ptr==0),"final argument pointer and exact size");
         check(published==ptr,"initial Process publishes argument pointer before startup");
         check(!n||(published&&memcmp(ctx.mem+published,args[i].text,n)==0&&ctx.mem[published+n]==0),"initial Process argument bytes remain intact");
         check(auto_argptr==ptr&&auto_argsize==n,"auto-open sees published argument context");
-        check(m68k_process_of(&ctx,current)==ctx.m68k_proc&&read32(&ctx,ctx.m68k_proc+204)==ptr,"owner refresh retains initial arguments");
+        check(m68k_process_of(&ctx,current)==ctx.m68k_proc&&m68k_read32(&ctx,ctx.m68k_proc+204)==ptr,"owner refresh retains initial arguments");
         check(route?(creates==1&&tag_value(NP_Arguments,UINT64_MAX)==(IPTR)(uintptr_t)args[i].text):(!creates&&executes==1),"argument routes and native borrowed pointer retained");
         release(&ctx);
     }

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2004-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -78,6 +78,7 @@
 {
     pid_t ret = -1;
     struct ETask *et;
+    int nochild;
 
     D(bug("wait()\n"));
 
@@ -85,6 +86,17 @@
     if(!et)
     {
         /* only ETasks are fertile */
+        errno = ECHILD;
+        return -1;
+    }
+
+    /* POSIX: no child to wait for is an error, not a wait without end. */
+    Forbid();
+    nochild = IsListEmpty(&et->et_Children)
+        && IsListEmpty(&et->et_TaskMsgPort.mp_MsgList);
+    Permit();
+    if (nochild)
+    {
         errno = ECHILD;
         return -1;
     }

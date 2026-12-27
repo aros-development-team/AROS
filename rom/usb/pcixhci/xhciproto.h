@@ -153,6 +153,10 @@ struct pciusbXHCIDevice *xhciObtainDeviceCtx(struct PCIController *hc, struct IO
         BOOL allowCreate, struct timerequest *timerreq);
 void xhciFreeDeviceCtx(struct PCIController *hc, struct pciusbXHCIDevice *devCtx, BOOL disableSlot,
                        struct timerequest *timerreq);
+void xhciNoteHalt(struct PCIController *hc, ULONG usbsts);
+void xhciRecoverController(struct PCIController *hc, struct timerequest *timerreq);
+BOOL xhciRouteQuarantined(struct PCIController *hc, UWORD rootPortIndex, ULONG route);
+void xhciClearQuarantine(struct PCIController *hc, UWORD rootPortIndex, ULONG route);
 void xhciDisconnectDevice(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
                           struct timerequest *timerreq);
 
@@ -192,6 +196,7 @@ void xhciFreeIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 BOOL xhciStartIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
 UWORD xhciRefillIsochIO(struct PCIController *hc, struct RTIsoNode *rtn, BOOL starting);
 void xhciStopIsochIO(struct PCIController *hc, struct RTIsoNode *rtn);
+void xhciReleaseDeferredIsoPTDs(struct PCIController *hc, UBYTE slot, UBYTE epid);
 
 // xhcihw.c
 LONG xhciCmdSubmit(struct PCIController *hc, APTR inctx_dma, ULONG trbflags, ULONG *resflags,
@@ -220,9 +225,11 @@ LONG xhciCmdNoOp(struct PCIController *hc, ULONG slot, APTR dmaaddr,
 #define xhciRingDoorbell(hc,slot,value) \
      do { \
         struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc); \
+        if(slot) \
+            xhcic->xhc_LastDoorbell = ((ULONG)(slot) << 8) | ((value) & 0xFF); \
         XHCI_MMIO_BARRIER(); \
-         ((volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB))[(slot)].db = AROS_LONG2LE(value); \
-         (void)((volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB))[(slot)].db; \
+         XHCI_WR32(((volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB))[(slot)].db, value); \
+         (void)XHCI_RD32(((volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB))[(slot)].db); \
      } while (0)
 #define xhciCmdSlotDisable(hc,slot,timerreq) \
     xhciCmdSubmit(hc, NULL, (slot << 24) | TRBF_FLAG_CRTYPE_DISABLE_SLOT, NULL, timerreq)
@@ -377,9 +384,9 @@ void xhciDumpCC(UBYTE completioncode);
  */
 #define xhciSetPointerMMIO(x,y,z) \
     do { \
-        y.addr_lo = AROS_LONG2LE((ULONG)((UQUAD)(IPTR)(z) & 0xFFFFFFFF)); \
-        y.addr_hi = ((x)->hc_Flags & HCF_ADDR64) ? \
-            AROS_LONG2LE((ULONG)((UQUAD)(IPTR)(z) >> 32)) : 0; \
+        XHCI_WR32(y.addr_lo, (ULONG)((UQUAD)(IPTR)(z) & 0xFFFFFFFF)); \
+        XHCI_WR32(y.addr_hi, ((x)->hc_Flags & HCF_ADDR64) ? \
+            (ULONG)((UQUAD)(IPTR)(z) >> 32) : 0); \
     } while (0)
 
 static inline struct xhci_trb *

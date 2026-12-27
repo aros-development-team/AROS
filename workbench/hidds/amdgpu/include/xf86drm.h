@@ -58,8 +58,17 @@ typedef struct _drmDevice {
 } drmDevice, *drmDevicePtr;
 
 extern int drmGetCap(int fd, uint64_t capability, uint64_t *value);
+extern int drmGetMagic(int fd, drm_magic_t *magic);
 extern int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device);
+extern int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices);
+extern int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDevicePtr *device);
+/* There are no device nodes: a device entry is opened, and told from the
+   others, by what it says of its card */
+extern int drmOpenDevice(drmDevicePtr device);
+extern dev_t drmDeviceId(drmDevicePtr device);
 extern void drmFreeDevice(drmDevicePtr *device);
+extern void drmFreeDevices(drmDevicePtr devices[], int count);
+extern char *drmGetDeviceNameFromFd2(int fd);
 extern int drmGetNodeTypeFromFd(int fd);
 extern char *drmGetPrimaryDeviceNameFromFd(int fd);
 extern char *drmGetRenderDeviceNameFromFd(int fd);
@@ -72,6 +81,7 @@ extern int drmSyncobjHandleToFD(int fd, uint32_t handle, int *obj_fd);
 extern int drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t *handle);
 extern int drmSyncobjImportSyncFile(int fd, uint32_t handle, int sync_file_fd);
 extern int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd);
+extern int drmSyncobjEventfd(int fd, uint32_t handle, uint64_t point, int ev_fd, uint32_t flags);
 extern int drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles,
                           int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled);
 extern int drmSyncobjReset(int fd, const uint32_t *handles, uint32_t handle_count);

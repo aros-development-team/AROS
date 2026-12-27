@@ -22,6 +22,7 @@ struct vkl_surface
     struct MinNode          node;
     ULONG                   magic;
     struct vkl_instance    *instance;
+    struct vkl_icd_instance *icd;           /* the driver of the window's display: the one that presents */
     struct Window          *window;
     BOOL                    subrect;        /* a rectangle of the inner area */
     LONG                    left, top, width, height;

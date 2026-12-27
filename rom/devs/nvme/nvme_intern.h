@@ -186,6 +186,7 @@ struct completionevent_handler
     ULONG               ceh_SigSet;
     ULONG               ceh_Result;
     volatile UWORD      ceh_Status;
+    UQUAD               ceh_LBA;        /* first block of a read or write */
     UWORD               ceh_Reply;
 
     struct nvme_dma_segment ceh_DMAInline[NVME_INLINE_DMA_SEGMENTS];

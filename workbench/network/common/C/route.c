@@ -234,6 +234,7 @@ VOID CleanUpExit(LONG error);
 
 const TEXT version[] = "route 4.0 (01.03.2026) - IPv6/PF_ROUTE support";
 
+/* Print route command syntax and terminate with an error. */
 void
 usage(char *cp)
 {
@@ -246,6 +247,7 @@ usage(char *cp)
 	/* NOTREACHED */
 }
 
+/* Report a routing-system error and terminate the program. */
 void
 quit(char *s)
 {
@@ -262,6 +264,48 @@ quit(char *s)
 #define ROUNDUP(a) \
 	((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
 #define ADVANCE(x, n) (x += ROUNDUP((n)->sa_len))
+
+/******************************************************************************
+
+    NAME
+
+        route
+
+    SYNOPSIS
+
+        route [-Cnqtv] command [qualifiers] [arguments]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Displays or changes the system routing table through routing
+        sockets or the legacy ioctl interface.
+
+    INPUTS
+
+        command  add, delete, change, get, show, flush, or monitor.
+        -C       Use legacy routing ioctls for compatible operations.
+        -n       Display numeric addresses.
+        -q       Suppress nonessential operation output.
+        -v       Print additional diagnostic information.
+        -t       Accepted by the parser; no effect is implemented.
+
+    RESULT
+
+        Reports invalid syntax, socket failures, and routing errors.
+        The exit status depends on the selected operation and error path.
+
+    NOTES
+
+        show displays the routing table without opening a routing socket.
+        get queries an entry, and monitor reads routing notifications.
+        add, delete, change, and flush modify routing state. -C cannot
+        be combined with change, get, or flush.
+
+******************************************************************************/
 
 int main(int argc, char **argv)
 {
@@ -444,6 +488,7 @@ link_name(struct sockaddr_dl *sdl)
 	return link_ntoa(sdl);
 }
 
+/* Format a socket address as a route destination or gateway name. */
 char *
 routename(struct sockaddr *sa)
 {
@@ -660,6 +705,7 @@ netname(struct sockaddr *sa)
 	return (line);
 }
 
+/* Parse and store the requested route metric and lock flags. */
 void
 set_metric(char *value, int key)
 {
@@ -685,6 +731,7 @@ set_metric(char *value, int key)
 	*valp = atoi(value);
 }
 
+/* Parse and issue an add, delete, change or get route operation. */
 void
 newroute(int argc, char **argv)
 {
@@ -898,6 +945,7 @@ newroute(int argc, char **argv)
 	}
 }
 
+/* Convert an IPv4 network number to a destination and mask. */
 void
 inet_makenetandmask(u_long net, register struct sockaddr_in *s_in)
 {
@@ -971,6 +1019,7 @@ prefixlen(const char *s)
 	return (int)len;
 }
 
+/* Parse a route address into the selected routing-message field. */
 int
 getaddr(int which, char *s, struct hostent **hpp)
 {
@@ -1137,6 +1186,7 @@ do_sa:
 short ns_nullh[] = {0,0,0};
 short ns_bh[] = {-1,-1,-1};
 
+/* Format an XNS address in the optional legacy code path. */
 char *
 ns_print(sns)
 	struct sockaddr_ns *sns;
@@ -1182,6 +1232,7 @@ ns_print(sns)
 }
 #endif
 
+/* Receive and print routing socket notifications. */
 void
 monitor(void)
 {
@@ -1207,6 +1258,7 @@ struct {
 	char	m_space[512];
 } m_rtmsg;
 
+/* Send a routing message and collect the corresponding result. */
 int
 rtmsg(int cmd, int flags)
 {
@@ -1272,6 +1324,7 @@ rtmsg(int cmd, int flags)
 	return (0);
 }
 
+/* Normalize route message address and network-mask data. */
 void
 mask_addr(void)
 {
@@ -1313,6 +1366,7 @@ char routeflags[] =
 "\1UP\2GATEWAY\3HOST\4REJECT\5DYNAMIC\6MODIFIED\7DONE\010MASK_PRESENT\011CLONING\012XRESOLVE\013LLINFO\017PROTO2\020PROTO1";
 
 
+/* Print a routing message header and its address fields. */
 void
 print_rtmsg(struct rt_msghdr *rtm, int msglen)
 {
@@ -1330,6 +1384,7 @@ print_rtmsg(struct rt_msghdr *rtm, int msglen)
 	pmsg_common(rtm);
 }
 
+/* Print the result of a route lookup. */
 void
 print_getmsg(struct rt_msghdr *rtm, int msglen)
 {
@@ -1359,6 +1414,7 @@ print_getmsg(struct rt_msghdr *rtm, int msglen)
 	pmsg_common(rtm);
 }
 
+/* Print the common socket-address fields from a routing message. */
 void
 pmsg_common(struct rt_msghdr *rtm)
 {
@@ -1386,6 +1442,7 @@ pmsg_common(struct rt_msghdr *rtm)
 	(void) fflush(stdout);
 }
 
+/* Print a bit-mask field using the supplied flag descriptions. */
 void
 bprintf(FILE *fp, int b, u_char *s_arg)
 {
@@ -1413,6 +1470,7 @@ bprintf(FILE *fp, int b, u_char *s_arg)
 		(void) putc('>', fp);
 }
 
+/* Map a command or option keyword to its internal token. */
 int
 keyword(char *cp)
 {
@@ -1422,6 +1480,7 @@ keyword(char *cp)
 		kt++;
 	return kt->kt_i;
 }
+/* Print the selected socket address in a diagnostic form. */
 void
 sodump(sup su, char *which)
 {
@@ -1605,6 +1664,7 @@ show_routes(void)
 #define	END	(4*1)
 #define DELIM	(4*2)
 
+/* Parse a raw socket-address value in the optional legacy code path. */
 void
 sockaddr(addr, sa)
 register char *addr;
@@ -1666,6 +1726,7 @@ int	optind = 1;
 int	optopt;
 char	*optarg;
 
+/* Parse the command-line options for this program. */
 int GetOpt(int argc, char **argv, char *opts)
 {
 	static int sp = 1;
@@ -1710,6 +1771,7 @@ int GetOpt(int argc, char **argv, char *opts)
 }
 #endif
 
+/* Release routing resources and exit with the requested status. */
 VOID CleanUpExit(LONG error)
 {
 	exit(error);

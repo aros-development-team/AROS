@@ -156,6 +156,13 @@ struct HIDDCompositorData
 
     struct Rectangle            displayrect;     /* Dimensions of currently visible mode         */
     struct Region               *alpharegion;
+    /*
+     * Display area that client surfaces covered and no longer do, since it
+     * was last redrawn. An opaque surface on a plane keeps its region out of
+     * the screens' paint regions, so composing skips the screen's changes
+     * there; when the region shrinks, the area must be redrawn.
+     */
+    struct Region               *clientexposed;
 
     struct MinList              bitmapstack;
     struct SignalSemaphore      semaphore;

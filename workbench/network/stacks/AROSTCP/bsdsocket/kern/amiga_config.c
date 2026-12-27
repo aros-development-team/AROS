@@ -174,6 +174,10 @@ getvalue(struct CSource *args, UBYTE **errstrp, struct CSource *res)
                 vlen = ultoa(((LONG *)variables[var].value)[index], Buffer);
                 value = Buffer;
                 break;
+            case VAR_ULONG:
+                vlen = ultoa(((u_long *)variables[var].value)[index], Buffer);
+                value = Buffer;
+                break;
             case VAR_STRP:
                 value = ((UBYTE **)variables[var].value)[index];
                 if(value == NULL)		/* unset string variable */
@@ -278,10 +282,18 @@ setvalue(struct CSource *args, UBYTE **errstrp, struct CSource *res)
                     *CURRENT(args) == '=')
                 args->CS_CurChr++;
 
-            /* If dp is different for a type,
-             * it must be calculated in the case statement
-             */
-            dp = (void *)((LONG *)variables[var].value + index);
+            /* An item of a table, of the size its type has. */
+            switch(variables[var].type) {
+            case VAR_ULONG:
+                dp = (u_long *)variables[var].value + index;
+                break;
+            case VAR_STRP:
+                dp = (UBYTE **)variables[var].value + index;
+                break;
+            default:
+                dp = (LONG *)variables[var].value + index;
+                break;
+            }
 
             switch(variables[var].type) {
             case VAR_FUNC:
@@ -294,14 +306,24 @@ setvalue(struct CSource *args, UBYTE **errstrp, struct CSource *res)
                 }
                 break;
             case VAR_LONG:
+            case VAR_ULONG:
                 if((vlen = StrToLong(CURRENT(args), &item)) <= 0)
                     goto reterr;
+                /*
+                 * A u_long is given as the 32 bits it is on every machine:
+                 * 4294967295, or -1, is that and no more on a 64-bit one,
+                 * as general.config means it on m68k.
+                 */
                 if(variables[var].notify)
-                    if(!(*variables[var].notify)(dp, item)) {
+                    if(!(*variables[var].notify)(dp, variables[var].type == VAR_ULONG ?
+                                                  (IPTR)(ULONG)item : (IPTR)item)) {
                         *errstrp = ERR_VALUE;
                         return RETURN_WARN;
                     }
-                *(LONG *)dp = item;
+                if(variables[var].type == VAR_ULONG)
+                    *(u_long *)dp = (ULONG)item;
+                else
+                    *(LONG *)dp = item;
                 args->CS_CurChr += vlen;
                 break;
             case VAR_STRP:

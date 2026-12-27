@@ -27,13 +27,16 @@ void in_ifscrub(register struct ifnet * ifp,
 int in_ifinit(register struct ifnet * ifp,
               register struct in_ifaddr * ia,
               struct sockaddr_in * sin,
-              int scrub);
+              const struct sockaddr_in *mask,
+              const struct sockaddr_in *dst,
+              const struct sockaddr_in *brd, u_char origin);
 
 void in_ifdetach(struct ifnet * ifp);
 
 struct in_ifaddr * in_iaonnetof(u_long net);
 
 int in_broadcast(struct in_addr in);
+void in_prefix_address_ready(struct in_ifaddr *ia);
 struct in_ifaddr *in_readyia(struct in_ifaddr *ia);
 
 /* IPv4 starts and stops while the stack runs (netinet/in_proto.c) */

@@ -19,6 +19,7 @@
 #include <intuition/intuition.h>
 
 #include <proto/exec.h>
+#include <proto/gpio.h>
 #include <proto/intuition.h>
 #include <proto/openfirmware.h>
 
@@ -26,8 +27,6 @@
 
 #define BCM2712_GIO_BASE        0x107D508500ULL
 #define BCM2712_GIO_DATA        0x04
-#define BCM2712_GIO_IODIR       0x08    /* 1 = input */
-#define BCM2712_PINCTRL_BASE    0x107D504100ULL
 
 #define PWR_PIN                 20
 #define PWR_PULL_UP             2
@@ -43,13 +42,7 @@ static const struct pwr_pinctrl pwr_c0 = { 0x08, 16, 0x20, 24 };
 static const struct pwr_pinctrl pwr_d0 = { 0x04, 16, 0x14,  4 };
 
 static BOOL pwr_activelow;
-
-static void pwr_rmw(ULONG reg, ULONG mask, ULONG val)
-{
-    volatile ULONG *r = (volatile ULONG *)(BCM2712_PINCTRL_BASE + reg);
-
-    *r = AROS_LONG2LE((AROS_LE2LONG(*r) & ~mask) | val);
-}
+APTR GPIOBase;
 
 static BOOL pwr_pressed(void)
 {
@@ -123,7 +116,8 @@ static int pwr_init(LIBBASETYPEPTR PwrButtonBase)
     void *key, *prop;
     const ULONG *cell;
 
-    if (!OpenFirmwareBase ||
+    GPIOBase = OpenResource("gpio.resource");
+    if (!OpenFirmwareBase || !GPIOBase ||
         !(key = OF_OpenKey("/pwr_button/pwr")) ||
         !(prop = OF_FindProperty(key, "gpios")) ||
         OF_GetPropLen(prop) < 3 * sizeof(ULONG))
@@ -144,9 +138,9 @@ static int pwr_init(LIBBASETYPEPTR PwrButtonBase)
     pwr_activelow = (AROS_BE2LONG(cell[2]) & 1) != 0;
 
     /* GPIO function, pull-up, input: what the tree's pwr_button_pins ask for */
-    pwr_rmw(pc->muxreg, 0xfu << pc->muxbit, 0);
-    pwr_rmw(pc->pullreg, 0x3u << pc->pullbit, PWR_PULL_UP << pc->pullbit);
-    *(volatile ULONG *)(BCM2712_GIO_BASE + BCM2712_GIO_IODIR) |= AROS_LONG2LE(1u << PWR_PIN);
+    GPIOPinctrlModify(pc->muxreg, 0xfu << pc->muxbit, 0);
+    GPIOPinctrlModify(pc->pullreg, 0x3u << pc->pullbit, PWR_PULL_UP << pc->pullbit);
+    GPIOGIOModify(GPIO_GIO_IODIR, 1u << PWR_PIN, 1u << PWR_PIN);
 
     D(bug("[PwrButton] GPIO %d, active %s\n", PWR_PIN, pwr_activelow ? "low" : "high"));
 

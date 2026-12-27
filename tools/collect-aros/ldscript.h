@@ -36,6 +36,10 @@ static const char LDSCRIPT_PART3B[] =
 "    *(.rodata)\n"
 "    *(.rodata.*)\n"
 "    *(.gnu.linkonce.r.*)\n"
+"    *(.srodata)\n"
+"    *(.srodata.*)\n"
+"    *(.gcc_except_table)\n"
+"    *(.gcc_except_table.*)\n"
 "    . = ALIGN(0x10);\n";
 
 static const char LDSCRIPT_PART4A[] =

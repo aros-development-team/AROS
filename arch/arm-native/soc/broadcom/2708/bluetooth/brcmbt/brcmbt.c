@@ -294,7 +294,7 @@ static void brcmSetAddress(struct BtFirmwareContext *ctx)
     const UBYTE *dt;
     UBYTE resp[7], status = 0;
     UWORD rlen = 0;
-    void *key, *prop;
+    void *key, *alias, *prop;
     ULONG i, j;
 
     if (ctx->fwc_HciCommand(ctx, HC_OP_READ_BD_ADDR, NULL, 0,
@@ -314,7 +314,17 @@ static void brcmSetAddress(struct BtFirmwareContext *ctx)
         "brcmbt: chip default address %02x:%02x:%02x:%02x:%02x:%02x",
         resp[6], resp[5], resp[4], resp[3], resp[2], resp[1]);
 
-    if (!OpenFirmwareBase || !(key = OF_OpenKey(BRCM_DT_BTNODE)))
+    if (!OpenFirmwareBase)
+        return;
+    /* The alias also names the BCM2712 UARTA node on a Pi 5/500. */
+    key = NULL;
+    if ((alias = OF_OpenKey("/aliases")) &&
+        (prop = OF_FindProperty(alias, "bluetooth")) &&
+        OF_GetPropLen(prop) > 1)
+        key = OF_OpenKey((char *)OF_GetPropValue(prop));
+    if (!key)
+        key = OF_OpenKey(BRCM_DT_BTNODE);
+    if (!key)
         return;
     if ((prop = OF_FindProperty(key, "local-bd-address")) &&
         OF_GetPropLen(prop) == 6)

@@ -466,6 +466,8 @@ void set_modif_mark(Project p)
 		UpdateTitle(Wnd, p);
 	}
 }
+/*** Commit pending undo work and clear the project modification flags.
+ * When update is nonzero, refresh the project tab and window title. ***/
 void unset_modif_mark(Project p, char update)
 {
 	commit_work( p );
@@ -524,7 +526,7 @@ void draw_panel(Project p, BYTE rclear, BYTE lclear, BYTE activ)
 	/* Bottom line */
 	if(rclear == 0) {
 		SetAPen(&RPT,pen.shine);
-		Move(&RPT, gui.left, gui.top-2);
+		Move(&RPT, gui.panelleft, gui.top-2);
 		Draw(&RPT, p->pleft, RPT.cp_y);
 	}
 	/* Right shape */
@@ -637,7 +639,7 @@ void reshape_panel(Project active)
 		/** Compute items size **/
 		for(lst=first,i=1,height=(gui.top-gui.oldtop-2)>>1; lst; lst=lst->next,i++)
 		{
-			lst->pleft  = (lst==first ? gui.left : lst->prev->pleft+lst->prev->pwidth-height);
+			lst->pleft  = (lst==first ? gui.panelleft : lst->prev->pleft+lst->prev->pwidth-height);
 			lst->pwidth = (gui.right+1) * i / NbProject - lst->pleft;
 			lst->labwid = TextLength(&RPT, lst->name, lst->labsize);
 		}
@@ -654,7 +656,7 @@ void reshape_panel(Project active)
 #ifndef	JANOPREF
 	else if(gui.oldtop != gui.top) {
 		SetAPen(&RPT, pen.bg);
-		RectFill(&RPT, gui.left, gui.oldtop, gui.right, gui.top);
+		RectFill(&RPT, gui.panelleft, gui.oldtop, gui.right, gui.top);
 		/** Remove project bar, if it lefts only one project **/
 		adjust_win(Wnd, 0); clear_brcorner();
 	}

@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 */
 /* m68kemu_m68klib.c — Load m68k .library files into containment */
 
@@ -14,6 +13,7 @@
 
 #include <exec/nodes.h>
 #include <exec/libraries.h>
+#include <exec/memory.h>
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
 
@@ -72,6 +72,9 @@ static BOOL m68k_init_struct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem, U
             p += 3;
         }
         if (sz > 1 && (p & 1)) p++;
+        /* exec word aligns the place of WORD and LONG items that follow on;
+           an offset command says exactly where they go */
+        if (sz > 1 && kind < 2 && ((mem + off) & 1)) off++;
 
         /* the items of this command, and the place they go to */
         bytes = count * sz;
@@ -92,6 +95,13 @@ static BOOL m68k_init_struct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem, U
         if (p & 1) p++;
     }
     return TRUE;
+}
+
+/* exec InitStruct() for the program: the table may write anywhere from mem
+   to the end of memory. */
+BOOL M68KEmu_InitStruct(struct M68KEmuContext *ctx, ULONG tab, ULONG mem)
+{
+    return m68k_init_struct(ctx, tab, mem, ctx->mem_size - mem);
 }
 
 /* The vectors of a function table, as exec's MakeFunctions() reads them:
@@ -156,17 +166,31 @@ static ULONG m68k_library_abandon(struct M68KEmuContext *ctx, ULONG entry, ULONG
     return 0;
 }
 
-static ULONG m68k_library_capacity(const struct M68KEmuContext *ctx)
+/* Make room for one more record as well as the slots reserved by manual
+   inits. Nothing keeps a pointer into this host table across guest calls:
+   bases and reopen stubs are addresses in guest memory. */
+static BOOL m68k_library_ensure_room(struct M68KEmuContext *ctx)
 {
-    return (ULONG)(sizeof(ctx->m68klibs) / sizeof(ctx->m68klibs[0]));
-}
+    ULONG used = (ULONG)ctx->num_m68klibs + ctx->reserved_m68klibs;
+    ULONG capacity = ctx->cap_m68klibs;
+    struct M68KLibraryRecord *records;
 
-/* Slots already recorded plus slots reserved by manual library inits
-   currently running must stay within the table, so a nested load or
-   AddLibrary() cannot take the slot reserved for an enclosing init. */
-static BOOL m68k_library_has_room(const struct M68KEmuContext *ctx)
-{
-    return (ULONG)ctx->num_m68klibs + (ULONG)ctx->reserved_m68klibs < m68k_library_capacity(ctx);
+    if (used < capacity)
+        return TRUE;
+    if (used >= 0xffffu)     /* count and capacity are UWORDs */
+        return FALSE;
+    capacity = capacity ? capacity * 2 : 16;
+    if (capacity > 0xffffu)
+        capacity = 0xffffu;
+    records = (struct M68KLibraryRecord *)AllocVec(capacity * sizeof(*records), MEMF_ANY);
+    if (!records)
+        return FALSE;
+    if (ctx->num_m68klibs)
+        memcpy(records, ctx->m68klibs, ctx->num_m68klibs * sizeof(*records));
+    FreeVec(ctx->m68klibs);
+    ctx->m68klibs = records;
+    ctx->cap_m68klibs = capacity;
+    return TRUE;
 }
 
 /* A 68k library base usable with the reopen code: even, with both its
@@ -179,11 +203,8 @@ static BOOL m68k_library_base_valid(struct M68KEmuContext *ctx, ULONG base)
                        M68K_JT_SLOT_SIZE + M68K_SIZEOF_LIBRARY);
 }
 
-/* The reopen code of one 68k library, the loader's again[] below: Open,
-   after the version check, as 68k code with D0 the version asked for; its
-   RTS returns what Open returns, or 0 for a version the library does not
-   have. A block of M68K_REOPEN_BYTES on the program's heap; 0 when there is
-   none in containment. */
+/* Allocate the guest Open trampoline. It receives the requested version
+   in D0 and returns the Open result, or 0 on a version mismatch. */
 static ULONG m68k_reopen_alloc(struct M68KEmuContext *ctx)
 {
     ULONG r = M68KEmu_HeapAlloc(ctx, M68K_REOPEN_BYTES, 0);
@@ -194,20 +215,20 @@ static ULONG m68k_reopen_alloc(struct M68KEmuContext *ctx)
 static void m68k_reopen_write(struct M68KEmuContext *ctx, ULONG r, ULONG base)
 {
     static const UWORD reopen[M68K_REOPEN_BYTES / 2] = {
-        0x2f0e,                     /* move.l a6,-(sp) */
+        0x48e7, 0x3f3e,             /* movem.l d2-d7/a2-a6,-(sp) */
         0x2c7c, 0, 0,               /* movea.l #base,a6 */
         0xb06e, M68K_LIB_VERSION,    /* cmp.w lib_Version(a6),d0 */
         0x6206,                     /* bhi.s reject (unsigned) */
         0x4eae, 0xfffa,             /* jsr -6(a6) */
         0x6002,                     /* bra.s done */
         0x7000,                     /* reject: moveq #0,d0 */
-        0x2c5f,                     /* done: movea.l (sp)+,a6 */
+        0x4cdf, 0x7cfc,             /* done: movem.l (sp)+,d2-d7/a2-a6 */
         0x4e75 };                   /* rts */
 
     for (ULONG i = 0; i < M68K_REOPEN_BYTES / 2; i++)
         m68k_write16(ctx, r + 2 * i, reopen[i]);
-    m68k_write32(ctx, r + 4, base);
-    m68k_engine_invalidate(ctx);       /* the reopen code */
+    m68k_write32(ctx, r + 6, base);
+    m68k_engine_invalidate(ctx);       /* includes any code emitted before the reopen stub */
 }
 
 /* The record of the 68k library at base, or -1 */
@@ -223,7 +244,7 @@ static LONG m68k_library_find_base(struct M68KEmuContext *ctx, ULONG base)
    FALSE when the table has no unreserved room. */
 static BOOL m68k_library_record(struct M68KEmuContext *ctx, const char *name, ULONG base, ULONG reopen)
 {
-    if (!m68k_library_has_room(ctx))
+    if ((ULONG)ctx->num_m68klibs + ctx->reserved_m68klibs >= ctx->cap_m68klibs)
         return FALSE;
     snprintf(ctx->m68klibs[ctx->num_m68klibs].name, sizeof(ctx->m68klibs[0].name), "%s", (const char *)FilePart((STRPTR)name));
     ctx->m68klibs[ctx->num_m68klibs].base = base;
@@ -264,12 +285,12 @@ static ULONG m68k_library_manual(struct M68KEmuContext *ctx, const char *name, U
         m68k_log(ctx, "68k library %s: its init is not 68k code in memory", name);
         return m68k_library_abandon(ctx, entry, 0, 0);
     }
-    if (!m68k_library_has_room(ctx))
+    if (!m68k_library_ensure_room(ctx))
     {
         m68k_log(ctx, "68k library %s: no room to record another 68k library", name);
         return m68k_library_abandon(ctx, entry, 0, 0);
     }
-    /* the reopen code first: nothing can fail after the init has run */
+    /* Secure the reopen code before init can make guest-visible changes. */
     r = m68k_reopen_alloc(ctx);
     if (!r)
         return m68k_library_abandon(ctx, entry, 0, 0);
@@ -458,7 +479,7 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
     if (!(rt_Flags & M68K_RTF_AUTOINIT))
         return m68k_library_manual(ctx, name, version, entry, rt_Init);
 
-    if (!m68k_library_has_room(ctx))
+    if (!m68k_library_ensure_room(ctx))
     {
         m68k_log(ctx, "68k library %s: no room to record another 68k library", name);
         return m68k_library_abandon(ctx, entry, 0, 0);
@@ -554,13 +575,13 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
 
     /* As exec does, the library's init function runs, then its Open
        vector; both as 68k code when the program's OpenLibrary returns, and
-       the result of Open is the OpenLibrary result. The caller's A6 is
-       kept. Check the actual version after init, before Open. An initialized
-       library remains reusable if the first version request is rejected.
-       A later OpenLibrary calls only Open. */
+       the result of Open is the OpenLibrary result. Preserve the caller's
+       D2-D7/A2-A6 across both calls. Check the actual version after init,
+       before Open. An initialized library remains reusable if the first
+       version request is rejected. A later OpenLibrary calls only Open. */
     {
         static const UWORD first[] = {
-            0x2f0e,                     /* move.l a6,-(sp) */
+            0x48e7, 0x3f3e,             /* movem.l d2-d7/a2-a6,-(sp) */
             0x4eb9, 0, 0,               /* jsr init */
             0x4a80,                     /* tst.l d0 */
             0x6716,                     /* beq.s done */
@@ -571,35 +592,23 @@ ULONG M68KEmu_LoadM68KLibrary(struct M68KEmuContext *ctx, const char *name, ULON
             0x4eae, 0xfffa,             /* jsr -6(a6) */
             0x6002,                     /* bra.s done */
             0x7000,                     /* reject: moveq #0,d0 */
-            0x2c5f,                     /* done: movea.l (sp)+,a6 */
+            0x4cdf, 0x7cfc,             /* done: movem.l (sp)+,d2-d7/a2-a6 */
             0x4e75 };                   /* rts */
-        static const UWORD again[] = {
-            0x2f0e,                     /* move.l a6,-(sp) */
-            0x2c7c, 0, 0,               /* movea.l #base,a6 */
-            0xb06e, M68K_LIB_VERSION,    /* cmp.w lib_Version(a6),d0 */
-            0x6206,                     /* bhi.s reject (unsigned) */
-            0x4eae, 0xfffa,             /* jsr -6(a6) */
-            0x6002,                     /* bra.s done */
-            0x7000,                     /* reject: moveq #0,d0 */
-            0x2c5f,                     /* done: movea.l (sp)+,a6 */
-            0x4e75 };                   /* rts */
-        ULONG t = M68KEmu_HeapAlloc(ctx, sizeof(first) + sizeof(again), 0), r;
+        ULONG code_size = sizeof(first) + M68K_REOPEN_BYTES;
+        ULONG t = M68KEmu_HeapAlloc(ctx, code_size, 0), r;
 
         if (!t)
             return m68k_library_abandon(ctx, entry, region, total);
         r = t + sizeof(first);
         for (ULONG i = 0; i < sizeof(first) / sizeof(first[0]); i++)
             m68k_write16(ctx, t + 2 * i, first[i]);
-        for (ULONG i = 0; i < sizeof(again) / sizeof(again[0]); i++)
-            m68k_write16(ctx, r + 2 * i, again[i]);
-        m68k_write32(ctx, t + 4, initFunc);
-        m68k_write32(ctx, t + 16, version);
-        m68k_write32(ctx, r + 4, base);
-        m68k_engine_invalidate(ctx);       /* the jump table and the two pieces of 68k code above */
+        m68k_write32(ctx, t + 6, initFunc);
+        m68k_write32(ctx, t + 18, version);
+        m68k_reopen_write(ctx, r, base);
         if (!m68k_library_record(ctx, name, base, r))
         {
             m68k_log(ctx, "68k library %s: no room to record another 68k library", name);
-            M68KEmu_HeapFree(ctx, t, sizeof(first) + sizeof(again));
+            M68KEmu_HeapFree(ctx, t, code_size);
             return m68k_library_abandon(ctx, entry, region, total);
         }
         ts = m68k_ts(ctx);
@@ -648,6 +657,106 @@ ULONG M68KEmu_MakeFunctions(struct M68KEmuContext *ctx, ULONG target, ULONG arra
     m68k_put_vectors(ctx, target, array, disp != 0, disp, count);
     m68k_engine_invalidate(ctx);
     return size + M68K_JT_SLOT_SIZE;
+}
+
+/* SumLibrary for a just-changed guest table. As in exec, keep CHANGED until
+   checksumming is enabled and no other sum is in progress. Some guest tables
+   have a final word without longword padding; sum it with zero padding. */
+static void m68k_sum_changed_library(struct M68KEmuContext *ctx, ULONG lib, ULONG negsize)
+{
+    UBYTE *flags = ctx->mem + lib + M68K_LIB_FLAGS;
+    ULONG sum = 0, pos = lib - negsize;
+
+    if ((*flags & (LIBF_SUMUSED | LIBF_SUMMING)) != LIBF_SUMUSED)
+        return;
+
+    while (lib - pos >= 4)
+    {
+        sum += m68k_read32(ctx, pos);
+        pos += 4;
+    }
+    if (pos != lib)
+        sum += (ULONG)m68k_read16(ctx, pos) << 16;
+    m68k_write32(ctx, lib + M68K_LIB_SUM, sum);
+    *flags &= ~LIBF_CHANGED;
+}
+
+/* Preserve the native thunk behind its own callable 68k address. One A-line
+   word per vector is allocated on first use and belongs to the context.
+   The dispatcher recovers the original LVO from the word's address. */
+static BOOL m68k_keep_original_thunks(struct M68KEmuContext *ctx, struct M68KFakeLibBase *lib)
+{
+    ULONG size = lib->num_vectors * 2u;
+    ULONG start = M68KEmu_HeapAlloc(ctx, size, 0);
+
+    if (!m68k_in_mem(ctx, start, size))
+        return FALSE;
+    for (ULONG pos = start; pos < start + size; pos += 2)
+        m68k_write16(ctx, pos, M68K_OP_ALINE);
+    lib->original_thunks = start;
+    m68k_engine_invalidate_range(ctx, start, size);
+    return TRUE;
+}
+
+/* Called with the program's lock held. Only its own guest vectors and
+   library metadata are written. */
+ULONG M68KEmu_SetFunction(struct M68KEmuContext *ctx, ULONG lib, LONG offset, ULONG function)
+{
+    struct M68KFakeLibBase *projected = NULL;
+    ULONG distance = 0u - (ULONG)offset;
+    ULONG negsize, slot, previous;
+    UWORD opcode;
+
+    if (offset >= 0 || distance % M68K_JT_SLOT_SIZE || !m68k_library_base_valid(ctx, lib))
+        goto refused;
+    for (UWORD i = 0; i < ctx->num_libs; i++)
+    {
+        if (ctx->libs[i].m68k_addr == lib)
+        {
+            projected = &ctx->libs[i];
+            break;
+        }
+    }
+    negsize = projected ? lib - projected->jt_start : m68k_read16(ctx, lib + M68K_LIB_NEGSIZE);
+    if (distance > negsize || (negsize & 1) || negsize >= lib)
+        goto refused;
+    slot = lib - distance;
+    if (ctx->low_guard && slot < M68KEMU_LIBBASE_REGION)
+        goto refused;
+
+    opcode = m68k_read16(ctx, slot);
+    if (opcode != M68K_OP_JMP_ABS_L && !(projected && opcode == M68K_OP_ALINE))
+        goto refused;
+
+    Forbid();
+    if (opcode == M68K_OP_ALINE)
+    {
+        if (!projected->original_thunks && !m68k_keep_original_thunks(ctx, projected))
+        {
+            Permit();
+            goto refused;
+        }
+        previous = projected->original_thunks + (distance / M68K_JT_SLOT_SIZE - 1) * 2u;
+    }
+    else
+        previous = m68k_read32(ctx, slot + 2);
+
+    ctx->mem[lib + M68K_LIB_FLAGS] |= LIBF_CHANGED;
+    m68k_write16(ctx, slot, M68K_OP_JMP_ABS_L);
+    m68k_write32(ctx, slot + 2, function);
+    m68k_engine_invalidate_range(ctx, slot, M68K_JT_SLOT_SIZE);
+    m68k_sum_changed_library(ctx, lib, negsize);
+    Permit();
+    return previous;
+
+refused:
+    if (!ctx->setfunction_refused_said)
+    {
+        ctx->setfunction_refused_said = TRUE;
+        m68k_log(ctx, "SetFunction: cannot patch offset %ld at library 0x%lx",
+                 (long)offset, (unsigned long)lib);
+    }
+    return 0;
 }
 
 /* exec MakeLibrary() for 68k code. As exec does: the jump table, from a
@@ -777,12 +886,13 @@ ULONG M68KEmu_AddLibrary(struct M68KEmuContext *ctx, ULONG lib)
     }
     if (m68k_library_find_base(ctx, lib) >= 0)
         return lib;
-    if (!m68k_library_has_room(ctx) || !(r = m68k_reopen_alloc(ctx)))
+    if (!m68k_library_ensure_room(ctx) || !(r = m68k_reopen_alloc(ctx)))
     {
         m68k_log(ctx, "AddLibrary: no room to record %s", name);
         return lib;
     }
     m68k_reopen_write(ctx, r, lib);
-    m68k_library_record(ctx, name, lib, r);
+    if (!m68k_library_record(ctx, name, lib, r))
+        M68KEmu_HeapFree(ctx, r, M68K_REOPEN_BYTES);
     return lib;
 }

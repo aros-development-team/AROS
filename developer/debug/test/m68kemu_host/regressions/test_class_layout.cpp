@@ -32,6 +32,7 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+#include "previous.inc"
 
 #define TRUE 1
 #define FALSE 0
@@ -42,6 +43,7 @@ using CONST_STRPTR = const char *;
 #define M68KEMU_GOBJ_BLOCK 8
 #define M68KEMU_GOBJ_BLOCKS 2
 #define M68KEMU_MAX_GOBJS (M68KEMU_GOBJ_BLOCK * M68KEMU_GOBJ_BLOCKS)
+#define OM_NEW 0x101UL
 #define OM_DISPOSE 0x102UL
 #define OM_SET 0x103UL
 #define OM_GET 0x104UL
@@ -56,7 +58,10 @@ typedef struct _Object Object;
 #define OCLASS(o) ((reinterpret_cast<_Object *>(o) - 1)->o_Class)   /* as AROS: the header is before the object */
 struct Gadget { WORD LeftEdge, TopEdge, Width, Height; UWORD Flags; UWORD GadgetID; };
 
-struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8]; };
+struct M68KBoopsiObj { ULONG m68k; APTR native; ULONG strbuf, strsize, boxbuf, boxsize; APTR owned[8];
+                       ULONG dt_bmh, dt_colors, dt_colorsize, dt_bm[2];
+                       ULONG dt_palette[2], dt_palettesize[2]; BOOL dt_object;
+                       ULONG dt_planes[2], dt_planesize[2]; UBYTE dt_own[2]; };   /* dt_*: RDT1/RDT2, unused by these classes */
 struct M68KEmuContext
 {
     UBYTE *mem;
@@ -64,7 +69,10 @@ struct M68KEmuContext
     BOOL low_guard;
     BOOL trace_calls;
     char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[64];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only;
+    } shadow_map[64];
     UWORD num_shadows;
     M68KBoopsiObj bobjs[M68KEMU_MAX_BOBJS];
     ULONG m68k_sysbase;
@@ -74,7 +82,15 @@ struct M68KEmuContext
     BOOL gobjs_full_said, gobjs_bad_said, gobjs_tag_said;
     BOOL tags_keep_guest;
 };
-struct M68KTaskState { UWORD nstash; void *cur_cpu; UWORD nest_depth, msgdepth; APTR gnew_class; UWORD gnew_depth; ULONG gnew; };
+typedef struct { ULONG MethodID; } *Msg;
+struct M68KTaskState
+{
+    UWORD nstash;
+    void *cur_cpu;
+    UWORD nest_depth, msgdepth;
+    struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];
+#include "guest_new_fields.inc"
+};
 struct M68KClassRec { Class *native; ULONG body; ULONG m68k; };
 
 static std::vector<M68KClassRec> recs;   /* the 68k classes */
@@ -126,6 +142,11 @@ static ULONG shadow_register(M68KEmuContext *c, ULONG a, void *p, UWORD type)
     c->num_shadows++;
     return a;
 }
+/* These objects have no datatype-owned copies. */
+struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
+static const M68KStructLayout *shadow_find_layout(const char *) { return nullptr; }
+static void shadow_destroy(M68KEmuContext *, const M68KStructLayout *, ULONG) {}
+
 static void shadow_remove(M68KEmuContext *c, ULONG a)
 {
     for (UWORD i = 0; i < c->num_shadows; i++)
@@ -149,6 +170,7 @@ static Object *NewObjectA(Class *, unsigned char *, TagItem *) { return next_nat
 static void DisposeObject(Object *) { native_dispose++; }
 static IPTR SetAttrsA(Object *, TagItem *) { return ++native_setattrs; }
 static TagItem *tags_in(M68KEmuContext *, ULONG, ULONG) { return static_cast<TagItem *>(std::calloc(1, sizeof(TagItem))); }
+static void native_bitmap_tags(M68KEmuContext *, TagItem *) {}   /* no bitmap attributes in this fixture */
 static AnyPtr AllocVec(size_t n, ULONG) { return AnyPtr(std::calloc(1, n)); }
 static void FreeVec(void *p) { std::free(p); }
 static void keep_discard(M68KEmuContext *, UWORD) { keep_discards++; }

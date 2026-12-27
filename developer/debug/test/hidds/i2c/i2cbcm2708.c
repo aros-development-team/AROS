@@ -165,14 +165,14 @@ int main(void)
                           len);
             else
             {
-                printf("BSC%u:\n", (unsigned)unit);
+                printf("i2c%u:\n", (unsigned)unit);
                 scan(bus);
                 rc = RETURN_OK;
             }
             OOP_DisposeObject(bus);
         }
         else
-            printf("no bus object for unit %u\n", (unsigned)unit);
+            printf("no bus %u (not in the device tree, or disabled: dtparam=i2c_arm=on)\n", (unsigned)unit);
     }
     else
         printf("cannot obtain attribute bases\n");

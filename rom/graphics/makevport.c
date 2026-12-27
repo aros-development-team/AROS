@@ -127,7 +127,21 @@
         vpd->Surfaces     = gfx_FindLayerSurfaces(bitmap, GfxBase);
 
         if(IS_HIDD_BM(bitmap)) {
-            if(vpd->Bitmap != HIDD_BM_OBJ(bitmap)) {
+            OOP_Object *bmobj = HIDD_BM_OBJ(bitmap);
+
+            /*
+             * While the frontmost screen of a direct framebuffer driver is
+             * shown alone, the framebuffer stands in for its bitmap object
+             * (display_FBInstall()). The display needs the screen's own one.
+             */
+            if(mdd->display_flags & DF_DirectFB) {
+                struct monitor_displaydata *mdisp = GFXPRIVATE_DISPLAYDATA(mdd);
+
+                if(mdisp->bm_bak && (mdisp->frontbm == bitmap))
+                    bmobj = mdisp->bm_bak;
+            }
+
+            if(vpd->Bitmap != bmobj) {
                 if(vpd->PreviousBitmap) {
                     if(current_owned)
                         OOP_DisposeObject(vpd->Bitmap);
@@ -138,7 +152,7 @@
                     else
                         vpd->Flags &= ~HIDD_VPDF_PREVIOUS_BITMAP_OWNED;
                 }
-                vpd->Bitmap = HIDD_BM_OBJ(bitmap);
+                vpd->Bitmap = bmobj;
             }
             vpe->Flags &= ~VPXF_WRAPPED_BITMAP;
         } else if(current_owned) {

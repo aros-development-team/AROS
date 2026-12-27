@@ -1,17 +1,47 @@
-
 include $(SRCDIR)/config/aros.cfg
 
-%build_with_configure mmake=host-adflib compiler=host  \
-    prefix="$(CROSSTOOLSDIR)"
+# ADFlib (https://github.com/adflib/ADFlib), for host tools such as
+# parthenogenesis.
+#
+# adflib-$(ADFLIB_VERSION)-aros.diff:
+#  - src/adf_bitm.c, adfCreateBitmap(): the bitmap is indexed by block number
+#    relative to the volume, but blocks were freed from firstBlock + 2, so the
+#    first firstBlock blocks of every volume not starting at block 0 (every
+#    hard disk partition) stayed allocated, with uninitialised bitmap bits.
+#  - src/adf_bitm.c, adfWriteNewBitmap(): bitmap extension blocks listed the
+#    first bitmap blocks again (sectList[i] for sectList[nBlock]) and were not
+#    cleared, corrupting the bitmap of every volume above ~50MB.
+#  - src/adf_dev_driver_dump.c: file offsets were computed in 32 bits, so
+#    every access at or beyond 4GiB wrapped to the start of the image/device.
+#  - src/CMakeLists.txt: install adf_dev_driver.h and adf_dev_drivers.h,
+#    which the installed adflib.h and adf_dev.h include.
 
-NOWARN_FLAGS := $(NOWARN_STRINGOP_TRUNCATION)
-USER_CFLAGS := $(NOWARN_FLAGS)
+ADFLIB_VERSION      := 0.10.7
+ADFLIB_REPOSITORIES := https://github.com/adflib/ADFlib/archive/refs/tags
+ADFLIB_ARCHBASE     := v$(ADFLIB_VERSION)
+ADFLIB_ARCHSUFFIX   := tar.gz
+ADFLIB_PORTDIR      := $(HOSTDIR)/Ports/host/adflib
+ADFLIB_SRCDIR       := $(ADFLIB_PORTDIR)/ADFlib-$(ADFLIB_VERSION)
+ADFLIB_PATCHSPEC    := adflib-$(ADFLIB_VERSION)-aros.diff:ADFlib-$(ADFLIB_VERSION):-f,-p1
 
-AROSADFLIB_ENV=ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes
-AROSADFLIB_OPTS=--with-test-DIR=$(AROS_TESTS)/ADFlib --with-example-DIR=$(AROS_C)
+%fetch mmake=host-adflib-fetch archive=$(ADFLIB_ARCHBASE) destination=$(ADFLIB_PORTDIR) \
+    location=$(PORTSSOURCEDIR)/adflib archive_origins=$(ADFLIB_REPOSITORIES) \
+    suffixes=$(ADFLIB_ARCHSUFFIX) patches_specs=$(ADFLIB_PATCHSPEC)
 
-%build_with_configure mmake=linklib-adflib \
-    prefix="$(AROS_DEVELOPER)" \
-    extraoptions="$(AROSADFLIB_OPTS)" \
-    config_env_extra="$(AROSADFLIB_ENV)" \
-    use_build_env=yes nlsflag=no xflag=no
+%create_patch mmake=host-adflib-create-patch \
+    archive=$(ADFLIB_ARCHBASE) suffixes=$(ADFLIB_ARCHSUFFIX) \
+    location=$(PORTSSOURCEDIR)/adflib destination=$(ADFLIB_PORTDIR) \
+    srcdir=ADFlib-$(ADFLIB_VERSION)
+
+#MM host-adflib-cmake : host-adflib-fetch
+
+ADFLIB_CMAKEOPTIONS := \
+    -DADFLIB_ENABLE_TESTS=OFF \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_INSTALL_LIBDIR=lib
+
+%build_with_cmake mmake=host-adflib package=adflib compiler=host \
+    srcdir=$(ADFLIB_SRCDIR) prefix="$(CROSSTOOLSDIR)" \
+    extraoptions="$(ADFLIB_CMAKEOPTIONS)"
+
+%common

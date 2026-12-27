@@ -1,6 +1,5 @@
 /*
  * Copyright (C) 2011-2026, The AROS Development Team.  All rights reserved.
- * Author: Jason S. McMullan <jason.mcmullan@gmail.com>
  *
  * Licensed under the AROS PUBLIC LICENSE (APL) Version 1.1
  *
@@ -23,10 +22,9 @@ typedef signed AROS_64BIT_TYPE rlim_t;
 
 /* FIXME: Is this value backwards compatible save ? */
 #define RLIM_INFINITY (~(rlim_t)0)
-/* NOTIMPL
-RLIM_SAVED_MAX
-RLIM_SAVED_CUR
-*/
+/* Every limit value can be represented in rlim_t */
+#define RLIM_SAVED_MAX RLIM_INFINITY
+#define RLIM_SAVED_CUR RLIM_INFINITY
 
 #define RUSAGE_SELF     0
 #define RUSAGE_CHILDREN (-1)

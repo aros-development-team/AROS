@@ -1,0 +1,36 @@
+include $(SRCDIR)/config/aros.cfg
+
+# vkfluid - a two-way coupled water and compressible air simulation and
+# renderer running entirely in Vulkan compute and graphics shaders
+# (FLIP/PIC particles, multigrid pressure solve, volumetric air), ported
+# from linusmixson's vulkan-fluid-sim. The shaders are built into the
+# program as SPIR-V (vkfluid_shaders.h, generated from shaders/).
+
+VKFLUID_CXXFILES := \
+    main \
+    vk_context \
+    sim_pipeline \
+    renderer \
+    aros_sdl
+
+#MM- test : test-vulkan-fluid
+#MM test-vulkan-fluid : includes linklibs workbench-libs-vulkan-linklib workbench-libs-z-includes workbench-libs-z-linklib
+
+# It needs a C++17 standard library (CXX17_STDLIB, probed by config/features);
+# without one there is nothing to build.
+ifeq ($(CXX17_STDLIB),yes)
+USER_CXXFLAGS := $(CXXFLAGS_CXX17)
+USER_LDFLAGS := -static-libstdc++
+
+%build_prog mmake=test-vulkan-fluid \
+    progname=vkfluid \
+    files= cxxfiles="$(VKFLUID_CXXFILES)" \
+    targetdir=$(AROS_TESTS)/graphics/vulkan \
+    uselibs="vulkan z"
+else
+#MM
+test-vulkan-fluid :
+	@$(NOP)
+endif
+
+%common

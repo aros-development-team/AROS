@@ -7,6 +7,8 @@
 #include <intuition/intuition.h>
 #include <graphics/gfx.h>
 
+#include "graph_prefs.h"
+
 /* Descriptions and data for a single source .. */
 struct Graph_SourceDATA
 {
@@ -16,6 +18,8 @@ struct Graph_SourceDATA
     WORD    	    	    	        gs_PlotPen;
     WORD    	    	    	        gs_PlotFillPen;
     IPTR                                *gs_Entries;
+    UBYTE                               gs_PlotPenOwned;     // ObtainBestPen reservation
+    UBYTE                               gs_PlotFillPenOwned; // independent reservation
 };
 
 /*** Instance data **********************************************************/
@@ -31,7 +35,7 @@ struct Graph_DATA
     IPTR                                graph_SourceCount;      // Number of data sources 
     IPTR                                graph_EntryCount;       // Total number of entries in a source's array
     IPTR                                graph_EntryPtr;         // "current" entry in the source's array
-    struct Graph_SourceDATA             *graph_Sources;         // Data sources ...
+    struct Graph_SourceDATA             **graph_Sources;        // Stable borrowed source handles
 
     /* Settings for Input values .. */
     IPTR                                graph_ValCeiling;
@@ -51,10 +55,21 @@ struct Graph_DATA
     WORD    	    	    	        graph_AxisPen;          // The outer frame pan and larger divisions
     WORD    	    	    	        graph_SegmentPen;       // the secment pen
 
+    /* Settings stored by Graph.mcp, valid between Setup and Cleanup ... */
+    LONG                                graph_LabelPen;         // MUI_ObtainPen() token for the info text, or -1
+    LONG                                *graph_PlotPens;        // MUI_ObtainPen() tokens for sources without a pen
+    ULONG                               graph_PlotPenCount;     // entries in graph_PlotPens
+    struct TextFont                     *graph_LabelFont;       // font for the info text, NULL = the object's font
+
     /* Private rendering values .. */
     IPTR                                graph_Tick;             // tick counter used in periodic rendering
     float    	    	    	        graph_SegmentSize;      // size of a segment in pixels
     float    	    	    	        graph_PeriodSize;      // size of a segment in pixels
+
+    APTR                                graph_FillTmp;
+    IPTR                                graph_FillTmpBytes;
+    APTR                                graph_FillVectors;
+    IPTR                                graph_FillVectorBytes;
 };
 
 #define GRAPHF_SETUP    (1 << 0)

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: ReadEClock() - read the base frequency of timers.
 */
@@ -55,9 +55,11 @@
 
     Disable();
 
+    TimerClockLock(TimerBase);
     EClockUpdate(TimerBase);
     dest->ev_hi = (ULONG)(TimerBase->tb_ticks_total >> 32);
     dest->ev_lo = (ULONG)(TimerBase->tb_ticks_total & 0xffffffff);
+    TimerClockUnlock(TimerBase);
 
     Enable();
 

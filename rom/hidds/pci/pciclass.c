@@ -119,10 +119,11 @@ BOOL PCI__HW__SetUpDriver(OOP_Class *cl, OOP_Object *o,
 {
     struct pcibase *pciBase = (struct pcibase *)cl->UserData;
     OOP_Object *drv = msg->driverObject;
-    ULONG highBus = 0;
+    struct DrvInstData *drvdata = (struct DrvInstData *)OOP_INST_DATA(pciBase->psd.pciDriverClass, drv);
+    /* The driver operates the buses of its segment from its first one on */
+    ULONG segment = drvdata->segment;
+    ULONG highBus = drvdata->firstBus;
     ULONG bus, dev, sub, type;
-    /* Every hardware driver has a bus numbering of its own */
-    ULONG segment = ((struct DrvInstData *)OOP_INST_DATA(pciBase->psd.pciDriverClass, drv))->segment;
 
     struct MinList *irq_routing;
 
@@ -146,11 +147,12 @@ BOOL PCI__HW__SetUpDriver(OOP_Class *cl, OOP_Object *o,
     D(bug("[PCI] %s: Driver Instance IRQ routing table @ 0x%p\n", __func__, irq_routing));
 
     /*
-     * Scan the whole PCI bus looking for devices available
+     * Scan the buses of the driver looking for devices available. They are
+     * its first bus, and the buses behind the bridges found on the way.
      * There is no need for semaphore protected list operations at this
      * point, because the driver is still not public.
      */
-    for (bus = 0; bus <= highBus; bus++)
+    for (bus = drvdata->firstBus; bus <= highBus; bus++)
     {
         D(bug("[PCI] %s: Scanning bus %d\n", __func__,bus));
 

@@ -91,7 +91,7 @@ endif
 #MM
 kernel-clocksource-gen-includes: $(GENDIR)/$(CURDIR)/.includes-generated
 
-$(GENDIR)/$(CURDIR)/.includes-generated : $(GENMODULE)
+$(GENDIR)/$(CURDIR)/.includes-generated : $(GENMODULE) $(SRCDIR)/$(CURDIR)/clocksource.conf
 	@$(ECHO) "Generating ClockSource API headers..."
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/clocksource.conf -d $(GENDIR)/$(CURDIR)/include writeincludes clocksource resource
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/clocksource.conf -d $(GENDIR)/$(CURDIR)/include writelibdefs clocksource resource

@@ -1,7 +1,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-FILES :=    hid.class hid.gui hidctrl.gui hidcontroller hidctrl_map numtostr debug
+FILES :=    hid.class hid.gui hidctrl.gui hidcontroller hidctrl_map hidctrl_layout numtostr debug
 
 #MM- kernel-usb-classes-hid : kernel-usb-usbclass kernel-usb-poseidon-includes \
 #MM				classes-zune-classes-nlist-class \

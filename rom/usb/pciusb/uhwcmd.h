@@ -7,8 +7,21 @@
 
 #if (__WORDSIZE == 64)
 
+void usbInitBuffers(void);
+void usbFreeBuffers(void);
+BOOL usbBufferFits(APTR data, ULONG len);
 APTR usbGetBuffer(APTR data, ULONG len, UWORD dir);
 void usbReleaseBuffer(APTR buffer, APTR data, ULONG len, UWORD dir);
+
+/* The unit timer retries this controller even if another controller held the bounce space. */
+static inline BOOL usbBufferFailed(struct PCIController *hc, APTR buffer, ULONG len)
+{
+    if (buffer || !len)
+        return FALSE;
+
+    __atomic_store_n(&hc->hc_BounceRetry, TRUE, __ATOMIC_RELAXED);
+    return TRUE;
+}
 
 #else
 
@@ -16,6 +29,10 @@ void usbReleaseBuffer(APTR buffer, APTR data, ULONG len, UWORD dir);
 
 #define usbGetBuffer(data, len, dir) ({ (void)(len); (void)(dir); (data);})
 #define usbReleaseBuffer(buffer, data, len, dir) do { (void)(buffer); (void)(data); (void)(len); (void)(dir); } while (0)
+#define usbInitBuffers() do { } while (0)
+#define usbFreeBuffers() do { } while (0)
+#define usbBufferFits(data, len) ({ (void)(data); (void)(len); TRUE; })
+#define usbBufferFailed(hc, buffer, len) ({ (void)(hc); (void)(buffer); (void)(len); FALSE; })
 
 #endif
 

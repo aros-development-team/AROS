@@ -13,6 +13,7 @@
 
 #include "hid.h"
 #include "hidctrl_map.h"
+#include "hidctrl_layout.h"
 
 struct NepHidCtrl
 {
@@ -22,6 +23,7 @@ struct NepHidCtrl
     ULONG                   hc_ItemCount;
     APTR                    hc_Outputs;     /* struct Hidd_Controller_OutputDesc[]      */
     APTR                    hc_Raw;         /* struct pHidd_Controller_RawReport        */
+    struct HidCtrlLayout   *hc_Layout;      /* from DEVS:Controllers/USB, or NULL       */
 };
 
 BOOL nCtrlInit(struct NepHidBase *nh);

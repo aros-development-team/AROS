@@ -3,7 +3,6 @@ astyle \
   --indent=spaces=4 \
   --attach-closing-while \
   --pad-oper \
-  --unpad-paren \
   --align-pointer=name \
   --max-code-length=120 \
   --lineend=linux \

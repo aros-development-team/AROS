@@ -28,6 +28,7 @@ MA 02111-1307, USA.
 
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <dos/dos64.h>
 #include <dos/filehandler.h>
 #include <dos/notify.h>
 #include <dos/exall.h>

@@ -1,0 +1,16 @@
+--- a/src/channels.c
++++ b/src/channels.c
+@@ -64,7 +64,13 @@
+  * This controls how much data the peer can send before needing to receive
+  * a round-trip SSH2_MSG_CHANNEL_WINDOW_ADJUST message that increases the window.
+  */
++#ifdef __AROS__
++/* Sized to the machine's memory: libssh_window_aros.c in the AROS port */
++uint32_t libssh_aros_channel_window(void);
++#define WINDOW_DEFAULT libssh_aros_channel_window()
++#else
+ #define WINDOW_DEFAULT (64*CHANNEL_MAX_PACKET)
++#endif
+ 
+ /**
+  * @defgroup libssh_channel The SSH channel functions

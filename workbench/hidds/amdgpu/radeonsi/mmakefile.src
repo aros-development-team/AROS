@@ -115,6 +115,10 @@ USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $
 
 AMDD_SOURCES := \
 	radeonsi_gallium \
+	radeonsi_decode \
+	radeonsi_decode_h264 \
+	radeonsi_decode_hevc \
+	radeonsi_decode_vp9 \
 	amdd_posix \
 	amdd_drm \
 	amdgpu_pthread \

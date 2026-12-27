@@ -226,7 +226,10 @@ OOP_Object *HW__HW__AddDriver(OOP_Class *cl, OOP_Object *o,
         dn = AllocPooled(CSD(cl)->MemPool, sizeof(struct DriverNode));
         if (dn)
         {
-            dn->driverObject = OOP_NewObject(msg->driverClass, NULL, msg->tags);
+            /* oop.library takes the attributes as writable, although New()
+               implementations only read them */
+            dn->driverObject = OOP_NewObject(msg->driverClass, NULL,
+                                             (struct TagItem *)msg->tags);
             if (dn->driverObject)
             {
                 if (HW_SetUpDriver(o, dn->driverObject))

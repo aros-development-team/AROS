@@ -76,7 +76,10 @@ ULONG prot_u2a(mode_t protect);
         }
             
         __fcb_lock(fdesc->fcb);
-        BOOL __nameok = NameFromFH(fdesc->fcb->handle, buffer, buffersize);
+        /* A directory is held as a lock, not as a file handle */
+        BOOL __nameok = (fdesc->fcb->privflags & _FCB_ISDIR)
+            ? NameFromLock(fdesc->fcb->handle, buffer, buffersize)
+            : NameFromFH(fdesc->fcb->handle, buffer, buffersize);
         __fcb_unlock(fdesc->fcb);
         if(__nameok)
             break;

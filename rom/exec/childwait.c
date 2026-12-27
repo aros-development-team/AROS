@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     ChildWait() - Wait for a task to finish it processing.
 */
@@ -89,6 +89,12 @@
     /* We do not return until the condition is met */
     for (;;)
     {
+        /*
+         * Clear SIGF_CHILD before the scan, not after it. A child that
+         * exits on another CPU while we scan then leaves the signal set,
+         * and Wait() below returns at once.
+         */
+        SetSignal(0, SIGF_CHILD);
 #if defined(__AROSEXEC_SMP__)
         EXEC_SPINLOCK_LOCK(&et->et_TaskMsgPort.mp_SpinLock, NULL, SPINLOCK_MODE_READ);
 #endif
@@ -108,7 +114,6 @@
         EXEC_SPINLOCK_UNLOCK(&et->et_TaskMsgPort.mp_SpinLock);
 #endif
         /* No matching children, we have to wait */
-        SetSignal(0, SIGF_CHILD);
         Wait(SIGF_CHILD);
     }
 

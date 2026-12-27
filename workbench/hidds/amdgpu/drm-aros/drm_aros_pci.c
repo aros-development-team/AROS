@@ -19,7 +19,10 @@ OOP_AttrBase HiddPCIDeviceAttrBase  = 0;
 OOP_AttrBase HiddPCIDriverAttrBase  = 0;
 OOP_Object *pciDriver               = NULL;
 OOP_Object *pciBus                  = NULL;
-static OOP_Object *pciOwnedDev      = NULL;
+
+/* The cards found, in the order the bus lists them */
+static struct pci_dev *drm_aros_cards[DRM_AROS_MAX_CARDS];
+static int drm_aros_ncards;
 
 /* Name this driver claims its card under. More than one driver can match
    the same display controller, so the claim is what stops a second one
@@ -40,14 +43,10 @@ AROS_UFH3(void, Enumerator,
     IPTR INTLine;
     IPTR Bus = 0, Dev = 0, Sub = 0, Class = 0, SubClass = 0, Interface = 0, Revision = 0;
     OOP_Object *driver;
-    struct pci_dev **ppdev = (struct pci_dev **)hook->h_Data;
     struct pci_dev *pdev;
 
-    if (*ppdev != NULL)
-    {
-        D(bug("Device already found\n"));
+    if (drm_aros_ncards >= DRM_AROS_MAX_CARDS)
         return;
-    }
 
     /* Without an interrupt line the driver polls; the device is still usable */
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_INTLine, &INTLine);
@@ -92,7 +91,6 @@ AROS_UFH3(void, Enumerator,
         kfree(pdev);
         return;
     }
-    pciOwnedDev = pciDevice;
 
     /* Filling out device properties */
     pdev->vendor            = (UWORD)VendorID;
@@ -119,8 +117,11 @@ AROS_UFH3(void, Enumerator,
     */
     OOP_SetAttrs(pciDevice, (struct TagItem*)&attrs);
 
+    /* one bus driver serves every card: ioremap() and the DMA helpers have
+       no device to ask */
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_Driver, (APTR)&driver);
-    pciDriver = driver;
+    if (!pciDriver)
+        pciDriver = driver;
 
     pdev->pcie_cap = pci_find_capability(pdev, PCI_CAP_ID_EXP);
     pdev->is_pcie = (pdev->pcie_cap != 0);
@@ -129,23 +130,21 @@ AROS_UFH3(void, Enumerator,
 
     D(bug("Acquired pcidriver\n"));
 
-    (*ppdev) = pdev;
+    drm_aros_cards[drm_aros_ncards++] = pdev;
 
     return;
 
     AROS_USERFUNC_EXIT
 }
 
-static struct pci_dev *drm_aros_pci_find_card()
+/* Claim every AMD display controller on the bus; the number claimed */
+int drm_aros_pci_find_cards()
 {
-    struct pci_dev *_return = NULL;
-
-    if (pciBus)
+    if (pciBus && !drm_aros_ncards)
     {
         struct Hook FindHook =
         {
             h_Entry:    (IPTR (*)())Enumerator,
-            h_Data:     &_return,
         };
 
         struct TagItem Requirements[] =
@@ -165,31 +164,27 @@ static struct pci_dev *drm_aros_pci_find_card()
         OOP_DoMethod(pciBus, (OOP_Msg)msg);
     }
 
-    return _return;
+    D(bug("Detected %d card(s) for VendorID: 0x1002\n", drm_aros_ncards));
+    if (!drm_aros_ncards)
+        drm_aros_pci_shutdown();
+    return drm_aros_ncards;
 }
 
-struct pci_dev *drm_aros_pci_find_supported_video_card()
+/* Give a card back: its probe failed, another driver may take it */
+void drm_aros_pci_release_card(int card)
 {
-    struct pci_dev *pdev = NULL;
-    pciDriver = NULL;
-    
-    pdev = drm_aros_pci_find_card();
+    struct pci_dev *pdev = drm_aros_pci_card(card);
 
-    /* If objects are set, detection was successful */
-    if (pciBus && pciDriver && pdev)
+    if (pdev && pdev->oopdev)
     {
-        D(bug("Detected card: 0x%x/0x%x - %s\n",
-            pdev->vendor, pdev->device,
-            pci_is_pcie(pdev) ? "PCIe" :
-            pci_find_capability(pdev, PCI_CAP_ID_AGP) ? "AGP" : "PCI"));
-        return pdev;
+        HIDD_PCIDevice_Release((OOP_Object *)pdev->oopdev);
+        pdev->oopdev = NULL;
     }
-    else
-    {
-        D(bug("Failed detecting card for VendorID: 0x1002\n"));
-        drm_aros_pci_shutdown();
-        return NULL;
-    }
+}
+
+struct pci_dev *drm_aros_pci_card(int card)
+{
+    return (card >= 0 && card < drm_aros_ncards) ? drm_aros_cards[card] : NULL;
 }
 
 LONG drm_aros_pci_init()
@@ -210,10 +205,13 @@ VOID drm_aros_pci_shutdown()
 {
     /* Release AROS-specific PCI objects. Should be called at driver shutdown */
 
-    if (pciOwnedDev)
+    while (drm_aros_ncards > 0)
     {
-        HIDD_PCIDevice_Release(pciOwnedDev);
-        pciOwnedDev = NULL;
+        struct pci_dev *pdev = drm_aros_cards[--drm_aros_ncards];
+
+        if (pdev->oopdev)
+            HIDD_PCIDevice_Release((OOP_Object *)pdev->oopdev);
+        drm_aros_cards[drm_aros_ncards] = NULL;
     }
 
     if (pciBus)

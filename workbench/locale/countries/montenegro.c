@@ -2,7 +2,6 @@
     Copyright (C) 1995-2015, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Crna Gora (Montenegro)
-    Author: Stefan Haubenthal <polluks@sdf.lonestar.org>
 */
 
 #include "country_locale.h"

@@ -1,8 +1,8 @@
 /*
  * Configuration 
  *
- * Copyright © 2025 The AROS Dev Team.
- * Copyright © 1993 Pekka Pessi
+ * Copyright (C) 2025 The AROS Dev Team.
+ * Copyright (C) 1993 Pekka Pessi
   */
 
 #ifdef __SASC

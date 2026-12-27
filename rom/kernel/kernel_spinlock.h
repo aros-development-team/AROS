@@ -28,7 +28,8 @@
             last one leaves.
 
         void krnSpinPause(void)
-            What a CPU does between two attempts.
+            What a CPU does between two attempts. Called straight after the
+            failed one: aarch64 waits in wfe on the monitor it armed.
 
         struct Task *krnSpinThisTask(void)
             The task running on this CPU.

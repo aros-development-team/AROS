@@ -393,10 +393,16 @@ struct drm_file *drm_file_alloc(struct drm_minor *minor)
 
     if (drm_core_check_feature(dev, DRIVER_GEM))
         drm_gem_open(dev, file);
+    if (drm_core_check_feature(dev, DRIVER_SYNCOBJ))
+        drm_syncobj_open(file);
+    drm_prime_init_file_private(&file->prime);
 
     if (dev->driver->open) {
         ret = dev->driver->open(dev, file);
         if (ret < 0) {
+            drm_prime_destroy_file_private(&file->prime);
+            if (drm_core_check_feature(dev, DRIVER_SYNCOBJ))
+                drm_syncobj_release(file);
             drm_gem_release(dev, file);
             kfree(file);
             return ERR_PTR(ret);
@@ -418,18 +424,31 @@ void drm_file_free(struct drm_file *file)
         return;
     dev = file->minor->dev;
 
+    /*
+     * What close() and the last fput() do on Linux before the core's own
+     * release: the driver waits for its queued work and drops the per-file
+     * state its fops own. drm_release() is the core part, done below.
+     */
+    if (dev->driver->fops) {
+        struct file filp = { .private_data = file, .f_op = dev->driver->fops };
+
+        if (dev->driver->fops->flush) {
+            /* the client is going: the wait for its queued work is the
+               bounded one of an exiting task, there is no signal to end
+               the other */
+            unsigned int flags = current->flags;
+
+            current->flags |= PF_EXITING;
+            dev->driver->fops->flush(&filp, NULL);
+            current->flags = flags;
+        }
+        if (dev->driver->fops->release)
+            dev->driver->fops->release(NULL, &filp);
+    }
+
     mutex_lock(&dev->filelist_mutex);
     list_del(&file->lhead);
     mutex_unlock(&dev->filelist_mutex);
-
-    if (dev->driver->postclose)
-        dev->driver->postclose(dev, file);
-
-    if (drm_core_check_feature(dev, DRIVER_MODESET))
-        drm_fb_release(file);
-
-    if (drm_core_check_feature(dev, DRIVER_GEM))
-        drm_gem_release(dev, file);
 
     list_for_each_entry_safe(e, et, &file->pending_event_list, pending_link) {
         list_del(&e->pending_link);
@@ -439,6 +458,20 @@ void drm_file_free(struct drm_file *file)
         list_del(&e->link);
         kfree(e);
     }
+
+    if (drm_core_check_feature(dev, DRIVER_MODESET))
+        drm_fb_release(file);
+
+    /* the objects go before the driver's own state: closing a handle uses it */
+    if (drm_core_check_feature(dev, DRIVER_SYNCOBJ))
+        drm_syncobj_release(file);
+    if (drm_core_check_feature(dev, DRIVER_GEM))
+        drm_gem_release(dev, file);
+
+    if (dev->driver->postclose)
+        dev->driver->postclose(dev, file);
+
+    drm_prime_destroy_file_private(&file->prime);
 
     kfree(file);
 }
@@ -521,8 +554,14 @@ void drm_send_event_timestamp_locked(struct drm_device *dev, struct drm_pending_
 
 /* --- driver bring-up ---------------------------------------------------- */
 
-struct drm_device *current_drm_device;
-struct pci_dev *amdgpu_aros_pdev;
+/* What is known of each card: its PCI device and, once its probe has
+   succeeded, its DRM device */
+static struct {
+    struct pci_dev *pdev;
+    struct drm_device *ddev;
+} amdgpu_aros_cards[DRM_AROS_MAX_CARDS];
+static int amdgpu_aros_ncards;
+
 BOOL workqueue_init(void);
 int amdgpu_aros_probe(struct pci_dev *pdev);
 void amdgpu_aros_remove(struct pci_dev *pdev);
@@ -546,10 +585,9 @@ static int amdgpu_aros_initcalls(void)
 /*
  * The probe runs on its own process: whoever installs the driver has a
  * default-sized stack, and the driver's bring-up (KMS in particular) is
- * deep.
+ * deep. The cards are brought up one after the other.
  */
 struct probe_start {
-    struct pci_dev *pdev;
     struct Task *parent;
     ULONG sigbit;
     int ret;
@@ -558,46 +596,82 @@ struct probe_start {
 static void probe_main(void)
 {
     struct probe_start *ps = FindTask(NULL)->tc_UserData;
+    int card;
 
     ps->ret = amdgpu_aros_initcalls();
-    if (ps->ret == 0)
-        ps->ret = amdgpu_aros_probe(ps->pdev);
-    if (ps->ret == 0)
-        current_drm_device = pci_get_drvdata(ps->pdev);
+    for (card = 0; ps->ret == 0 && card < amdgpu_aros_ncards; card++)
+    {
+        struct pci_dev *pdev = amdgpu_aros_cards[card].pdev;
+
+        if (amdgpu_aros_probe(pdev) == 0)
+            amdgpu_aros_cards[card].ddev = pci_get_drvdata(pdev);
+    }
     Signal(ps->parent, 1UL << ps->sigbit);
 }
 
-static struct pci_dev *found_pdev;
-
-struct pci_dev *amdgpu_aros_findcard(void)
+/* Claim the cards; the number found */
+int amdgpu_aros_findcards(void)
 {
-    if (found_pdev)
-        return found_pdev;
-    if (drm_aros_pci_init())
-        return NULL;
+    if (!amdgpu_aros_ncards && drm_aros_pci_init() == 0)
+    {
+        int n = drm_aros_pci_find_cards();
 
-    found_pdev = drm_aros_pci_find_supported_video_card();
-    return found_pdev;
+        while (amdgpu_aros_ncards < n)
+        {
+            amdgpu_aros_cards[amdgpu_aros_ncards].pdev = drm_aros_pci_card(amdgpu_aros_ncards);
+            amdgpu_aros_ncards++;
+        }
+    }
+    return amdgpu_aros_ncards;
 }
 
-/* The pci.hidd object of the card, for the hidd to declare as its device */
-void *amdgpu_aros_pcidevice(void)
+int amdgpu_aros_card_count(void)
 {
-    return found_pdev ? found_pdev->oopdev : NULL;
+    return amdgpu_aros_ncards;
 }
 
-int amdgpu_aros_init_probe(struct pci_dev *pdev)
+/* The DRM device of a card; NULL when the card did not come up */
+struct drm_device *amdgpu_aros_card_drm(int card)
+{
+    return (card >= 0 && card < amdgpu_aros_ncards) ? amdgpu_aros_cards[card].ddev : NULL;
+}
+
+/* The card a DRM device is, -1 when it is none */
+int amdgpu_aros_drm_card(struct drm_device *ddev)
+{
+    int card;
+
+    for (card = 0; ddev && card < amdgpu_aros_ncards; card++)
+        if (amdgpu_aros_cards[card].ddev == ddev)
+            return card;
+    return -1;
+}
+
+/* A card's bus ID, as drmOpen() takes it */
+const char *amdgpu_aros_card_busid(int card)
+{
+    return (card >= 0 && card < amdgpu_aros_ncards) ? dev_name(&amdgpu_aros_cards[card].pdev->dev) : NULL;
+}
+
+/* The pci.hidd object of a card, for the hidd to declare as its device */
+void *amdgpu_aros_pcidevice(int card)
+{
+    return (card >= 0 && card < amdgpu_aros_ncards && amdgpu_aros_cards[card].ddev)
+           ? amdgpu_aros_cards[card].pdev->oopdev : NULL;
+}
+
+/* Bring up every card found; 0 when at least one is running */
+int amdgpu_aros_init(void)
 {
     struct probe_start ps;
+    int card;
 
-    if (!pdev)
+    if (!amdgpu_aros_findcards())
         return -1;
 
     if (!workqueue_init())
         return -1;
 
-    amdgpu_aros_pdev = pdev;
-    ps.pdev = pdev;
     ps.parent = FindTask(NULL);
     ps.ret = -1;
     ps.sigbit = AllocSignal(-1);
@@ -616,12 +690,17 @@ int amdgpu_aros_init_probe(struct pci_dev *pdev)
     Wait(1UL << ps.sigbit);
     FreeSignal(ps.sigbit);
 
-    return ps.ret ? -1 : 0;
-}
-
-int amdgpu_aros_init(void)
-{
-    return amdgpu_aros_init_probe(amdgpu_aros_findcard());
+    /* a card that did not come up - one this driver does not support, say -
+       is not kept from others */
+    ps.ret = -1;
+    for (card = 0; card < amdgpu_aros_ncards; card++)
+    {
+        if (amdgpu_aros_cards[card].ddev)
+            ps.ret = 0;
+        else
+            drm_aros_pci_release_card(card);
+    }
+    return ps.ret;
 }
 
 /*
@@ -630,9 +709,14 @@ int amdgpu_aros_init(void)
  */
 void amdgpu_aros_shutdown(void)
 {
-    if (!current_drm_device || !amdgpu_aros_pdev)
-        return;
+    int card;
 
-    amdgpu_aros_remove(amdgpu_aros_pdev);
-    current_drm_device = NULL;
+    for (card = 0; card < amdgpu_aros_ncards; card++)
+    {
+        if (amdgpu_aros_cards[card].ddev)
+        {
+            amdgpu_aros_remove(amdgpu_aros_cards[card].pdev);
+            amdgpu_aros_cards[card].ddev = NULL;
+        }
+    }
 }

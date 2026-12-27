@@ -30,6 +30,9 @@
 
 #include <clib/alib_protos.h>
 #include <proto/exec.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/execlock.h>
+#endif
 #include <proto/dos.h>
 #define __NOLIBBASE__
 #define __NOGLOBALIFACE__
@@ -120,6 +123,79 @@ _DevBeginIO(struct AHIRequest *ioreq,
 ** AbortIO ********************************************************************
 ******************************************************************************/
 
+static BOOL
+AbortQueuedIO(struct AHIRequest *ioreq, struct AHIDevUnit *iounit)
+{
+    struct Message *message = &ioreq->ahir_Std.io_Message;
+    struct MsgPort *port = &iounit->Unit.unit_MsgPort;
+    BOOL found;
+#if defined(__AROSEXEC_SMP__)
+    APTR ExecLockBase = OpenResource("execlock.resource");
+
+    if (ExecLockBase == NULL)
+        return FALSE;
+#endif
+
+    /* Protect the scan and unlink against both GetMsg() and PutMsg(). */
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    ObtainLock(&port->mp_SpinLock, SPINLOCK_MODE_WRITE, 0);
+#endif
+    found = FindNode(&port->mp_MsgList, &message->mn_Node) != NULL;
+    if (found)
+        Remove(&message->mn_Node);
+#if defined(__AROSEXEC_SMP__)
+    ReleaseLock(&port->mp_SpinLock, 0);
+#endif
+    Enable();
+
+    if (found) {
+        /* BeginIO cleared IOF_QUICK and PerformIO has not initialized extras. */
+        ioreq->ahir_Std.io_Actual = 0;
+        ioreq->ahir_Std.io_Error = IOERR_ABORTED;
+        ReplyMsg(message);
+    }
+
+    return found;
+}
+
+static void
+CollectQueuedSuccessors(const struct AHIRequest *pred,
+                        const struct AHIDevUnit *iounit,
+                        struct MinList          *abortlist)
+{
+    struct AHIRequest *io;
+    struct AHIRequest *next;
+
+    // Held writes still link to their predecessors, so aborting a request
+    // must follow held requests whose ahir_Link points to it.
+    for(io = (struct AHIRequest *) iounit->RequestQueue.mlh_Head;
+            io->ahir_Std.io_Message.mn_Node.ln_Succ != NULL;
+            io = next) {
+        next = (struct AHIRequest *) io->ahir_Std.io_Message.mn_Node.ln_Succ;
+        if(io->ahir_Link == pred) {
+            Remove((struct Node *) io);
+            AddTail((struct List *) abortlist, (struct Node *) io);
+        }
+    }
+}
+
+static void
+AbortQueuedList(struct MinList          *abortlist,
+                const struct AHIDevUnit *iounit,
+                struct AHIBase          *AHIBase)
+{
+    struct AHIRequest *cur;
+
+    while((cur = (struct AHIRequest *) RemHead((struct List *) abortlist))) {
+        CollectQueuedSuccessors(cur, iounit, abortlist);
+        cur->ahir_Link = NULL;
+        cur->ahir_Std.io_Actual = 0;
+        cur->ahir_Std.io_Error = IOERR_ABORTED;
+        TermIO(cur, AHIBase);
+    }
+}
+
 // This function is called by the system each time exec.library/AbortIO()
 // is called.
 
@@ -138,7 +214,8 @@ _DevAbortIO(struct AHIRequest *ioreq,
 
     AHIObtainSemaphore(&iounit->Lock);
 
-    if(ioreq->ahir_Std.io_Message.mn_Node.ln_Type != NT_REPLYMSG) {
+    if(ioreq->ahir_Std.io_Message.mn_Node.ln_Type != NT_REPLYMSG &&
+            !AbortQueuedIO(ioreq, iounit)) {
         switch(ioreq->ahir_Std.io_Command) {
 
         case CMD_READ:
@@ -151,11 +228,24 @@ _DevAbortIO(struct AHIRequest *ioreq,
 
         case CMD_WRITE:
         case AHICMD_WRITTEN:
+            if(FindNode((struct List *) &iounit->RequestQueue, (struct Node *) ioreq)) {
+                struct MinList abortlist;
+
+                NewList((struct List *) &abortlist);
+                Remove((struct Node *) ioreq);
+                AddTail((struct List *) &abortlist, (struct Node *) ioreq);
+                AbortQueuedList(&abortlist, iounit, AHIBase);
+                break;
+            }
+
             if(FindNode((struct List *) &iounit->PlayingList, (struct Node *) ioreq)
                     || FindNode((struct List *) &iounit->SilentList, (struct Node *) ioreq)
                     || FindNode((struct List *) &iounit->WaitingList, (struct Node *) ioreq)) {
+                struct MinList queuedlist;
                 struct AHIRequest *nextreq;
                 struct AHIRequest *io;
+
+                NewList((struct List *) &queuedlist);
 
                 while(ioreq) {
                     Remove((struct Node *) ioreq);
@@ -222,12 +312,16 @@ cleared:
                         }
                     }
 
+                    CollectQueuedSuccessors(ioreq, iounit, &queuedlist);
+
                     ioreq->ahir_Std.io_Command = CMD_WRITE;
                     ioreq->ahir_Std.io_Error   = IOERR_ABORTED;
                     nextreq = ioreq->ahir_Link;
                     TermIO(ioreq, AHIBase);
                     ioreq = nextreq;
                 }
+
+                AbortQueuedList(&queuedlist, iounit, AHIBase);
             }
             break;
 
@@ -461,7 +555,8 @@ Devicequery(struct AHIRequest *ioreq,
         stop device processing (like ^S) (V4)
 
 *       Stops all CMD_WRITE processing. All writes will be queued, and
-*       are not processed until CMD_START. This is useful for synchronizing
+*       are not processed until CMD_START. AbortIO() can cancel a queued
+*       write while the unit is stopped. This is useful for synchronizing
 *       two or more CMD_WRITE's.
 *
 *   INPUTS
@@ -913,8 +1008,8 @@ WriteCmd(struct AHIRequest *ioreq,
 *   FUNCTION
         start device processing (like ^Q) (V4)
 
-*       All CMD_WRITE's that has been sent to the device since CMD_STOP
-*       will be started at once, synchronized.
+*       Writes still queued by CMD_STOP will be started at once,
+*       synchronized.
 *
 *   INPUTS
 *       io_Device       Preset by the call to OpenDevice().
@@ -1204,6 +1299,7 @@ NewWriter(struct AHIRequest *ioreq,
                     // Make SURE the current sound isn't already finished!
 
                     if(otherioreq->ahir_Std.io_Command == AHICMD_WRITTEN) {
+                        otherioreq->ahir_Link = NULL;
                         AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
 
                         // OOPS! It's finished! Undo...
@@ -1511,7 +1607,17 @@ void
 UpdateSilentPlayers(struct AHIDevUnit *iounit,
                     struct AHIBase *AHIBase)
 {
+    struct AHIPrivAudioCtrl *audioctrl = (struct AHIPrivAudioCtrl *) iounit->AudioCtrl;
     struct AHIRequest *ioreq;
+    ULONG playerfreq;
+
+    // A late PlaySignal can arrive after the hardware is gone.
+    if(audioctrl == NULL)
+        return;
+
+    // How often the PlayerFunc is called: a whole number of Hz, stored as
+    // 16.16. The unit asks for no rate of its own, so this is AHI's default.
+    playerfreq = audioctrl->ac.ahiac_PlayerFreq >> 16;
 
     for(ioreq = (struct AHIRequest *)iounit->SilentList.mlh_Head;
             ioreq->ahir_Std.io_Message.mn_Node.ln_Succ;
@@ -1519,7 +1625,7 @@ UpdateSilentPlayers(struct AHIDevUnit *iounit,
 
     {
         // Update io_Actual
-        ioreq->ahir_Std.io_Actual += ((ioreq->ahir_Frequency << 14) / PLAYERFREQ) >> 14;
+        ioreq->ahir_Std.io_Actual += ioreq->ahir_Frequency / playerfreq;
 
         // Check if the whole sample has been "played"
         if(ioreq->ahir_Std.io_Actual >= ioreq->ahir_Std.io_Length) {

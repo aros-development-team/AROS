@@ -1,0 +1,30 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+#
+# SANA-II driver for Chelsio T3 10GbE adapters. common/ is the hardware
+# layer of FreeBSD's cxgb driver, unmodified. Little-endian only, and so far
+# only run on x86_64.
+#
+#MM- workbench-devs-networks-cxgb : workbench-devs-networks-cxgb-$(AROS_TARGET_CPU)
+#MM- workbench-devs-networks-cxgb-x86_64 : workbench-devs-networks-cxgb-normal
+
+#MM- workbench-devs-networks-cxgb-quick : workbench-devs-networks-cxgb-normal-quick
+
+#MM workbench-devs-networks-cxgb-normal : network-includes-copy
+
+FILES := cxgb_unit cxgb_handler cxgb_os cxgb_sge \
+         common/cxgb_t3_hw common/cxgb_xgmac common/cxgb_ael1002 \
+         common/cxgb_mc5 common/cxgb_vsc8211 common/cxgb_mv88e1xxx \
+         common/cxgb_aq100x common/cxgb_tn1010 common/cxgb_vsc7323
+
+USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)
+USER_CFLAGS := $(NOWARN_UNUSED) $(NOWARN_POINTER_SIGN)
+USER_LDFLAGS := -static
+
+%build_module mmake=workbench-devs-networks-cxgb-normal \
+    modname=cxgb modtype=device \
+    files="cxgb_init $(FILES)" \
+    moduledir=Devs/Networks uselibs="hiddstubs"
+
+%common

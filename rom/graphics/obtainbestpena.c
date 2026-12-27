@@ -61,7 +61,7 @@
 {
     AROS_LIBFUNC_INIT
 
-    struct PaletteExtra         *pe = cm->PalExtra;
+    struct PaletteExtra         *pe = cm ? cm->PalExtra : NULL;
     LONG                        retval = -1;
     PalExtra_AllocList_Type     index;
 

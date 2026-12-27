@@ -35,13 +35,13 @@ SKIP_FUNCTIONS = {
     "CloseWindow", "CopyMem", "CreatePool", "CurrentDir", "Delay",
     "DeleteFile", "DeletePool", "Draw", "Examine", "FPuts", "FindName",
     "FindTask", "Forbid", "FreeArgs", "FreeMem", "FreePooled", "FreeVec",
-    "FreeVecPooled2", "GetMsg", "GetProgramName", "InitSemaphore", "Input",
-    "IoErr", "Lock", "Move", "ObtainSemaphore", "OldOpenLibrary", "Open",
+    "FreeVecPooled2", "GetMsg", "GetProgramDir", "GetProgramName", "InitSemaphore", "Input",
+    "IoErr", "Lock", "LockBitMapTagList", "Move", "ObtainSemaphore", "OldOpenLibrary", "Open",
     "OpenLibrary", "OpenScreen", "OpenWindowTagList", "Output", "Permit",
     "PutStr", "RawDoFmt", "Read", "ReadArgs", "RectFill",
     "ReleaseSemaphore", "RemPort", "Rename", "ReplyMsg", "ScrollRaster",
     "Seek", "SetABPenDrMd", "SetAPen", "SetBPen", "SetDrMd", "SetFont",
-    "SetIoErr", "SetSignal", "Text", "TextLength", "TypeOfMem", "UnLock",
+    "SetIoErr", "SetProgramDir", "SetSignal", "Signal", "Text", "TextLength", "TypeOfMem", "UnLock",
     "VPrintf", "WaitPort", "Write",
     # AROS keeps these LVOs private - no public C prototype exists for them
     "AddDisplayData", "AddDisplayInfoData", "SetDisplayInfoData",
@@ -64,6 +64,7 @@ SKIP_FUNCTIONS = {
     "StackSwap", "SumKickData", "SumLibrary", "SuperState", "Supervisor",
     "Switch", "SystemTagList", "UnLoadSeg", "UserState", "VFPrintf",
     "VFWritef", "WaitPkt", "close", "open", "private",
+    "DisownBlitter", "OwnBlitter", "QBSBlit", "QBlit", "WaitBlit",
 }
 
 # ── Functions that return void ──
@@ -186,6 +187,7 @@ SHADOW_RETURNS = {
     "FindTagItem": "TagItem", "NextTagItem": "TagItem",
     "AllocNamedObjectA": "NamedObject",
     "LockPubScreen": "Screen",
+    "OpenWorkBench": "Screen",
     "InstallClipRegion": "Region",
     "BuildEasyRequestArgs": "Window",
     "GetDeviceProc": "DevProc",
@@ -208,6 +210,43 @@ SHADOW_DESTROYS = {
 # native address back into the program's (returns_arg_pointer() in
 # m68kemu_moira.cpp), so their thunks return it as it is
 ARG_POINTER_RETURNS = {"FGets", "FilePart", "PathPart", "IDtoStr", "NextPubScreen", "BumpRevision"}
+
+# DOS functions returning an owned FileLock BPTR — mark the handle as a lock
+LOCK_RETURN_FUNCTIONS = {
+    "DupLock", "CreateDir", "ParentDir", "DupLockFromFH", "ParentOfFH",
+}
+
+# DOS functions that take ownership of an input lock argument on success
+LOCK_CONSUME_ARGS = {
+    "OpenFromLock": "arg_lock",
+    "AssignLock": "arg_lock",
+    "AssignAdd": "arg_lock",
+    "AssignAddToList": "arg_lock",
+}
+
+# DOS functions whose BPTR argument is a FileHandle (not a lock or seglist)
+FH_IN_ARGS = {
+    "WaitForChar": "file",
+    "IsInteractive": "file",
+    "LockRecord": "fh",
+    "UnLockRecord": "fh",
+    "SelectInput": "fh",
+    "SelectOutput": "fh",
+    "FGetC": "file",
+    "FPutC": "file",
+    "UnGetC": "file",
+    "FRead": "fh",
+    "FWrite": "fh",
+    "FGets": "fh",
+    "Flush": "file",
+    "SetVBuf": "file",
+    "DupLockFromFH": "lock",
+    "ParentOfFH": "fh",
+    "ExamineFH": "fh",
+    "NameFromFH": "fh",
+    "SetMode": "fh",
+    "SetFileSize": "file",
+}
 
 # ── D-register args that are pointers (fallback when no proto info) ──
 DPTR_OVERRIDES = {
@@ -457,17 +496,26 @@ def get_func_properties(funcname, proto):
     return is_void, shadow_ret, bptr_ret, ptr_ret
 
 
-def gen_typed_param(ctype, arg, rtype, rnum, sname):
+def gen_typed_param(funcname, ctype, arg, rtype, rnum, sname):
     """Generate C code line for typed parameter."""
     if ctype == "shadow":
         if sname == "RastPort":
             return f"    struct RastPort *arg_{arg} = resolve_rp(ctx, THUNK_A({rnum}));", False
         macro = f"THUNK_A({rnum})" if rtype == "a" else f"THUNK_D({rnum})"
+        if sname == "MsgPort":
+            # the fh_Type port of an Open() handle goes as the native file's
+            return f"    struct MsgPort *arg_{arg} = m68k_port_in(ctx, {macro});", False
         return f"    struct {sname} *arg_{arg} = (struct {sname} *)m68k_to_host_or_shadow(ctx, {macro});", False
     if ctype in ("input_struct", "unsupported"):
         return None, False
     if ctype == "bptr":
         macro = f"THUNK_A({rnum})" if rtype == "a" else f"THUNK_D({rnum})"
+        if FH_IN_ARGS.get(funcname) == arg:
+            return f'    BPTR arg_{arg} = m68k_fh_in(ctx, {macro}, "{funcname}");', False
+        if funcname == "ChangeMode" and arg == "object":
+            return (f'    BPTR arg_{arg} = arg_type == CHANGE_FH '
+                    f'? m68k_fh_in(ctx, {macro}, "{funcname}") '
+                    f': m68k_bptr_in(ctx, {macro});'), False
         return f"    BPTR arg_{arg} = m68k_bptr_in(ctx, {macro});", False
     if ctype == "taglist":
         return f"    struct TagItem *arg_{arg} = m68k_to_native_taglist(ctx, THUNK_A({rnum}));", True
@@ -489,7 +537,7 @@ def gen_param_line(funcname, arg, reg, ptype):
 
     if cls:
         sname = cls[1] if len(cls) > 1 else None
-        return gen_typed_param(cls[0], arg, rtype, rnum, sname)
+        return gen_typed_param(funcname, cls[0], arg, rtype, rnum, sname)
 
     dptr = DPTR_OVERRIDES.get(funcname, set())
     if (rtype == "a") or (reg in dptr):
@@ -501,7 +549,7 @@ def gen_param_line(funcname, arg, reg, ptype):
     return f"    ULONG arg_{arg} = THUNK_D({rnum});", False
 
 
-def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret=False):
+def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret=False, lock_ret=False, lock_consume=None):
     """Generate return and cleanup statements for thunk."""
     lines = []
     if is_void:
@@ -515,8 +563,12 @@ def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret
         lines.append(f'    return shadow_create_by_name(ctx, "{shadow_ret}", _ret);')
     elif bptr_ret:
         lines.append(f"    BPTR _ret = {call};")
+        if lock_consume:
+            lines.append("    if (_ret)")
+            lines.append(f"        m68k_bptr_drop_native(ctx, {lock_consume});")
         lines.extend(cleanup)
-        lines.append("    return (IPTR)m68k_bptr_out(ctx, _ret);")
+        out_fn = "m68k_lock_out" if lock_ret else "m68k_bptr_out"
+        lines.append(f"    return (IPTR){out_fn}(ctx, _ret);")
     elif ptr_ret and cleanup:
         # a native pointer: the program's own address, or a handle
         lines.append(f"    APTR _ret = (APTR){call};")
@@ -524,6 +576,12 @@ def gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret=False, ptr_ret
         lines.append("    return m68k_native_out(ctx, _ret);")
     elif ptr_ret:
         lines.append(f"    return m68k_native_out(ctx, (APTR){call});")
+    elif lock_consume:
+        lines.append(f"    BOOL _ok = {call};")
+        lines.extend(cleanup)
+        lines.append(f"    if (_ok && {lock_consume})")
+        lines.append(f"        m68k_bptr_drop_native(ctx, {lock_consume});")
+        lines.append("    return (IPTR)_ok;")
     elif cleanup:
         lines.append(f"    IPTR _ret = (IPTR){call};")
         lines.extend(cleanup)
@@ -602,7 +660,9 @@ def gen_thunk(libname, funcname, bias, args, regs, protos):
         call_args.append(f"arg_{arg}")
 
     call = f"{funcname}({', '.join(call_args)})"
-    lines.extend(gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret, ptr_ret))
+    lock_ret = funcname in LOCK_RETURN_FUNCTIONS
+    lock_consume = LOCK_CONSUME_ARGS.get(funcname)
+    lines.extend(gen_return_block(call, is_void, shadow_ret, cleanup, bptr_ret, ptr_ret, lock_ret, lock_consume))
     lines.append("}\n")
     return "\n".join(lines)
 

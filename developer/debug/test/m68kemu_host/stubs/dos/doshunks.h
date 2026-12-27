@@ -49,3 +49,9 @@ struct HunkRelocTable
     ULONG                  hrt_Groups;  /* ~0: the relocations could not be kept */
     struct HunkRelocGroup *hrt_Group;
 };
+
+struct HunkMemTable
+{
+    ULONG        hmt_Count;
+    const ULONG *hmt_Requirements;
+};

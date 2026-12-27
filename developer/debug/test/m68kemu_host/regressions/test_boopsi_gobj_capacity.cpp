@@ -28,6 +28,8 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+using WORD = int16_t;
+#include "previous.inc"
 
 #define TRUE        1
 #define FALSE       0
@@ -101,7 +103,10 @@ struct M68KEmuContext
     struct { void *native; ULONG m68k; } tagorigin[8];
     UWORD num_tagorigin;
     char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[64];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only;
+    } shadow_map[64];
     UWORD num_shadows;
     IPTR *handles;
     ULONG num_handles;
@@ -128,9 +133,7 @@ struct M68KTaskState
     UWORD nest_depth;
     struct { ULONG m68k; Msg native; void *obj; } msgstack[16];
     UWORD msgdepth;
-    APTR gnew_class;
-    UWORD gnew_depth;
-    ULONG gnew;
+#include "guest_new_fields.inc"
     UWORD nstash;
 };
 struct M68KClassRec { struct M68KEmuContext *ctx; ULONG m68k; struct IClass *native; ULONG body; char *id; };
@@ -231,6 +234,9 @@ static void FreeVec(void *p)
     std::free(p);
 }
 
+/* This fixture supplies no projected bitmaps. */
+static void native_bitmap_tags(M68KEmuContext *, TagItem *) {}
+static void native_hook_tags(M68KEmuContext *, TagItem *, BOOL) {}
 static TagItem *tags_in(M68KEmuContext *c, ULONG mtags, ULONG)
 {
     /* Use calloc directly so block_allocs counts only gobj_more blocks */
@@ -284,6 +290,9 @@ static Object *NewObjectA(Class *cl, unsigned char *, TagItem *t)
 #undef NULL
 #define NULL nullptr
 #include "intern.inc"
+/* This fixture sends no drawing methods or GadgetInfo. */
+static BOOL method_out(M68KEmuContext *, ULONG, Msg, struct MethodShadows *) { return TRUE; }
+static void method_done(M68KEmuContext *, const struct MethodShadows *) {}
 #include "boopsi.inc"
 
 static unsigned checks = 0, failures = 0;

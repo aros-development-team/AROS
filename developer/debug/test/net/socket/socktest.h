@@ -17,6 +17,7 @@
 #include <sys/errno.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <net/if.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -344,6 +345,31 @@ static int st_oneway(int cs, int ss, int total)
     IoctlSocket(cs, FIONBIO, (char *)&off);
     IoctlSocket(ss, FIONBIO, (char *)&off);
     return (ok && rcvd == total && sent == total) ? 0 : -1;
+}
+
+/* Sets the loopback's MTU and returns what it was, to be put back; -1 when
+ * it cannot be read or set (the test then runs at the MTU there is). The
+ * loopback's own MTU follows the machine's memory - 16384 with plenty, 1536
+ * without - so a test that needs datagrams fragmented on the way lowers it
+ * for as long as it runs. */
+static int st_lo_mtu(int mtu)
+{
+    struct ifreq ifr;
+    int s = socket(st_have_family(AF_INET) ? AF_INET : AF_INET6, SOCK_DGRAM, 0);
+    int old = -1;
+
+    if (s < 0)
+        return -1;
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "lo0");
+    if (IoctlSocket(s, SIOCGIFMTU, (char *)&ifr) == 0) {
+        old = ifr.ifr_mtu;
+        ifr.ifr_mtu = mtu;
+        if (IoctlSocket(s, SIOCSIFMTU, (char *)&ifr) != 0)
+            old = -1;
+    }
+    CloseSocket(s);
+    return old;
 }
 
 #endif /* NET_SOCKTEST_H */

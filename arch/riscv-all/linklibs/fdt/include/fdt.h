@@ -41,6 +41,9 @@ BOOL FDT_IsOpen(void);
 /* The root node */
 fdt_node_t FDT_Root(void);
 
+/* The direct parent, or FDT_NONE for the root or an invalid node. */
+fdt_node_t FDT_Parent(fdt_node_t node);
+
 /*
  * Walk the tree. FDT_NextNode() returns every node in depth-first
  * order, so a plain loop from FDT_Root() visits the whole tree.

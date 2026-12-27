@@ -65,7 +65,9 @@ struct M68KTaskState { ULONG tail_pc = 0, tail_d0 = 0, tail_a0 = 0, tail_a6 = 0;
 /* What the fixture heap hands out: address and size of every live block */
 struct Block { ULONG size; bool image; };
 
-struct M68KEmuContext
+#include "library_record_fixture.h"
+
+struct M68KEmuContext : LibraryRecordFixture
 {
     UBYTE *mem = host.data();
     ULONG mem_size = ARENA;
@@ -74,9 +76,6 @@ struct M68KEmuContext
     bool trace_calls = false, low_guard = false;
     ULONG m68k_sysbase = 0x0000F000;
     M68KTaskState task;
-    struct { char name[64]; ULONG base, reopen; } m68klibs[16] = {};
-    UWORD num_m68klibs = 0;
-    UWORD reserved_m68klibs = 0;
 
     /* the fixture's own state */
     ULONG heap = HEAP_BASE, file_pos = 0;
@@ -432,16 +431,27 @@ int main()
         CHECK(out.base != 0 && ctx.mem[out.base + 63] == 0x99, "the last byte of the base is written");
     });
 
-    run("a function table longer than the limit is cut at 1000, as before", [&] {
-        M68KEmuContext ctx;
-        Outcome out = load(ctx, Pieces{{0x2000, true}}, [](M68KEmuContext &c, const std::vector<ULONG> &a) {
-            standard(c, a[0]);
-            put32(c, a[0] + INIT + M68K_AUTOINIT_FUNCTABLE, a[0] + 0x200);
-            for (ULONG i = 0; i < 1200; ++i) put32(c, a[0] + 0x200 + 4 * i, a[0] + CODE);
-            put32(c, a[0] + 0x200 + 4 * 1200, M68K_FUNCTABLE_END);
+    for (const ULONG count : {5461u, 8191u, 8192u})
+    {
+        run("resident vector table preserves entries up to the cap", [&] {
+            M68KEmuContext ctx;
+            const ULONG kept = count < 8191u ? count : 8191u;
+            Outcome out = load(ctx, Pieces{{0x9000, true}}, [=](M68KEmuContext &c, const std::vector<ULONG> &a) {
+                standard(c, a[0]);
+                const ULONG table = a[0] + 0x200;
+                put32(c, a[0] + INIT + M68K_AUTOINIT_FUNCTABLE, table);
+                for (ULONG i = 0; i < count; ++i)
+                    put32(c, table + 4 * i, a[0] + CODE);
+                put32(c, table + 4 * count, M68K_FUNCTABLE_END);
+            });
+            const ULONG size = kept * M68K_JT_SLOT_SIZE;
+            CHECK(out.base != 0 && get16(ctx, out.base + M68K_LIB_NEGSIZE) == size,
+                  "lib_NegSize describes all retained vectors");
+            CHECK(out.base >= size && get16(ctx, out.base - size) == M68K_OP_JMP_ABS_L &&
+                  get32(ctx, out.base - size + 2) == out.placed.at(0) + CODE,
+                  "the last retained vector is callable");
         });
-        CHECK(out.base != 0 && get16(ctx, out.base + 16) == 6000, "1000 functions");
-    });
+    }
 
     /* ---- what the file says about sizes and places ---- */
 
@@ -645,7 +655,7 @@ int main()
         ULONG s = base - n * M68K_JT_SLOT_SIZE;
         return get16(ctx, s) == M68K_OP_JMP_ABS_L && get32(ctx, s + 2) == to;
     };
-    const ULONG TAB = 0x20000, DISP = 0x21000, TARGET = 0x30000;
+    const ULONG TAB = 0x20000, DISP = 0x21000, TARGET = 0x38000;
 
     run("MakeFunctions: addresses, and a zero entry gets exec's empty vector", [&] {
         M68KEmuContext ctx;
@@ -707,7 +717,7 @@ int main()
               "nothing outside the one slot was written");
     });
 
-    run("MakeFunctions and MakeLibrary: a table with no end within 1000 vectors is refused", [&] {
+    run("MakeFunctions and MakeLibrary: tables at and above the vector limit", [&] {
         M68KEmuContext ctx;
         fresh(ctx);
         for (ULONG i = 0; i <= M68K_MAX_VECTORS; ++i) put32(ctx, TAB + 4 * i, 0x2000);
@@ -716,8 +726,20 @@ int main()
         CHECK(M68KEmu_MakeLibrary(&ctx, TAB, 0, 0, 40, 0) == 0 && ctx.heap_calls == 0, "MakeLibrary refuses it without memory");
         put32(ctx, TAB + 4 * M68K_MAX_VECTORS, M68K_FUNCTABLE_END);
         CHECK(M68KEmu_MakeFunctions(&ctx, TARGET, TAB, 0) == (M68K_MAX_VECTORS + 1) * M68K_JT_SLOT_SIZE,
-              "a table of exactly 1000 vectors is taken whole");
-        CHECK(slot_is(ctx, TARGET, M68K_MAX_VECTORS, 0x2000) && get32(ctx, TARGET - 6006) == 0, "its last slot, and nothing below");
+              "a table at the vector limit is taken whole");
+        CHECK(slot_is(ctx, TARGET, M68K_MAX_VECTORS, 0x2000) && get32(ctx, TARGET - (M68K_MAX_VECTORS + 1) * M68K_JT_SLOT_SIZE) == 0, "its last slot, and nothing below");
+    });
+
+    run("MakeLibrary: the maximum vector table fits in lib_NegSize", [&] {
+        M68KEmuContext ctx;
+        fresh(ctx);
+        const ULONG count = 8191;
+        for (ULONG i = 0; i < count; ++i)
+            put32(ctx, TAB + 4 * i, 0x2000);
+        put32(ctx, TAB + 4 * count, M68K_FUNCTABLE_END);
+        const ULONG base = M68KEmu_MakeLibrary(&ctx, TAB, 0, 0, 40, 0);
+        CHECK(base && get16(ctx, base + M68K_LIB_NEGSIZE) == 49148, "lib_NegSize includes longword padding");
+        CHECK(slot_is(ctx, base, count, 0x2000), "the last vector is installed");
     });
 
     run("MakeFunctions: no slot or table outside containment", [&] {
@@ -876,7 +898,9 @@ int main()
               "recorded by its ln_Name");
         ULONG r = ctx.m68klibs[0].reopen;
         CHECK(ctx.live.count(r) == 1 && ctx.live[r].size == M68K_REOPEN_BYTES, "its reopen code is a block of the heap");
-        CHECK(get16(ctx, r) == 0x2f0e && get32(ctx, r + 4) == LIB && get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
+        CHECK(get16(ctx, r) == 0x48e7 && get16(ctx, r + 2) == 0x3f3e &&
+              get16(ctx, r + 4) == 0x2c7c && get32(ctx, r + 6) == LIB &&
+              get16(ctx, r + M68K_REOPEN_BYTES - 2) == 0x4e75,
               "the reopen code opens this base");
         CHECK(ctx.invalidations == 1, "the engine is told about the reopen code");
         CHECK(beyond_untouched(), "nothing outside containment was written");
@@ -918,21 +942,22 @@ int main()
         }
     });
 
-    run("AddLibrary: no record when the table is full or the heap has no block", [&] {
+    run("AddLibrary: no record when the table cannot grow or the heap has no block", [&] {
         M68KEmuContext ctx;
         library(ctx, LIBF_SUMUSED);
-        ctx.num_m68klibs = 16;
-        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB && ctx.num_m68klibs == 16 && ctx.heap_calls == 0, "a full table: no record");
+        ctx.simulate_full_table();
+        CHECK(M68KEmu_AddLibrary(&ctx, LIB) == LIB && ctx.num_m68klibs == 16 && ctx.heap_calls == 0, "a full table without growth: no record");
         CHECK(ctx.mem[LIB + 8] == NT_LIBRARY, "the library is still marked as exec marks it");
+        ctx.fail_library_allocation = false;
         M68KEmuContext none;
         library(none, LIBF_SUMUSED);
         none.fail_call = 1;
         CHECK(M68KEmu_AddLibrary(&none, LIB) == LIB && none.num_m68klibs == 0 && none.live.empty(), "no reopen code: no record");
     });
 
-    run("a Resident without AUTOINIT and a full table: refused before its init", [&] {
+    run("a manual Resident with a full table that cannot grow: refused before init", [&] {
         M68KEmuContext ctx;
-        ctx.num_m68klibs = 16;
+        ctx.simulate_full_table();
         Outcome out = load(ctx, one, [](M68KEmuContext &c, const std::vector<ULONG> &a) {
             standard(c, a[0]);
             c.mem[a[0] + RT + M68K_RT_FLAGS] = 0;

@@ -32,6 +32,12 @@
 #define HJF_NZVC 0x0Fu
 #define HJF_ALL 0x1Fu
 
+/* Store probes use a signed offset per page. For a positive offset,
+   shift the two bitmap bytes at (address >> 4) & 255 right by
+   (address >> 1) & 7. A byte tests bit 0. Wider stores test the low
+   width / 2 bits and one more bit if the address is odd. */
+_Static_assert(M68KJIT_PAGE_SHIFT == 12, "store probe page size");
+
 struct HJState
 {
     uint32_t d[8];              /*   0 */
@@ -45,8 +51,11 @@ struct HJState
     UBYTE *mem;                 /*  88 */
     void *slow;                 /*  96 */
     struct HJCpu *backend;      /* 104 */
-    uint32_t work[4];           /* 112: the code generator's own (ST_WORK) */
-    UBYTE pages[];              /* 128: M68KJIT_PAGE_* of each 4 KiB guest page */
+    uint32_t work[3];           /* 112: the code generator's own (ST_WORK) */
+    uint32_t yield;             /* 124: stop at the next instruction boundary */
+    const uint32_t *marks;      /* 128: signed bitmap offsets, see mark_code() */
+    const UBYTE *saved;         /* 136: base of those offsets */
+    UBYTE pages[];              /* 144: M68KJIT_PAGE_* of each 4 KiB guest page */
 };
 
 #define ST_PC     64
@@ -58,7 +67,10 @@ struct HJState
 #define ST_MEM    88
 #define ST_SLOW   96
 #define ST_WORK  112
-#define ST_PAGES 128
+#define ST_YIELD 124
+#define ST_MARKS 128
+#define ST_SAVED 136
+#define ST_PAGES 144
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 _Static_assert(offsetof(struct HJState, pc) == ST_PC, "state layout");
@@ -70,6 +82,9 @@ _Static_assert(offsetof(struct HJState, slice_budget) == ST_BUDGET, "state layou
 _Static_assert(offsetof(struct HJState, mem) == ST_MEM, "state layout");
 _Static_assert(offsetof(struct HJState, slow) == ST_SLOW, "state layout");
 _Static_assert(offsetof(struct HJState, work) == ST_WORK, "state layout");
+_Static_assert(offsetof(struct HJState, yield) == ST_YIELD, "state layout");
+_Static_assert(offsetof(struct HJState, marks) == ST_MARKS, "state layout");
+_Static_assert(offsetof(struct HJState, saved) == ST_SAVED, "state layout");
 _Static_assert(offsetof(struct HJState, pages) == ST_PAGES, "state layout");
 #endif
 
@@ -90,6 +105,7 @@ enum
     HJ_EXIT_LINEA,      /* A-line opcode: to the bridge dispatcher */
     HJ_EXIT_FAULT,      /* instruction outside the subset, ILLEGAL, Line-F */
     HJ_EXIT_ABORT,      /* a slow access stopped the program */
+    HJ_EXIT_YIELD,      /* a store ended the block at the next boundary */
     HJ_EXIT_COUNT
 };
 
@@ -170,6 +186,127 @@ static inline int is_terminator(int kind)
 
 /* An address register's step for (An)+ and -(An): A7 keeps word alignment. */
 static inline int step_of(int size, int reg) { return size == 1 && reg == 7 ? 2 : size; }
+
+/* Out-of-line slow-stub completion after a code or MMIO write sets st->yield. */
+enum HJYieldMode
+{
+    HJ_YIELD_NONE = 0,  /* no yield exit on this stub */
+    HJ_YIELD_STORE,     /* optional postincrement, then exit */
+    HJ_YIELD_LINK,      /* finish LINK An/SP update, then exit */
+    HJ_YIELD_BF_W32     /* exit if bit field has no fifth byte */
+};
+
+/* Condition codes materialized in the slow stub on yield when the fast
+   path did not need them (or for CLR, where inline flags follow the write so
+   an aborted store leaves the currently materialized CCR unchanged). */
+enum HJYieldFlags
+{
+    HJ_YF_NONE = 0,
+    HJ_YF_CLR,          /* Z=1, N=V=C=0, X kept */
+    HJ_YF_LOGIC,        /* N,Z from stored value in VAL, V=C=0, X kept */
+    HJ_YF_ADD,          /* ADD/ADDI/ADDQ: dst = VAL - src, then dst + src */
+    HJ_YF_SUB,          /* SUB/SUBI/SUBQ: dst = VAL + src, then dst - src */
+    HJ_YF_NEG,          /* NEG: dst = 0 - VAL, then 0 - dst */
+    HJ_YF_ADDX,         /* ADDX: dst = VAL - src - X, then dst + src + X */
+    HJ_YF_SUBX,         /* SUBX: dst = VAL + src + X, then dst - src - X */
+    HJ_YF_NEGX          /* NEGX: dst = 0 - VAL - X, then 0 - dst - X */
+};
+
+/* Non-terminator instructions that may store to memory: a code or MMIO write
+   ends the block at their boundary, so all flags are architectural there. */
+static inline int insn_writes_mem(const struct HJInsn *in)
+{
+    switch (in->kind)
+    {
+    case K_MOVE:
+    case K_ALUM:
+    case K_ADDX:
+    case K_TAS:
+    case K_CLR:
+    case K_NEG:
+    case K_NOT:
+    case K_SHIFT:
+    case K_SCC:
+    case K_MOVEFROMSR:
+    case K_MOVEFROMCCR:
+        return in->dst.mode != EA_DN;
+    case K_ALUI:
+        return in->dst.mode != EA_DN && in->op != OP_CMP;
+    case K_QUICK:
+        return in->dst.mode != EA_DN && in->dst.mode != EA_AN;
+    case K_BIT:
+        return in->op != BIT_TST && in->dst.mode != EA_DN;
+    case K_BF:
+        return in->dst.mode != EA_DN &&
+               (in->op == BF_CHG || in->op == BF_CLR ||
+                in->op == BF_SET || in->op == BF_INS);
+    case K_CAS:
+    case K_PEA:
+    case K_LINK:
+        return 1;
+    case K_MOVEP:
+        return in->op != 0;
+    case K_MOVEM:
+        return in->count == 0 && in->mask != 0;
+    default:
+        return 0;
+    }
+}
+
+/* Stores whose flags can be reconstructed in the slow stub on yield
+   from the stored result in VAL (and the surviving source operand, plus
+   untouched X and Z for ADDX/SUBX/NEGX), avoiding dead flag work on direct
+   RAM. Only flags this instruction preserves or reads stay live before it. */
+static inline int insn_stub_flags(const struct HJInsn *in)
+{
+    if (in->dst.mode == EA_DN)
+        return HJ_YF_NONE;
+    switch (in->kind)
+    {
+    case K_CLR:
+        return HJ_YF_CLR;
+    case K_MOVE:
+    case K_NOT:
+        return HJ_YF_LOGIC;
+    case K_NEG:
+        return HJ_YF_NEG;
+    case K_ALUM:
+    case K_ALUI:
+        if (in->op == OP_AND || in->op == OP_OR || in->op == OP_EOR)
+            return HJ_YF_LOGIC;
+        if (in->op == OP_ADD)
+            return HJ_YF_ADD;
+        if (in->op == OP_SUB)
+            return HJ_YF_SUB;
+        return HJ_YF_NONE;
+    case K_QUICK:
+        if (in->dst.mode == EA_AN)
+            return HJ_YF_NONE;
+        return in->op == OP_SUB ? HJ_YF_SUB : HJ_YF_ADD;
+    case K_ADDX:
+        if (in->count == 1)
+            return HJ_YF_NEGX;
+        return in->op == OP_SUB ? HJ_YF_SUBX : HJ_YF_ADDX;
+    default:
+        return HJ_YF_NONE;
+    }
+}
+
+/* Whether the slow stub must materialize deferred flags on yield.
+   ADD/SUB/NEG can compute only a subset of HJF_ALL on the hot path (such as
+   X alone), so the stub materializes all five whenever need != HJF_ALL.
+   LOGIC and ADDX/SUBX/NEGX either compute all their flags inline (need != 0)
+   or none (need == 0); CLR always defers inline flags past the store. */
+static inline int insn_need_stub_flags(int yf, unsigned need)
+{
+    if (yf == HJ_YF_NONE)
+        return 0;
+    if (yf == HJ_YF_CLR)
+        return 1;
+    if (yf == HJ_YF_ADD || yf == HJ_YF_SUB || yf == HJ_YF_NEG)
+        return need != HJF_ALL;
+    return !need;
+}
 
 /* ------------------------------------------------------------------
    The code generator, m68kjit_backend.c of the host processor

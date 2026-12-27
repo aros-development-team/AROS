@@ -119,6 +119,7 @@ static ULONG nindices;
 
 /* SWAPCHAIN: presenting through the window system integration */
 static BOOL useswap;
+static struct Window *swapwin;      /* SWAPCHAIN: the window, opened before the instance is used */
 static VkSurfaceKHR surface;
 static VkSwapchainKHR swapchain;
 static VkImage swapimages[8];
@@ -521,6 +522,16 @@ static BOOL setup(void)
     VKFUNCS
 #undef F
 
+    /* drawing to a window: the surface comes first, its driver's devices
+       are the ones there are */
+    if (useswap)
+    {
+        VkAROSSurfaceCreateInfoAROS sci = { VK_STRUCTURE_TYPE_AROS_SURFACE_CREATE_INFO_AROS };
+
+        sci.window = swapwin;
+        CHECK(vkCreateAROSSurfaceAROS(instance, &sci, NULL, &surface));
+    }
+
     CHECK(pvkEnumeratePhysicalDevices(instance, &ndev, devs));
     for (i = 0; i < ndev && family == ~0u; i++)
     {
@@ -529,12 +540,18 @@ static BOOL setup(void)
 
         pvkGetPhysicalDeviceQueueFamilyProperties(devs[i], &nfam, fam);
         for (f = 0; f < nfam; f++)
-            if (fam[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+        {
+            VkBool32 presents = VK_TRUE;
+
+            if (useswap)
+                vkGetPhysicalDeviceSurfaceSupportKHR(devs[i], f, surface, &presents);
+            if (presents && (fam[f].queueFlags & VK_QUEUE_GRAPHICS_BIT))
             {
                 physical = devs[i];
                 family = f;
                 break;
             }
+        }
     }
     if (family == ~0u)
     {
@@ -738,15 +755,12 @@ static BOOL render(float t)
 
 static BOOL swap_setup(struct Window *win)
 {
-    VkAROSSurfaceCreateInfoAROS sci = { VK_STRUCTURE_TYPE_AROS_SURFACE_CREATE_INFO_AROS };
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     VkSemaphoreCreateInfo semi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkSurfaceCapabilitiesKHR caps;
     VkSurfaceFormatKHR formats[16];
     uint32_t nformats = 16;
 
-    sci.window = win;
-    CHECK(vkCreateAROSSurfaceAROS(instance, &sci, NULL, &surface));
     CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps));
     if (vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &nformats, formats) < 0 || !nformats)
     {
@@ -927,6 +941,23 @@ static BOOL check_frame(void)
     return ok;
 }
 
+static struct Window *open_window(void)
+{
+    return OpenWindowTags(NULL,
+        WA_Title, (IPTR)"VKTorusKnot",
+        WA_InnerWidth, WIDTH,
+        WA_InnerHeight, HEIGHT,
+        WA_Left, 80,
+        WA_Top, 80,
+        WA_DragBar, TRUE,
+        WA_DepthGadget, TRUE,
+        WA_CloseGadget, TRUE,
+        WA_Activate, TRUE,
+        WA_GimmeZeroZero, TRUE,
+        WA_IDCMP, IDCMP_CLOSEWINDOW,
+        TAG_DONE);
+}
+
 int main(void)
 {
     IPTR args[3] = { 0, 0, 0 };
@@ -943,24 +974,25 @@ int main(void)
     if (rda)
         FreeArgs(rda);
 
+    /* through a swapchain the window is where the driver comes from, so it
+       is there before the device is looked for */
+    if (useswap)
+    {
+        win = swapwin = open_window();
+        if (!win)
+        {
+            tlog("FAIL: no window for the swapchain");
+            return 20;
+        }
+    }
+
     ok = setup() && check_frame();
     tlog("check: %s", ok ? "PASS" : "FAIL");
 
     if (ok && !nowindow)
     {
-        win = OpenWindowTags(NULL,
-            WA_Title, (IPTR)"VKTorusKnot",
-            WA_InnerWidth, WIDTH,
-            WA_InnerHeight, HEIGHT,
-            WA_Left, 80,
-            WA_Top, 80,
-            WA_DragBar, TRUE,
-            WA_DepthGadget, TRUE,
-            WA_CloseGadget, TRUE,
-            WA_Activate, TRUE,
-            WA_GimmeZeroZero, TRUE,
-            WA_IDCMP, IDCMP_CLOSEWINDOW,
-            TAG_DONE);
+        if (!win)
+            win = open_window();
         if (!win && !frames)
         {
             tlog("FAIL: no window, and no FRAMES to stop after");

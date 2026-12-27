@@ -13,7 +13,7 @@
         targets unless configured with --with-logresource
       - raw kernel bug()/kprintf() output                           NOT captured;
         on hosted it goes to the bootstrap's stderr, on native to the serial
-        or memory debug sink.  See README.md.
+        or memory debug sink.  See host/README.md.
 */
 
 #include "arda.h"

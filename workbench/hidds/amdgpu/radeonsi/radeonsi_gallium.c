@@ -664,6 +664,7 @@ static BOOL amdd_free_class(void)
         if (HiddGalliumAttrBase)
             OOP_ReleaseAttrBase(IID_Hidd_Gallium);
         HiddGalliumAttrBase = 0;
+        amdd_decode_exit();
         freed = TRUE;
     }
     ReleaseSemaphore(&gl_lock);
@@ -678,7 +679,14 @@ static const struct amdd_interface amdd_interface =
     amdd_init_class,
     amdd_new_object,
     amdd_free_class,
-    NULL
+    amdd_decoder,
+    amdd_host_set,
+    amdd_decoder_open,
+    amdd_decoder_close,
+    amdd_target_alloc,
+    amdd_target_free,
+    amdd_target_lock,
+    amdd_target_unlock
 };
 
 AROS_LH0(const struct amdd_interface *, AMDDInterface,
@@ -695,6 +703,7 @@ AROS_LH0(const struct amdd_interface *, AMDDInterface,
 static int RadeonSI_Init(LIBBASETYPEPTR LIBBASE)
 {
     InitSemaphore(&gl_lock);
+    amdd_decode_init();
     return TRUE;
 }
 

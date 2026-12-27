@@ -59,6 +59,10 @@ struct my_error_mgr {
 
 typedef struct my_error_mgr * my_error_ptr;
 
+/* Report libjpeg's fatal error through the configured message callback and
+ * transfer control to the active decoder or encoder error frame. The error
+ * manager and jump destination must belong to the current operation.
+ */
 METHODDEF(void)
 my_error_exit (j_common_ptr cinfo)
 {
@@ -74,6 +78,9 @@ my_error_exit (j_common_ptr cinfo)
   longjmp(myerr->setjmp_buffer, 1);
 }
 
+/* Format the current libjpeg diagnostic and send it to the module debug
+ * output when debugging is enabled. No status is returned.
+ */
 METHODDEF(void)
 my_output_message (j_common_ptr cinfo)
 {
@@ -131,6 +138,10 @@ my_fill_input_buffer (j_decompress_ptr cinfo)
   return TRUE;
 }
 
+/* Advance the decoder source manager by a positive requested byte count,
+ * refilling as needed. Nonpositive counts leave its position unchanged.
+ * Errors are handled by the active libjpeg error frame.
+ */
 METHODDEF(void)
 my_skip_input_data (j_decompress_ptr cinfo, long num_bytes)
 {
@@ -147,11 +158,18 @@ my_skip_input_data (j_decompress_ptr cinfo, long num_bytes)
 }
 
 /* Dummy functions for the linker */
+/* Call exit(1) from the module's linker compatibility stub. The paired
+ * exit stub calls abort; neither implements normal process termination.
+ */
 void abort(void)
 {
   exit(1);
 }
 
+/* Emit a debug diagnostic and call abort from the module's linker
+ * compatibility stub. The argument is unused; this stub and abort call
+ * each other rather than implementing normal process termination.
+ */
 void exit(int bla)
 {
   D(bug("jpeg.datatype/exit\n"));
@@ -160,6 +178,10 @@ void exit(int bla)
 
 /**************************************************************************************************/
 
+/* Release the operation-owned line buffer, when present, and the allocated
+ * JPEG handle, then set the current DOS error. The caller owns decoder or
+ * encoder destruction and the source or destination stream.
+ */
 static void JPEG_Exit(JpegHandleType *jpeghandle, LONG errorcode)
 {
     D(if (errorcode) bug("jpeg.datatype/JPEG_Exit(): IoErr %ld\n", errorcode));
@@ -321,6 +343,10 @@ typedef struct {
 
 typedef my_destination_mgr * my_dest_ptr;
 
+/* Write the full libjpeg destination buffer to its borrowed DOS stream.
+ * Reset the output pointer and available capacity on success; report a
+ * fatal library error for a write that does not complete.
+ */
 METHODDEF(boolean)
 my_empty_output_buffer (j_compress_ptr cinfo)
 {
@@ -337,6 +363,10 @@ my_empty_output_buffer (j_compress_ptr cinfo)
   return TRUE;
 }
 
+/* Write the remaining bytes from the destination buffer at the end of
+ * compression. Report a fatal library error if a nonempty write does not
+ * complete. The caller retains stream ownership.
+ */
 METHODDEF(void)
 my_term_destination (j_compress_ptr cinfo)
 {
@@ -352,6 +382,13 @@ my_term_destination (j_compress_ptr cinfo)
 
 /**************************************************************************************************/
 
+/* Write a 24-bit picture to the supplied raw JPEG destination with the
+ * configured quality; a null output handle is a capability query and
+ * returns TRUE. Read rows from the picture superclass. Return FALSE for
+ * reported unsupported input, allocation or I/O errors. The output stream
+ * is borrowed. Failure after compressor creation does not always destroy
+ * the compressor.
+ */
 static BOOL SaveJPEG(struct IClass *cl, Object *o, struct dtWrite *dtw )
 {
     JpegHandleType          *jpeghandle;
@@ -411,7 +448,7 @@ static BOOL SaveJPEG(struct IClass *cl, Object *o, struct dtWrite *dtw )
     jerr.pub.output_message = my_output_message;
     if (setjmp(jerr.setjmp_buffer)) {
         /* If we get here, the JPEG code has signaled an error.
-         * We need to clean up the JPEG object, close the input file, and return.
+         * Destroy the compressor and leave the borrowed output file open.
          */
         jpeg_destroy_compress(&cinfo);
         JPEG_Exit(jpeghandle, 1);
@@ -492,6 +529,9 @@ IPTR JPEG__OM_NEW(Class *cl, Object *o, Msg msg)
 
 /**************************************************************************************************/
 
+/* Dispatch DTWM_RAW to the JPEG writer; forward other write modes to the
+ * superclass. Return the selected method's result.
+ */
 IPTR JPEG__DTM_WRITE(Class *cl, Object *o, struct dtWrite *dtw)
 {
     D(bug("jpeg.datatype/DT_Dispatcher: Method DTM_WRITE\n"));

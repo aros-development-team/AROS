@@ -107,6 +107,9 @@ struct contentsBuffer
 
     (void) DiskfontBase;
 
+    if (strlen(fontName) >= sizeof(name))
+        return NULL;
+
     NEWLIST(&contentsList);
     oldDir = CurrentDir(fontsLock);
 

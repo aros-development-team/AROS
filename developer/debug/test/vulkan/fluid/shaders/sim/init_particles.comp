@@ -1,0 +1,71 @@
+#version 450
+#define USE_SIM_SET0
+#include "sim_physics.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= sim.num_particles) return;
+
+    // Water starts flush at 0.036m on floor & touching walls (from sim_shared.glsl)
+    // so cell y=1 is 100% CELL_FLUID with zero trapped air film underneath.
+    vec3 bmin = DAM_WATER_MIN;
+    vec3 bmax = DAM_WATER_MAX;
+    if (sim.scenario_id == SCENARIO_AIR_CANNON) {
+        bmin = CANNON_POOL_MIN;
+        bmax = CANNON_POOL_MAX;
+    } else if (sim.scenario_id == SCENARIO_PRESSURE_DROP) {
+        bmin = DROP_POOL_MIN;
+        bmax = DROP_POOL_MAX;
+    }
+
+    vec3 ext = bmax - bmin;
+    float vol = ext.x * ext.y * ext.z;
+    float spacing = pow(vol / float(max(sim.num_particles, 1u)), 1.0 / 3.0);
+
+    // Stratified 3D lattice packing (maximizes spatial locality for P2G/G2P L1/L2 cache hits)
+    uint nx = max(1u, uint(floor(ext.x / spacing + 0.5)));
+    uint ny = max(1u, uint(floor(ext.y / spacing + 0.5)));
+    uint nz = max(1u, (sim.num_particles + nx * ny - 1u) / (nx * ny));
+
+    uint ix = id % nx;
+    uint iy = (id / nx) % ny;
+    uint iz = id / (nx * ny);
+
+    vec3 jit = hash3(id, sim.scenario_id + 1u);
+    vec3 uvw = vec3(
+        (float(ix) + 0.12 + 0.76 * jit.x) / float(nx),
+        (float(iy) + 0.12 + 0.76 * jit.y) / float(ny),
+        (float(iz) + 0.12 + 0.76 * jit.z) / float(nz)
+    );
+    vec3 pos = bmin + clamp(uvw, vec3(0.0), vec3(1.0)) * ext;
+
+    // Scenario 2 (pressure_drop): carve pressurized underwater spherical air cavity
+    if (sim.scenario_id == SCENARIO_PRESSURE_DROP) {
+        vec3 d = pos - DROP_CAVITY_CENTER;
+        if (dot(d, d) < DROP_CAVITY_RADIUS * DROP_CAVITY_RADIUS) {
+            bool placed = false;
+            for (uint attempt = 1u; attempt <= 16u; ++attempt) {
+                vec3 r = hash3(id, 100u + attempt);
+                vec3 cand = bmin + r * ext;
+                vec3 dc = cand - DROP_CAVITY_CENTER;
+                if (dot(dc, dc) >= (DROP_CAVITY_RADIUS + 0.015) * (DROP_CAVITY_RADIUS + 0.015)) {
+                    pos = cand;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                vec3 dir = (length(d) > 1e-4) ? normalize(d) : vec3(0.0, 1.0, 0.0);
+                pos = DROP_CAVITY_CENTER + dir * (DROP_CAVITY_RADIUS + 0.02);
+            }
+        }
+    }
+
+    vec3 vel = vec3(0.0);
+    collideParticleBounds(pos, vel, sim.scenario_id, id);
+
+    pos_aux[id] = packPosFoam(pos, 0.0, id, 0u);
+    vel_aux[id] = f16vec4(vel, 0.0);
+}

@@ -22,6 +22,8 @@ FILES := \
     joystick \
     mathtest \
     partition \
+    pthreadcondexit \
+    pthreadselftest \
     pthreadspintest \
     pthreadtest \
     simplepng \

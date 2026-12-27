@@ -48,6 +48,10 @@ struct functionhead {
 };
 
 struct functionhead *newfunctionhead(const char *name, enum libcall libcall);
+/* The suffix of the stack-call stub and thunk macros for a
+   function's return type: "_SRET" (struct through memory), "_SRET8"
+   (8-byte struct) or "" (genmodule.h, AROS PR #2398 review) */
+const char *funcsretsuffix(const struct functionhead *funchead);
 struct functionarg *funcaddarg
 (
     struct functionhead *funchead,

@@ -222,7 +222,7 @@ int check_and_print_undefined_symbols(const char *file)
         bfd_fatal(file);
     }
 
-    symcount = bfd_read_minisymbols(abfd, FALSE, (void **)&minisyms, &size);
+    symcount = bfd_read_minisymbols(abfd, 0, (void **)&minisyms, &size);
     if (symcount < 0)
         bfd_fatal (bfd_get_filename (abfd));
 
@@ -237,7 +237,7 @@ int check_and_print_undefined_symbols(const char *file)
     {
         asymbol *sym;
 
-        sym = bfd_minisymbol_to_symbol(abfd, FALSE, (const void *)cur, store);
+        sym = bfd_minisymbol_to_symbol(abfd, 0, (const void *)cur, store);
         if (sym == NULL)
             bfd_fatal(bfd_get_filename (abfd));
 
@@ -287,7 +287,7 @@ int has_undefined_symbols(const char *file)
         bfd_fatal(file);
     }
 
-    symcount = bfd_read_minisymbols(abfd, FALSE, (void **)&minisyms, &size);
+    symcount = bfd_read_minisymbols(abfd, 0, (void **)&minisyms, &size);
     if (symcount < 0)
         bfd_fatal (bfd_get_filename (abfd));
 
@@ -305,7 +305,7 @@ int has_undefined_symbols(const char *file)
     {
         asymbol *sym;
 
-        sym = bfd_minisymbol_to_symbol(abfd, FALSE, (const void *)cur, store);
+        sym = bfd_minisymbol_to_symbol(abfd, 0, (const void *)cur, store);
         if (sym == NULL)
             bfd_fatal(bfd_get_filename (abfd));
 
@@ -339,7 +339,7 @@ int has_library_references(const char *file)
         bfd_fatal(file);
     }
 
-    symcount = bfd_read_minisymbols(abfd, FALSE, (void **)&minisyms, &size);
+    symcount = bfd_read_minisymbols(abfd, 0, (void **)&minisyms, &size);
     if (symcount < 0)
         bfd_fatal (bfd_get_filename (abfd));
 
@@ -357,7 +357,7 @@ int has_library_references(const char *file)
     {
         asymbol *sym;
 
-        sym = bfd_minisymbol_to_symbol(abfd, FALSE, (const void *)cur, store);
+        sym = bfd_minisymbol_to_symbol(abfd, 0, (const void *)cur, store);
         if (sym == NULL)
             bfd_fatal(bfd_get_filename (abfd));
 

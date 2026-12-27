@@ -3,8 +3,9 @@ include $(SRCDIR)/config/aros.cfg
 
 #
 # Native RISC-V kernel code shared by the platforms:
-# the context switch, the trap dispatch, per-hart TLS, CPU numbering and
-# masks, spinlocks, the SMP scheduler, IPIs and secondary hart bring-up.
+# the context switch, the trap entry and dispatch, per-hart TLS, CPU
+# numbering and masks, spinlocks, the SMP scheduler, IPIs and secondary
+# hart bring-up.
 # Firmware-specific operations are reached through __riscv_arosintern
 # (kernel_riscv.h), which the platform fills in.
 #
@@ -38,6 +39,9 @@ CFILES := \
         cpuinmask \
         schedulecpu
 
+AFILES := \
+        traps
+
 %set_archincludes mainmmake=kernel-kernel maindir=rom/kernel \
   modname=kernel pri=4 arch=native-riscv \
   includes="-I$(SRCDIR)/$(CURDIR)"
@@ -57,8 +61,11 @@ PRIV_KERNEL_INCLUDES = \
 USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
 USER_CPPFLAGS := -D__AROS_EXEC_LIBRARY__
 
+# traps.S includes aros/riscv/xlen.h, which includes the generated asm.h
+#MM- kernel-kernel-native-riscv : includes-asm_h
+
 %build_archspecific \
   mainmmake=kernel-kernel modname=kernel maindir=rom/kernel arch=native-riscv \
-  files="$(CFILES)" compiler=kernel
+  files="$(CFILES)" asmfiles="$(AFILES)" compiler=kernel
 
 %common

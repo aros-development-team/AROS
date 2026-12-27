@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/asmcall.h>
@@ -18,7 +18,7 @@ AROS_INTH1(VBlankInt, struct TimerBase *, TimerBase)
     AROS_INTFUNC_INIT
 
     /* UpdateEClock and process VBlank timer*/
-    EClockUpdate(TimerBase);
+    TimerClockRead(TimerBase, TRUE, NULL, NULL);
     handleVBlank(TimerBase, SysBase);
 
     /* exec should continue with other servers */

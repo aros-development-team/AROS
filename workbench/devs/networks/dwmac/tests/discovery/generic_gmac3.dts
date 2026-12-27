@@ -1,0 +1,21 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "example,board";
+	interrupt-parent = <&intc>;
+
+	intc: interrupt-controller {
+		compatible = "example,intc";
+	interrupt-controller;
+		#interrupt-cells = <1>;
+		phandle = <1>;
+	};
+
+	ethernet@10000000 {
+		compatible = "snps,dwmac-3.70a";
+	reg = <0x10000000 0x2000>;
+		interrupts = <5>;
+	};
+};

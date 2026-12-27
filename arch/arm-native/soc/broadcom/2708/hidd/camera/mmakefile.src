@@ -1,0 +1,17 @@
+include $(SRCDIR)/config/aros.cfg
+
+#MM- workbench-raspi-aarch64 : hidd-camera
+#MM- includes-copy : hidd-camera-includes-copy
+#MM hidd-camera : includes linklibs hidd-camera-includes-copy
+
+INCLUDE_FILES := $(call WILDCARD, include/*.h)
+%copy_includes mmake=hidd-camera-includes-copy path=hidd dir=include
+
+USER_CPPFLAGS := -D__OOP_NOATTRBASES__ -D__OOP_NOMETHODBASES__
+USER_LDFLAGS := -static
+
+%build_module mmake=hidd-camera \
+    modname=camera modtype=hidd \
+    files="camerasensorclass"
+
+%common

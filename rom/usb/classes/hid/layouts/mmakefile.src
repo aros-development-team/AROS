@@ -1,0 +1,6 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM- kernel-usb-classes-hid : kernel-usb-classes-hid-layouts
+
+%copy_files_q mmake=kernel-usb-classes-hid-layouts files=USB dst=$(AROS_DEVS)/Controllers

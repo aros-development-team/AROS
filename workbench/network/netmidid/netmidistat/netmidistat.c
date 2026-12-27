@@ -12,6 +12,37 @@
 
 #include "netmidi_status.h"
 
+/******************************************************************************
+
+    NAME
+
+        NetMIDIStatus
+
+    SYNOPSIS
+
+        NetMIDIStatus
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Reports the network MIDI service session and present AppleMIDI and
+        Network MIDI 2.0 ports, including message, packet, loss and timing
+        counters. Reads the service status through a shared Exec semaphore.
+
+    RESULT
+
+        Returns zero after printing a compatible service status. Returns 5
+        if the service is absent or exposes a different status version.
+
+    NOTES
+
+        The command reads status; it does not start the MIDI service.
+
+******************************************************************************/
+
 int main(void)
 {
     static struct NetMidiStatus copy;

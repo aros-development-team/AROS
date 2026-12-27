@@ -25,7 +25,7 @@ OOP_Object *PCIDrv__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
 {
     struct pci_staticdata *psd = &BASE(cl->UserData)->psd;
     struct DrvInstData *instance;
-    char path[] = "pci/ssss";
+    char path[] = "pci/ssss:bb";
     struct TagItem tags[] =
     {
         { aHidd_DevicePath  , (IPTR)path            },
@@ -36,20 +36,36 @@ OOP_Object *PCIDrv__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
         .mID      = msg->mID,
         .attrList = tags
     };
-    ULONG segment;
+    struct TagItem *segtag = FindTagItem(aHidd_PCIDriver_Segment, msg->attrList);
+    ULONG segment, firstBus;
     int i;
 
     /*
-     * Every hardware driver has a bus numbering of its own. Its number is
-     * the first part of the device path of everything found on its bus,
-     * and on its own it is the identity of the driver object.
+     * Bus numbers only mean something inside a PCI segment. A driver which
+     * shares its segment with others says which one it is in, and where in
+     * it its own buses start. A driver which names no segment has a bus
+     * numbering of its own, and is given a segment that is not in use.
+     * The segment is the first part of the device path of everything found
+     * on the buses, and with the first bus it is the identity of the
+     * driver object.
      */
+    firstBus = GetTagData(aHidd_PCIDriver_FirstBus, 0, msg->attrList) & 0xff;
+
     Forbid();
-    segment = psd->segments++;
+    if (segtag)
+    {
+        segment = segtag->ti_Data & 0xffff;
+        if (segment >= psd->segments)
+            psd->segments = segment + 1;
+    }
+    else
+        segment = psd->segments++;
     Permit();
 
     for (i = 0; i < 4; i++)
         path[4 + i] = "0123456789abcdef"[(segment >> ((3 - i) * 4)) & 0xf];
+    for (i = 0; i < 2; i++)
+        path[9 + i] = "0123456789abcdef"[(firstBus >> ((1 - i) * 4)) & 0xf];
 
     /* A driver which knows better can name itself */
     if (FindTagItem(aHidd_DevicePath, msg->attrList))
@@ -63,6 +79,7 @@ OOP_Object *PCIDrv__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
         instance->DirectBus = GetTagData(aHidd_PCIDriver_DirectBus, TRUE, msg->attrList);
         instance->IOBase = GetTagData(aHidd_PCIDriver_IOBase, 0, msg->attrList);
         instance->segment = segment;
+        instance->firstBus = firstBus;
     }
 
     return o;
@@ -283,6 +300,9 @@ static void krnIRQwrapper(void *data1, void *data2)
     FUNCTION
         Add interrupt handler for the specified device.
 
+        If the device has obtained message vectors, the handler is
+        installed for its first vector, otherwise for its interrupt pin.
+
         This method is present in order to provide abstraction for
         different PCI implementations. Default implementation of
         this method assumes 1:1 mapping between system interrupts
@@ -315,9 +335,18 @@ static void krnIRQwrapper(void *data1, void *data2)
 BOOL PCIDrv__Hidd_PCIDriver__AddInterrupt(OOP_Class *cl, OOP_Object *o,
      struct pHidd_PCIDriver_AddInterrupt *msg)
 {
+    struct TagItem vecAttribs[] =
+    {
+        { tHidd_PCIVector_Int, (IPTR)-1 },
+        { TAG_DONE,            0        }
+    };
     IPTR irq;
 
-    OOP_GetAttr(msg->device, aHidd_PCIDevice_INTLine, &irq);
+    HIDD_PCIDevice_GetVectorAttribs(msg->device, 0, vecAttribs);
+    if (vecAttribs[0].ti_Data != (IPTR)-1)
+        irq = vecAttribs[0].ti_Data;
+    else
+        OOP_GetAttr(msg->device, aHidd_PCIDevice_INTLine, &irq);
     msg->interrupt->is_Node.ln_Succ =
         KrnAddIRQHandler(irq, krnIRQwrapper, msg->interrupt, NULL);
     return msg->interrupt->is_Node.ln_Succ ? TRUE : FALSE;
@@ -462,6 +491,14 @@ VOID PCIDrv__Root__Get(OOP_Class *cl, OOP_Object *o,
 
             case aoHidd_PCIDriver_IRQRoutingTable:
                 *msg->storage = (IPTR)0;
+                break;
+
+            case aoHidd_PCIDriver_Segment:
+                *msg->storage = (IPTR)instance->segment;
+                break;
+
+            case aoHidd_PCIDriver_FirstBus:
+                *msg->storage = (IPTR)instance->firstBus;
                 break;
 
             default:

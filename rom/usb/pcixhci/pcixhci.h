@@ -81,6 +81,9 @@ struct PTDNode {
     struct IOUsbHWReq           ptd_IOReq;
     struct IOUsbHWBufferReq     ptd_BufferReq;
     APTR                        ptd_BounceBuffer;
+    ULONG                       ptd_BounceLength;
+    UBYTE                       ptd_DeferredSlot;
+    UBYTE                       ptd_DeferredEPID;
     struct RTIsoNode           *ptd_RTIsoNode;
 };
 

@@ -71,6 +71,7 @@ const TEXT version[] = "$VER: ip 1.1 (25.06.2026)";
 /* Global options */
 struct ipcmd_opts opts;
 
+/* Print the built-in option summary and exit with status 1. */
 static void
 usage(void)
 {
@@ -85,6 +86,7 @@ usage(void)
 	exit(1);
 }
 
+/* Return whether arg is a prefix of pattern (including abbreviations). */
 static int
 matches(const char *arg, const char *pattern)
 {
@@ -92,6 +94,8 @@ matches(const char *arg, const char *pattern)
 	return strncmp(arg, pattern, len) == 0;
 }
 
+/* Map a supported family name to AF_INET, AF_INET6 or AF_LINK;
+   return AF_UNSPEC for unrecognized names. */
 static int
 parse_family(const char *arg)
 {
@@ -103,6 +107,54 @@ parse_family(const char *arg)
 		return AF_LINK;
 	return AF_UNSPEC;
 }
+
+/******************************************************************************
+
+    NAME
+
+        ip
+
+    SYNOPSIS
+
+        ip [options] object [command]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Dispatches link, address, route, neighbor, multicast-address,
+        multicast-route, rule and network-namespace operations to their
+        corresponding network command handlers.
+
+    INPUTS
+
+        object   One of link, addr, route, neigh, maddr, mroute, rule
+                 or netns. Some objects also accept longer names.
+        command  Object-specific command or help request.
+        -V       Print the utility version and exit.
+        -s       Request statistics.
+        -d       Request detailed output.
+        -r       Enable name resolution.
+        -n       Request numeric output.
+        -f       Select the address family: inet, inet6 or link.
+        -4       Select IPv4.
+        -6       Select IPv6.
+        -0       Select the link address family.
+
+    RESULT
+
+        A version request returns zero. Object operations return the
+        selected handler's status. Invalid options, missing arguments
+        and help requests print usage and exit with status 1.
+
+    NOTES
+
+        The usage message mentions -batch and -force, but the current
+        argument parser does not accept either option.
+
+******************************************************************************/
 
 int
 main(int argc, char *argv[])

@@ -27,6 +27,7 @@ typedef int BOOL;
 #define BNULL ((BPTR)0)
 #define MKBADDR(p) ((BPTR)(uintptr_t)(p))
 #include "constants.inc"
+#include "test_process_stack_abi.h"
 struct Node { UBYTE ln_Type; };
 struct Task { struct Node tc_Node; };
 struct MsgPort { unsigned unused; };
@@ -38,12 +39,31 @@ struct Process {
 struct TagItem { Tag ti_Tag; IPTR ti_Data; };
 struct M68KEmuLibBase { unsigned unused; };
 struct M68KStructLayout { UWORD shadow_type; };
+#include "file-record.inc"
+
 struct M68KEmuContext {
-    UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr;
+    struct M68KFileHandle *files;
+    UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
+    ULONG pc_ring[512]; ULONG pc_ring_pos; BOOL fh_refused_said;
     struct Task *emu_task;
+    BOOL main_task_reused;
+    struct { struct Task *task; } tasks[1];
+    BOOL eng_active; struct Task *eng_caller;
     unsigned num_shadows; BOOL shadow_full_logged;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; BPTR stream_native[3]; ULONG stream_handle[3]; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr;
+        void *native_ptr;
+        UWORD type;
+        UBYTE saved_addr_only;
+        UBYTE streams_valid;
+        BPTR stream_native[3];
+        ULONG stream_handle[3];
+        ULONG child_stack_lower, child_stack_upper;
+        UBYTE exec_task;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     BPTR *handles; ULONG num_handles;
+    unsigned char handle_lock[1024];   /* m68k_bptr_out/m68k_bptr_drop keep the lock marks (M68KEMU_MAX_HANDLES) */
+    ULONG handle_releases[1024];
     char program_name[108];
     void *wb_startup; BOOL wb_queued;
     ULONG entry_point,m68k_argsize,m68k_sysbase;
@@ -79,6 +99,11 @@ static void *m68k_to_host(struct M68KEmuContext *ctx,ULONG a) {return ctx->mem+a
 static ULONG read32(struct M68KEmuContext *ctx,ULONG a) {
     assert(a<=sizeof(ctx->mem)-4);
     return ((ULONG)ctx->mem[a]<<24)|((ULONG)ctx->mem[a+1]<<16)|((ULONG)ctx->mem[a+2]<<8)|ctx->mem[a+3];
+}
+static ULONG m68k_read32(struct M68KEmuContext *ctx,ULONG a) {return read32(ctx,a);}
+static void m68k_write16(struct M68KEmuContext *ctx,ULONG a,UWORD v) {
+    assert(a<=sizeof(ctx->mem)-2);
+    ctx->mem[a]=(UBYTE)(v>>8);ctx->mem[a+1]=(UBYTE)v;
 }
 static void m68k_write32(struct M68KEmuContext *ctx,ULONG a,ULONG v) {
     assert(a<=sizeof(ctx->mem)-4);
@@ -117,10 +142,26 @@ static void shadow_sync(struct M68KEmuContext *ctx,const struct M68KStructLayout
     for(i=0;i<sizeof(task_rows)/sizeof(task_rows[0]);i++)
         memset(ctx->mem+a+task_rows[i].off,task_rows[i].off==M68K_TC_USERDATA?0xde:0,task_rows[i].size);
 }
-static void m68k_task_stack(struct M68KEmuContext *ctx,ULONG a,struct Task *task) {(void)ctx;(void)a;(void)task;}
+/* The actual stack-bounds publisher; no task here has a StackSwap() state. */
+struct M68KTaskState {ULONG stk_lower,stk_upper;void *cur_cpu,*run_cpu;};
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx,struct Task *task) {(void)ctx;(void)task;return NULL;}
+static ULONG M68KEmu_GetA(void *cpu,int n) {(void)cpu;(void)n;abort();}
+#include "task-stack.inc"
+static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG addr)
+{ (void)ctx; (void)task; (void)addr; }
+static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG a, struct Task *task)
+{ (void)ctx; (void)a; (void)task; }
+/* This fixture supplies only borrowed native streams. */
 #include "handles.inc"
+/* The guest pr_MsgPort bytes are checked by the process port regression. */
+static void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
+{ (void)ctx; (void)mproc; (void)task; }
+void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process *proc)
+{ (void)proc; m68k_write32(ctx, a + M68K_PR_WINDOWPTR, 0); }
 #include "initial.inc"
 #include "process.inc"
+static BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; return FALSE; }
+#include "cli.inc"
 #include "lifetime.inc"
 static BPTR SelectInput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_CIS;++select_in_calls;last_selected=fh;me->pr_CIS=fh;return old;}
 static BPTR SelectOutput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_COS;++select_out_calls;last_selected=fh;me->pr_COS=fh;return old;}
@@ -144,6 +185,9 @@ static BPTR SetProgramDir(BPTR dir) {(void)dir;return 7;}
 static void PutMsg(struct MsgPort *port,void *message) {(void)port;(void)message;++messages_enqueued;}
 static LONG M68KEmu_Execute(struct M68KEmuContext *ctx) {(void)ctx;++executes;return 17;}
 static void m68k_wbstartup_done(struct M68KEmuContext *ctx) {(void)ctx;++wb_done;}
+static void m68k_home_caller_set(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
+static void m68k_chipset_settings(struct M68KEmuContext *ctx) {(void)ctx;}
+static void m68k_home_caller_done(struct M68KEmuContext *ctx, BPTR home) {(void)ctx;(void)home;}
 static void UnLock(BPTR dir) {(void)dir;++unlocks;}
 static void m68k_restore_windowptr(struct M68KEmuContext *ctx) {(void)ctx;++restores;}
 static void M68KEmu_AutoOpenLibs(struct M68KEmuContext *ctx) {(void)ctx;}
@@ -168,7 +212,7 @@ static struct Process *record_create(const struct TagItem *tags) {
 #include "launch.inc"
 
 static void reset(struct M68KEmuContext *ctx) {
-    memset(ctx,0,sizeof(*ctx));ctx->bump=0x1000;
+    memset(ctx,0,sizeof(*ctx));ctx->bump=0x1000;ctx->stack_bottom=0x00f00000;ctx->stack_top=0x01000000;
     memset(&parent,0,sizeof(parent));memset(&other,0,sizeof(other));
     parent.pr_Task.tc_Node.ln_Type=other.pr_Task.tc_Node.ln_Type=NT_PROCESS;
     parent.pr_CLI=1;current=&parent.pr_Task;ctx->emu_task=current;
@@ -212,7 +256,7 @@ static void test_launches(void) {
     check(unlocks==2&&!caller_stream_closes,"failure releases directory locks and keeps caller streams");release(&ctx);
     reset(&ctx);ctx.wb_startup=&parent;
     check(setup_and_execute(&ctx,0x800,NULL,0,0,"io-fixture",9,&base)==17,"zero stack keeps direct route");
-    check(!creates&&executes==1&&messages_enqueued==1&&wb_done==1&&restores==1&&unlocks==1,"direct route ownership unchanged");release(&ctx);
+    check(!creates&&executes==1&&messages_enqueued==0&&wb_done==1&&restores==1&&unlocks==1,"direct route leaves wb_startup queuing to M68KEmu_Execute");release(&ctx);
     reset(&ctx);execbase_fail=1;
     check(setup_and_execute(&ctx,0x800,NULL,0,4096,NULL,0,&base)==-1&&!creates&&!executes,"early setup failure does not launch");release(&ctx);
     printf("GROUP launch: %u failed\n",failures-before);
@@ -391,8 +435,75 @@ static void test_userdata(void) {
     release(&ctx);
     printf("GROUP userdata: %u failed\n",failures-before);
 }
+/* tc_SPLower/tc_SPUpper of the program's own Process: FindTask() publishes
+   the emulated stack's bounds there, but a program that switches stacks by
+   itself (a coroutine package writing ThisTask's bounds, as on AmigaOS) keeps
+   the bounds it wrote through later FindTask() refreshes, so a stack check
+   that compares SP with tc_SPLower sees its own stack. Bounds of 0 are
+   filled in again; another Process's shadow is not touched. */
+static void test_stack_bounds(void) {
+    struct M68KEmuContext ctx;unsigned before=failures;ULONG a,b;
+    a=start(&ctx);
+    check(a&&read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top&&read32(&ctx,a+54)==ctx.stack_top-4,"the root Process publishes the emulated stack's bounds");
+    check(a&&read32(&ctx,a+M68K_PR_STACKSIZE)==ctx.stack_top-ctx.stack_bottom&&
+          read32(&ctx,a+M68K_PR_STACKBASE)==ctx.stack_top/4,"the initial ExecBase Process publishes the emulated allocation");
+    m68k_write32(&ctx,a+58,0x00400000);m68k_write32(&ctx,a+62,0x00440034);m68k_write32(&ctx,a+M68K_TC_USERDATA,0x13572468);
+    refresh(&ctx,current,2);
+    check(read32(&ctx,a+58)==0x00400000&&read32(&ctx,a+62)==0x00440034,"bounds the program wrote in its own Process stay through FindTask refreshes");
+    check(read32(&ctx,a+54)==ctx.stack_top-4,"tc_SPReg is still published");
+    check(read32(&ctx,a+M68K_TC_USERDATA)==0x13572468,"tc_UserData is kept as before");
+    m68k_write32(&ctx,a+58,0);refresh(&ctx,current,1);
+    check(read32(&ctx,a+58)==ctx.stack_bottom&&read32(&ctx,a+62)==ctx.stack_top,"a bound of 0 gets the emulated stack's bounds again");
+    b=m68k_process_of(&ctx,&other.pr_Task);
+    check(b&&b!=a&&read32(&ctx,b+58)==0&&read32(&ctx,b+62)==0,"another Process's shadow gets its synced bounds, not the program's stack");
+    release(&ctx);
+    printf("GROUP stack-bounds: %u failed\n",failures-before);
+}
+
+static void expect_cli(struct M68KEmuContext *ctx, ULONG process, const char *label)
+{
+    ULONG cli_bptr = read32(ctx, process + M68K_PR_CLI);
+    IPTR cli = m68k_dos_Cli(ctx, NULL);
+
+    check(process && cli_bptr && cli == ((IPTR)cli_bptr << 2) &&
+          cli <= sizeof(ctx->mem) - M68K_SIZEOF_CLI &&
+          read32(ctx, (ULONG)cli + M68K_CLI_MODULE) == (ctx->seg_start - 4) >> 2,
+          label);
+}
+
+static void test_cli(void)
+{
+    struct M68KEmuContext ctx;
+    unsigned before = failures;
+
+    reset(&ctx);
+    ctx.seg_start = 0x800;
+    initial_process_projection(&ctx, 0x80);
+    expect_cli(&ctx, ctx.m68k_proc, "Cli returns the root CLI byte address and exposes cli_Module");
+
+    other.pr_CLI = parent.pr_CLI;
+    current = &other.pr_Task;
+    expect_cli(&ctx, m68k_process_of(&ctx, current),
+               "Cli returns the other Process's CLI byte address and exposes cli_Module");
+
+    current = &third.pr_Task;
+    check(m68k_dos_Cli(&ctx, NULL) == 0, "Cli returns NULL for another Process without a CLI");
+    current = &only_task;
+    check(m68k_dos_Cli(&ctx, NULL) == 0, "Cli returns NULL for a plain Task");
+    release(&ctx);
+
+    reset(&ctx);
+    parent.pr_CLI = 0;
+    initial_process_projection(&ctx, 0x80);
+    check(ctx.m68k_proc && m68k_dos_Cli(&ctx, NULL) == 0,
+          "Cli returns NULL for the root Process without a CLI");
+    release(&ctx);
+    printf("GROUP cli: %u failed\n", failures - before);
+}
+
 int main(void) {
-    test_launches();test_projections();test_ownership();test_userdata();
+    test_launches();test_projections();test_ownership();test_userdata();test_stack_bounds();
+    test_cli();
     printf("process streams: %u checks, %u failed\n",checks,failures);
     return failures?1:0;
 }

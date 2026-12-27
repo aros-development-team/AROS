@@ -1,0 +1,10 @@
+# ESP-IDF Partition Table
+# Name, Type, SubType, Offset, Size, Flags
+# Opt-in A/B layout for both JD9165 panel batches.
+nvs,      data, nvs,      0x21000,  0x6000,
+nvs_key,  data, nvs_keys, 0x27000,  0x1000,
+otadata,  data, ota,      0x28000,  0x2000,
+phy_init, data, phy,      0x2a000,  0x1000,
+ota_0,    app,  ota_0,    0x40000,  0x500000,
+ota_1,    app,  ota_1,    0x540000, 0x500000,
+recovery, 0x41, 0x00,     0xa40000, 0x5c0000,

@@ -1,0 +1,28 @@
+/include/ "p4_base.dtsi"
+
+/ {
+    /delete-node/ ethernet@50098000;
+
+    soc: soc@50000000 {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <1>;
+        ranges = <0x0 0x0 0x50000000 0x00200000>;
+
+        ethernet@98000 {
+            compatible = "espressif,esp32p4-gmac", "snps,dwmac-3.70a";
+            reg = <0x0 0x98000 0x2000>;
+            interrupts = <23>;
+            clocks = <&clock>;
+            clock-names = "stmmaceth";
+            rx-fifo-depth = <256>;
+
+            mdio {
+                compatible = "snps,dwmac-mdio";
+                #address-cells = <1>;
+                #size-cells = <0>;
+                ethernet-phy@1 { reg = <1>; };
+            };
+        };
+    };
+};

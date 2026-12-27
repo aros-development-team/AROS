@@ -1,0 +1,410 @@
+--- libssh-0.12.2/src/sftpserver.c	2026-07-28 13:27:45
++++ libssh-0.12.2/src/sftpserver.c	2026-11-29 18:30:04
+@@ -53,6 +53,7 @@
+ #include "libssh/ssh2.h"
+ #include "libssh/priv.h"
+ #include "libssh/buffer.h"
++#include "libssh/bytearray.h"
+ #include "libssh/misc.h"
+ 
+ #define SFTP_HANDLES 256
+@@ -1007,6 +1008,12 @@
+         ret = SSH_FX_BAD_MESSAGE;
+         break;
+     case ENOSYS:
++#ifdef ENOTSUP
++    case ENOTSUP:
++#endif
++#if defined(EOPNOTSUPP) && (!defined(ENOTSUP) || EOPNOTSUPP != ENOTSUP)
++    case EOPNOTSUPP:
++#endif
+         ret = SSH_FX_OP_UNSUPPORTED;
+         break;
+     default:
+@@ -1062,6 +1069,11 @@
+     int fd;
+     DIR *dirp;
+     char *name;
++    /* times from FSETSTAT on an open file, set once it is closed: a file
++     * system may stamp a written file when it is closed (AmigaDOS does) */
++    int pending_times;
++    uint32_t atime;
++    uint32_t mtime;
+ };
+ 
+ SSH_SFTP_CALLBACK(process_unsupported);
+@@ -1081,6 +1093,11 @@
+ SSH_SFTP_CALLBACK(process_remove);
+ SSH_SFTP_CALLBACK(process_extended_statvfs);
+ SSH_SFTP_CALLBACK(process_setstat);
++SSH_SFTP_CALLBACK(process_fsetstat);
++SSH_SFTP_CALLBACK(process_fstat);
++SSH_SFTP_CALLBACK(process_rename);
++SSH_SFTP_CALLBACK(process_extended_posix_rename);
++SSH_SFTP_CALLBACK(process_extended_hardlink);
+ 
+ const struct sftp_message_handler message_handlers[] = {
+     {"open", NULL, SSH_FXP_OPEN, process_open},
+@@ -1088,9 +1105,9 @@
+     {"read", NULL, SSH_FXP_READ, process_read},
+     {"write", NULL, SSH_FXP_WRITE, process_write},
+     {"lstat", NULL, SSH_FXP_LSTAT, process_lstat},
+-    {"fstat", NULL, SSH_FXP_FSTAT, process_unsupported},
++    {"fstat", NULL, SSH_FXP_FSTAT, process_fstat},
+     {"setstat", NULL, SSH_FXP_SETSTAT, process_setstat},
+-    {"fsetstat", NULL, SSH_FXP_FSETSTAT, process_unsupported},
++    {"fsetstat", NULL, SSH_FXP_FSETSTAT, process_fsetstat},
+     {"opendir", NULL, SSH_FXP_OPENDIR, process_opendir},
+     {"readdir", NULL, SSH_FXP_READDIR, process_readdir},
+     {"remove", NULL, SSH_FXP_REMOVE, process_remove},
+@@ -1098,7 +1115,7 @@
+     {"rmdir", NULL, SSH_FXP_RMDIR, process_rmdir},
+     {"realpath", NULL, SSH_FXP_REALPATH, process_realpath},
+     {"stat", NULL, SSH_FXP_STAT, process_stat},
+-    {"rename", NULL, SSH_FXP_RENAME, process_unsupported},
++    {"rename", NULL, SSH_FXP_RENAME, process_rename},
+     {"readlink", NULL, SSH_FXP_READLINK, process_readlink},
+     {"symlink", NULL, SSH_FXP_SYMLINK, process_symlink},
+     {"init", NULL, SSH_FXP_INIT, sftp_reply_version},
+@@ -1108,6 +1125,9 @@
+ const struct sftp_message_handler extended_handlers[] = {
+     /* here are some extended type handlers */
+     {"statvfs", "statvfs@openssh.com", 0, process_extended_statvfs},
++    {"posix-rename", "posix-rename@openssh.com", 0,
++     process_extended_posix_rename},
++    {"hardlink", "hardlink@openssh.com", 0, process_extended_hardlink},
+     {NULL, NULL, 0, NULL},
+ };
+ 
+@@ -1180,11 +1200,15 @@
+     }
+     h->fd = fd;
+     h->type = SFTP_FILE_HANDLE;
++    /* the name, for FSETSTAT and FSTAT on the handle; failing to keep it
++     * only takes those away */
++    h->name = strdup(filename);
+     handle_s = sftp_handle_alloc(client_msg->sftp, h);
+     if (handle_s != NULL) {
+         sftp_reply_handle(client_msg, handle_s);
+         ssh_string_free(handle_s);
+     } else {
++        SAFE_FREE(h->name);
+         free(h);
+         close(fd);
+         SSH_LOG(SSH_LOG_PROTOCOL, "Failed to allocate handle");
+@@ -1322,6 +1346,26 @@
+         int fd = h->fd;
+         close(fd);
+         ret = SSH_OK;
++        if (h->pending_times && h->name != NULL) {
++#ifdef HAVE_SYS_TIME_H
++            struct timeval tv[2];
++
++            tv[0].tv_sec = h->atime;
++            tv[0].tv_usec = 0;
++            tv[1].tv_sec = h->mtime;
++            tv[1].tv_usec = 0;
++            if (utimes(h->name, tv) < 0) {
++#else
++            struct _utimbuf tf;
++
++            tf.actime = h->atime;
++            tf.modtime = h->mtime;
++            if (_utime(h->name, &tf) < 0) {
++#endif
++                SSH_LOG(SSH_LOG_PROTOCOL, "setting times on close failed: %s",
++                        strerror(errno));
++            }
++        }
+     } else if (h->type == SFTP_DIR_HANDLE) {
+         DIR *dir = h->dirp;
+         closedir(dir);
+@@ -1412,7 +1456,32 @@
+     switch (mode & S_IFMT) {
+     case S_IFDIR:
+         *ptr++ = 'd';
++        break;
++#ifdef S_IFLNK
++    case S_IFLNK:
++        *ptr++ = 'l';
++        break;
++#endif
++#ifdef S_IFIFO
++    case S_IFIFO:
++        *ptr++ = 'p';
++        break;
++#endif
++#ifdef S_IFCHR
++    case S_IFCHR:
++        *ptr++ = 'c';
++        break;
++#endif
++#ifdef S_IFBLK
++    case S_IFBLK:
++        *ptr++ = 'b';
++        break;
++#endif
++#ifdef S_IFSOCK
++    case S_IFSOCK:
++        *ptr++ = 's';
+         break;
++#endif
+     default:
+         *ptr++ = '-';
+         break;
+@@ -1721,22 +1790,16 @@
+     return SSH_OK;
+ }
+ 
++/* Apply the attributes of a SETSTAT or FSETSTAT to a file by name and send
++ * the reply. A file system without owners (chown failing other than for
++ * permissions) is fine as long as nothing would change. */
+ static int
+-process_setstat(sftp_client_message client_msg)
++apply_attributes(sftp_client_message client_msg, const char *filename)
+ {
+     int rv;
+     int status = SSH_FX_OK;
+     uint32_t msg_flags = client_msg->attr->flags;
+-    const char *filename = sftp_client_message_get_filename(client_msg);
+-
+-    if (filename == NULL) {
+-        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
+-        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
+-        return SSH_ERROR;
+-    }
+ 
+-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing setstat %s", filename);
+-
+     if (msg_flags & SSH_FILEXFER_ATTR_SIZE) {
+         rv = truncate(filename, client_msg->attr->size);
+         if (rv < 0) {
+@@ -1767,12 +1830,24 @@
+         rv = chown(filename, client_msg->attr->uid, client_msg->attr->gid);
+         if (rv < 0) {
+             int saved_errno = errno;
+-            SSH_LOG(SSH_LOG_PROTOCOL,
+-                    "chwon failed: %s",
++            struct stat st;
++
++            SSH_LOG(SSH_LOG_PROTOCOL,
++                    "chown failed: %s",
+                     strerror(saved_errno));
+-            status = unix_errno_to_ssh_stat(saved_errno);
+-            sftp_reply_status(client_msg, status, NULL);
+-            return SSH_OK;
++            if (stat(filename, &st) == 0 &&
++                st.st_uid == client_msg->attr->uid &&
++                st.st_gid == client_msg->attr->gid) {
++                /* nothing to change */
++            } else {
++                status = unix_errno_to_ssh_stat(saved_errno);
++                if (status == SSH_FX_FAILURE) {
++                    /* not a refusal: the file system has no owners */
++                    status = SSH_FX_OP_UNSUPPORTED;
++                }
++                sftp_reply_status(client_msg, status, NULL);
++                return SSH_OK;
++            }
+         }
+     }
+ 
+@@ -1819,6 +1894,159 @@
+ }
+ 
+ static int
++process_setstat(sftp_client_message client_msg)
++{
++    const char *filename = sftp_client_message_get_filename(client_msg);
++
++    if (filename == NULL) {
++        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
++        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
++        return SSH_ERROR;
++    }
++
++    SSH_LOG(SSH_LOG_PROTOCOL, "Processing setstat %s", filename);
++
++    return apply_attributes(client_msg, filename);
++}
++
++/* FSETSTAT by the name the handle was opened with: what OpenSSH's scp and
++ * sftp send after an upload, for the mode and, with -p, the times. */
++static int
++process_fsetstat(sftp_client_message client_msg)
++{
++    struct sftp_handle *h = sftp_handle(client_msg->sftp, client_msg->handle);
++
++    /* SSH_FX_FAILURE, not INVALID_HANDLE: version 3 has no such status */
++    if (h == NULL || h->name == NULL ||
++        (h->type != SFTP_FILE_HANDLE && h->type != SFTP_DIR_HANDLE)) {
++        sftp_reply_status(client_msg, SSH_FX_FAILURE, "Invalid handle");
++        return SSH_OK;
++    }
++
++    SSH_LOG(SSH_LOG_PROTOCOL, "Processing fsetstat %s", h->name);
++
++    /* An open file's times are set as well as now when it is closed */
++    if (h->type == SFTP_FILE_HANDLE &&
++        (client_msg->attr->flags & SSH_FILEXFER_ATTR_ACMODTIME)) {
++        h->pending_times = 1;
++        h->atime = client_msg->attr->atime;
++        h->mtime = client_msg->attr->mtime;
++    }
++
++    return apply_attributes(client_msg, h->name);
++}
++
++static int
++process_fstat(sftp_client_message client_msg)
++{
++    struct sftp_handle *h = sftp_handle(client_msg->sftp, client_msg->handle);
++    struct sftp_attributes_struct attr;
++    struct stat st;
++    int rv;
++
++    if (h == NULL ||
++        (h->type != SFTP_FILE_HANDLE && h->type != SFTP_DIR_HANDLE)) {
++        sftp_reply_status(client_msg, SSH_FX_FAILURE, "Invalid handle");
++        return SSH_OK;
++    }
++
++    if (h->type == SFTP_FILE_HANDLE) {
++        rv = fstat(h->fd, &st);
++    } else {
++        rv = stat(h->name, &st);
++    }
++    if (rv < 0) {
++        int saved_errno = errno;
++        SSH_LOG(SSH_LOG_PROTOCOL, "fstat failed: %s", strerror(saved_errno));
++        sftp_reply_status(client_msg, unix_errno_to_ssh_stat(saved_errno),
++                          NULL);
++    } else {
++        stat_to_filexfer_attrib(&st, &attr);
++        sftp_reply_attr(client_msg, &attr);
++    }
++
++    return SSH_OK;
++}
++
++/* SSH_FXP_RENAME: version 3 says it fails if the new name exists;
++ * posix-rename@openssh.com is the one that replaces. */
++static int
++process_rename(sftp_client_message client_msg)
++{
++    const char *oldpath = sftp_client_message_get_filename(client_msg);
++    const char *newpath = ssh_string_get_char(client_msg->data);
++    struct stat st;
++    int status = SSH_FX_OK;
++
++    if (oldpath == NULL || newpath == NULL) {
++        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
++        return SSH_ERROR;
++    }
++
++    SSH_LOG(SSH_LOG_PROTOCOL, "processing rename: %s -> %s", oldpath, newpath);
++
++    if (lstat(newpath, &st) == 0) {
++        sftp_reply_status(client_msg, SSH_FX_FAILURE, "File exists");
++        return SSH_OK;
++    }
++    if (rename(oldpath, newpath) < 0) {
++        int saved_errno = errno;
++        SSH_LOG(SSH_LOG_PROTOCOL, "rename failed: %s", strerror(saved_errno));
++        status = unix_errno_to_ssh_stat(saved_errno);
++    }
++    sftp_reply_status(client_msg, status, NULL);
++    return SSH_OK;
++}
++
++static int
++process_extended_posix_rename(sftp_client_message client_msg)
++{
++    const char *oldpath = sftp_client_message_get_filename(client_msg);
++    const char *newpath = ssh_string_get_char(client_msg->data);
++    int status = SSH_FX_OK;
++
++    if (oldpath == NULL || newpath == NULL) {
++        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
++        return SSH_ERROR;
++    }
++
++    SSH_LOG(SSH_LOG_PROTOCOL, "processing posix-rename: %s -> %s",
++            oldpath, newpath);
++
++    if (rename(oldpath, newpath) < 0) {
++        int saved_errno = errno;
++        SSH_LOG(SSH_LOG_PROTOCOL, "rename failed: %s", strerror(saved_errno));
++        status = unix_errno_to_ssh_stat(saved_errno);
++    }
++    sftp_reply_status(client_msg, status, NULL);
++    return SSH_OK;
++}
++
++static int
++process_extended_hardlink(sftp_client_message client_msg)
++{
++    const char *oldpath = sftp_client_message_get_filename(client_msg);
++    const char *newpath = ssh_string_get_char(client_msg->data);
++    int status = SSH_FX_OK;
++
++    if (oldpath == NULL || newpath == NULL) {
++        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
++        return SSH_ERROR;
++    }
++
++    SSH_LOG(SSH_LOG_PROTOCOL, "processing hardlink: %s -> %s",
++            oldpath, newpath);
++
++    if (link(oldpath, newpath) < 0) {
++        int saved_errno = errno;
++        SSH_LOG(SSH_LOG_PROTOCOL, "link failed: %s", strerror(saved_errno));
++        status = unix_errno_to_ssh_stat(saved_errno);
++    }
++    sftp_reply_status(client_msg, status, NULL);
++    return SSH_OK;
++}
++
++static int
+ process_readlink(sftp_client_message client_msg)
+ {
+     const char *filename = sftp_client_message_get_filename(client_msg);
+@@ -1860,8 +2088,19 @@
+ {
+     const char *destpath = sftp_client_message_get_filename(client_msg);
+     const char *srcpath = ssh_string_get_char(client_msg->data);
++    const char *banner = ssh_get_clientbanner(client_msg->sftp->session);
+     int status = SSH_FX_OK;
+     int rv;
++
++    /* OpenSSH's clients send the target first and the new link second,
++     * whatever the server (PROTOCOL section 4.1), as libssh's own client
++     * does towards an OpenSSH server */
++    if (banner != NULL && strstr(banner, "OpenSSH") != NULL) {
++        const char *tmp = destpath;
++
++        destpath = srcpath;
++        srcpath = tmp;
++    }
+ 
+     if (srcpath == NULL || destpath == NULL) {
+         SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
+@@ -2126,7 +2365,17 @@
+     sftp = *sftpp;
+ 
+     do {
+-        int decode_len =
++        int decode_len;
++
++        /* A packet not yet complete waits for the rest: report what was
++         * consumed so far, so the channel does not hand the packets
++         * already served back in again */
++        if (undecoded_len < sizeof(uint32_t) ||
++            PULL_BE_U32(data, 0) > undecoded_len - sizeof(uint32_t)) {
++            return (int)(len - undecoded_len);
++        }
++
++        decode_len =
+             sftp_decode_channel_data_to_packet(sftp, data, undecoded_len);
+         if (decode_len == SSH_ERROR) {
+             return SSH_ERROR;

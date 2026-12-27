@@ -1,0 +1,14 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+#
+# libcamctrl.a: exposure, white balance, colour and focus control for the
+# IMX708 behind the VideoCore ISP, and the unicam -> isp pipeline that
+# runs it. Users add this directory to their include path.
+#
+#MM linklibs-camctrl : includes
+
+%build_linklib mmake=linklibs-camctrl libname=camctrl files="camctrl pipeline"
+
+%common

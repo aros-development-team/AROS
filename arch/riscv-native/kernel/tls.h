@@ -39,6 +39,7 @@
 
 #include <aros/config.h>
 #include <exec/types.h>
+#include <asm/riscv/csr.h>      /* rv_intr_disable/restore */
 
 /*
  * Build-time switch for the SMP lock-up watchdog: the per-hart trail
@@ -102,6 +103,19 @@ typedef struct tls
         __tls;  \
     })
 
+#if defined(__AROSEXEC_SMP__)
+/* Masked: a task moved to another hart between the two reads would get the
+ * field of the hart it left. */
+#define TLS_GET(name) \
+    ({ \
+        tls_t *__tls; \
+        unsigned int __ie = rv_intr_disable(); \
+        asm volatile("mv %0, tp":"=r"(__tls)); \
+        typeof(__tls -> name) __ret = (__tls -> name); \
+        rv_intr_restore(__ie); \
+        __ret;  \
+    })
+#else
 #define TLS_GET(name) \
     ({ \
         tls_t *__tls; \
@@ -109,6 +123,7 @@ typedef struct tls
         typeof(__tls -> name) __ret = (__tls -> name); \
         __ret;  \
     })
+#endif
 
 #define TLS_SET(name, val) \
     do { \

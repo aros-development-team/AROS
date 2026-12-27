@@ -487,9 +487,9 @@ static LONG control_module(struct NetControlModuleMsg *mm)
          */
         error = netdemand_run(mm->ncmm_Name);
     } else if(mm->ncmm_Msg.ncm_Command == NCMD_MODULE_UNLOAD) {
-        ObtainSemaphore(&syscall_semaphore);
+        syscall_fence_obtain();
         nm = netmodule_known(mm->ncmm_Name);
-        ReleaseSemaphore(&syscall_semaphore);
+        syscall_fence_release();
         /* only this task loads and unloads: nm stays valid without the fence */
         if(nm == NULL)
             return ENOENT;
@@ -500,7 +500,7 @@ static LONG control_module(struct NetControlModuleMsg *mm)
         /* refused: say below what state it is in */
     }
 
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
     if(nm == NULL && (nm = netmodule_known(mm->ncmm_Name)) == NULL) {
         if(error == 0)
             error = ENOENT;
@@ -519,7 +519,7 @@ static LONG control_module(struct NetControlModuleMsg *mm)
             mm->ncmm_Flags |= NCMMF_LIBRARY;
         mm->ncmm_Users = netmodule_users(nm);
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
     return error;
 }
 
@@ -624,6 +624,9 @@ init_all(void)
      * family). It is dropped again when the start-up is done (below).
      */
     InitSemaphore(&syscall_semaphore);
+    InitSemaphore(&syscall_gate);
+    InitSemaphore(&api_semaphore);
+    InitSemaphore(&api_gate);
     if(!netcore_init())
         return FALSE;
     if(netconfig_acquire() != 0) {
@@ -871,9 +874,9 @@ deinit_all(void)
      * a fence yet.)
      */
     if(netmodules != NULL) {
-        ObtainSemaphore(&syscall_semaphore);
+        syscall_fence_obtain();
         netmodule_stop_all();
-        ReleaseSemaphore(&syscall_semaphore);
+        syscall_fence_release();
     }
     netmodule_unload_all();
 

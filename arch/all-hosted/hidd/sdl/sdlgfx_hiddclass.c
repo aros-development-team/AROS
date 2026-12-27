@@ -443,6 +443,13 @@ VOID SDLGfx__Hidd_Gfx__CopyBox(OOP_Class *cl, OOP_Object *o, struct pHidd_Gfx_Co
 
     D(bug("[sdl] SDLGfx::CopyBox\n"));
 
+    /* Wrapped bitmaps must pass through the superclass cursor bracket. */
+    if (OOP_OCLASS(msg->src) != LIBBASE->bmclass ||
+        OOP_OCLASS(msg->dest) != LIBBASE->bmclass) {
+        OOP_DoSuperMethod(cl, o, (OOP_Msg) msg);
+        return;
+    }
+
     OOP_GetAttr(msg->src,  aHidd_SDLBitMap_Surface, (IPTR *)&src);
     OOP_GetAttr(msg->dest, aHidd_SDLBitMap_Surface, (IPTR *)&dest);
 

@@ -32,6 +32,7 @@
 
 #include <api/amiga_api.h>
 #include <kern/netdiag.h>
+#include <sys/mbuf.h>
 
 #include <proto/exec.h>
 
@@ -318,7 +319,8 @@ tsleep_main(struct SocketBase *base, struct SocketWaiter *p, ULONG wakemask)
 
 /*
  * General sleep call.
- * NOTE: caller is assumed to hold the syscall_semaphore!         \* XXX *\
+ * NOTE: the caller is inside a library call (api/amiga_api.h): it has the
+ * fence and the calls' lock, which are let go for the sleep.
  * Suspends current process until a wakeup is made on chan.
  * Sleeps at most the time specified in a time_out (NULL means no timeout).
  * Lowers the current spl-level to 0 while in sleep.
@@ -331,8 +333,29 @@ tsleep(struct SocketBase *p,  /* Library base through which this call came */
        const char *wmesg,	      /* reason to sleep */
        const struct timeval *time_out) /* timeout as timeval structure */
 {
+    return tsleep_sem(p, chan, wmesg, time_out, NULL);
+}
+
+extern struct SignalSemaphore spl_semaphore;
+
+/*
+ * tsleep() for a caller that tested what it waits for under a lock of its
+ * own (a socket buffer's) and not under the stack's: sem, which it holds,
+ * is let go once the caller is on the sleep queue - whoever changes the
+ * condition takes it before waking, so no wakeup falls between the test
+ * and the sleep - and is taken again, as often as it was held, before
+ * the return. The stack's lock is let go for the sleep only if the caller
+ * has it.
+ */
+int
+tsleep_sem(struct SocketBase *p, caddr_t chan, const char *wmesg,
+           const struct timeval *time_out, struct SignalSemaphore *sem)
+{
     int result;
-    spl_t old_spl;
+    spl_t old_spl = SPL0;
+    BOOL had_spl, api_shared = FALSE;
+    WORD held = 0, api_held = 0, i;
+    struct Task *me = FindTask(NULL);
     struct SocketWaiter *w;
 #if defined(__AROS__)
     D(bug("[AROSTCP](kern_synch.c) tsleep()\n"));
@@ -363,12 +386,6 @@ tsleep(struct SocketBase *p,  /* Library base through which this call came */
     }
 #endif
 
-#if DIAGNOSTIC
-    if(FindTask(NULL) != syscall_semaphore.ss_Owner) {
-        log(LOG_ERR, "tsleep() called with NO syscall_semaphore!");
-        return (EINVAL);
-    }
-#endif
 
     /*
      * A shared base being closed: its threads leave rather than sleep, and
@@ -391,16 +408,47 @@ tsleep(struct SocketBase *p,  /* Library base through which this call came */
      * NOTE: syscall_semaphore must be freed as well!
      */
 
-    old_spl = spl0();
+    if(sem != NULL) {
+        held = sem->ss_NestCount;
+        for(i = 0; i < held; i++)
+            ReleaseSemaphore(sem);
+    }
+    /* only its owner can find itself there */
+    had_spl = (spl_semaphore.ss_Owner == me);
+    if(had_spl)
+        old_spl = spl0();
+    /*
+     * The calls' lock: a call that has it to itself is its owner. The
+     * calls that share it are those that move data, and they sleep on a
+     * socket buffer only (sem).
+     */
+    if(api_semaphore.ss_Owner == me) {
+        api_held = api_semaphore.ss_NestCount;
+        for(i = 0; i < api_held; i++)
+            ReleaseSemaphore(&api_semaphore);
+    } else if(sem != NULL && syscall_semaphore.ss_Owner != me) {
+        api_shared = TRUE;
+        ReleaseSemaphore(&api_semaphore);
+    }
     ReleaseSemaphore(&syscall_semaphore);	                     /* XXX */
 
     result = tsleep_main(p, w, 0);
 
     /*
-     * return old spl-level
+     * all of them again, in their order
      */
-    ObtainSemaphore(&syscall_semaphore);	                     /* XXX */
-    splx(old_spl);
+    syscall_fence_shared();                                      /* XXX */
+    if(api_shared)
+        api_semaphore_obtain(TRUE);
+    else if(api_held > 0) {
+        api_semaphore_obtain(FALSE);
+        for(i = 1; i < api_held; i++)
+            ObtainSemaphore(&api_semaphore);
+    }
+    if(had_spl)
+        splx(old_spl);
+    for(i = 0; i < held; i++)
+        ObtainSemaphore(sem);
 
     /*
      * abort the timeout request if necessary
@@ -503,6 +551,7 @@ struct SignalSemaphore spl_semaphore = { };
  */
 spl_t spl_level = SPL0;
 static BOOL spl_initialized = FALSE;
+static BOOL spl_last_stack = FALSE;     /* who had the lock last: the stack's task? */
 
 BOOL
 spl_init(void)
@@ -516,8 +565,29 @@ spl_init(void)
          * tasks may use spl-functions.
          */
         InitSemaphore(&spl_semaphore);
+        InitSemaphore(&mb_semaphore);   /* the mbuf pool's (sys/mbuf.h) */
         spl_initialized = TRUE;
     }
+    return TRUE;
+}
+
+/*
+ * spl_n() for a caller that may not wait for the stack: FALSE when another
+ * task has it. On TRUE *old is what splx() takes back.
+ */
+BOOL
+spl_attempt(spl_t new_level, spl_t *old)
+{
+    if(spl_semaphore.ss_Owner == FindTask(NULL)) {
+        *old = spl_n(new_level);        /* its holder: no waiting */
+        return TRUE;
+    }
+    if(!AttemptSemaphore(&spl_semaphore))
+        return FALSE;
+    /* raised from zero, as spl_n() does it: the lock is kept */
+    netdiag.lk_spl++;
+    *old = spl_level;
+    spl_level = new_level;
     return TRUE;
 }
 
@@ -525,12 +595,28 @@ spl_t
 spl_n(spl_t new_level)
 {
     register spl_t old_level;
+    BOOL waited = FALSE;
     /* Uncomment the following lines to get debug - however please note: this func runs often */
 //#if defined(__AROS__)
 //D(bug("[AROSTCP](kern_synch.c) spl_n()\n"));
 //#endif
 
-    ObtainSemaphore(&spl_semaphore);
+    if(!AttemptSemaphore(&spl_semaphore)) {
+        ObtainSemaphore(&spl_semaphore);
+        waited = TRUE;
+    }
+    /* taken, not taken again by its holder: counted (kern/netdiag.h) */
+    if(spl_semaphore.ss_NestCount == 1) {
+        BOOL stack = (FindTask(NULL) == AROSTCP_Task);
+
+        netdiag.lk_spl++;
+        if(waited)
+            netdiag.lk_spl_wait++;
+        if(stack != spl_last_stack) {
+            spl_last_stack = stack;
+            netdiag.lk_spl_handoff++;
+        }
+    }
     old_level = spl_level;
     spl_level = new_level;
 

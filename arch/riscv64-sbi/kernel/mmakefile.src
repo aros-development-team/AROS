@@ -45,8 +45,7 @@ CFILES := \
 PLATFILES :=
 
 AFILES := \
-        startup \
-        traps
+        startup
 
 # The kickstart holds only the components that must exist before
 # anything can be loaded: kernel.resource, exec.library and
@@ -99,7 +98,7 @@ $(OSGENDIR)/boot/Image: $(OSGENDIR)/boot/core.elf
 #MM- kernel-kernel-sbi-set-archincludes : kernel-kernel-native-riscv-set-archincludes
 
 USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include
-# startup.S and traps.S read aros/config.h and the TLS offsets (tls.h)
+# startup.S reads aros/config.h and the TLS offsets (tls.h)
 USER_AFLAGS := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
 USER_CPPFLAGS += -DAROS_ARCHITECTURE="\"$(AROS_TARGET_PLATFORM)\""
 # where the UEFI stub finds aros-bsp.pkg on the boot volume (efi_stub.c)

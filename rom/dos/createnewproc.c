@@ -714,7 +714,10 @@ BPTR internal_CopyPath(BPTR boldpath, struct DosLibrary * DOSBase)
         *newpath = MKBADDR(nextpath);
         nextpath[1] = DupLock(oldpath[1]);
         if (nextpath[1] == BNULL)
+        {
+            FreeVec(nextpath);
             break;
+        }
     }
 
     *newpath = BNULL;
@@ -823,12 +826,6 @@ static void DosEntry(void)
     APTR DOSBase;
     APTR initialPC;
     BPTR *segArray;
-    BPTR cis, cos, ces;
-
-    /* Save away our current streams */
-    cis = me->pr_CIS;
-    cos = me->pr_COS;
-    ces = me->pr_CES;
 
     /* me->pr_Result2 contains our real entry point
      */
@@ -867,13 +864,29 @@ static void DosEntry(void)
         struct TagItem htags[] = { { GSLI_68KHUNK, (IPTR)&hunkinfo }, { TAG_DONE, 0 } };
         if (segArray[3] && GetSegListInfo(segArray[3], htags) && hunkinfo)
         {
-            struct Library *M68KEmuBase = OpenLibrary("m68kemu.library", 0);
+            struct Message *wb = NULL;
+            struct Library *M68KEmuBase;
+
+            /* A process started from Workbench has its startup message on
+               pr_MsgPort before its first DOS call. Loading the library
+               from disk sends DOS packets through that port, so take the
+               message first and put it back for RunHunk(). */
+            if (!me->pr_CLI)
+            {
+                WaitPort(&me->pr_MsgPort);
+                wb = GetMsg(&me->pr_MsgPort);
+            }
+            M68KEmuBase = OpenLibrary("m68kemu.library", 0);
             if (M68KEmuBase) {
+                if (wb)
+                    PutMsg(&me->pr_MsgPort, wb);
                 result = RunHunk(segArray[3], me->pr_StackSize, me->pr_Arguments, argSize);
                 CloseLibrary(M68KEmuBase);
             }
             else
             {
+                if (wb)
+                    ReplyMsg(wb);
                 result = RETURN_FAIL;
                 SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);
             }
@@ -927,26 +940,27 @@ skip_native_entry:
 
     D(bug("Closing input stream\n"));
 
+    /* A process that replaces a stream closes the original itself. */
     if (me->pr_Flags & PRF_CLOSEINPUT)
     {
-        if (streamSane(cis, "input", DOSBase))
-            Close(cis);
+        if (streamSane(me->pr_CIS, "input", DOSBase))
+            Close(me->pr_CIS);
     }
 
     D(bug("Closing output stream\n"));
 
     if (me->pr_Flags & PRF_CLOSEOUTPUT)
     {
-        if (streamSane(cos, "output", DOSBase))
-            Close(cos);
+        if (streamSane(me->pr_COS, "output", DOSBase))
+            Close(me->pr_COS);
     }
 
     D(bug("Closing error stream\n"));
 
     if (me->pr_Flags & PRF_CLOSEERROR)
     {
-        if (streamSane(ces, "error", DOSBase))
-            Close(ces);
+        if (streamSane(me->pr_CES, "error", DOSBase))
+            Close(me->pr_CES);
     }
 
     D(bug("Freeing arguments\n"));

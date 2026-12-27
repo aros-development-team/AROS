@@ -6,6 +6,7 @@ include $(SRCDIR)/config/aros.cfg
 FILES := \
     tcp \
     tapecho \
+    tapsink \
     v6diag
 
 EXEDIR := $(AROS_TESTS)/Socket
@@ -22,7 +23,10 @@ CUNITSOCKETTESTFILES := \
     cunit-net-canforward \
     cunit-net-clockstep \
     cunit-net-cmsg \
+    cunit-net-config \
     cunit-net-demand \
+    cunit-net-dnsanswer \
+    cunit-net-dnsid \
     cunit-net-dontwait \
     cunit-net-filter6 \
     cunit-net-frag6 \
@@ -77,6 +81,8 @@ CUNITSOCKETTESTFILES := \
     cunit-net-tcpmss6 \
     cunit-net-tcpsyn6 \
     cunit-net-tcpsynopt \
+    cunit-net-tcpreopen \
+    cunit-net-timers \
     cunit-net-timestamp \
     cunit-net-udp \
     cunit-net-udpio \

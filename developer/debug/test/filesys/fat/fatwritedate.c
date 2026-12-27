@@ -6,7 +6,9 @@
           Writing to a file, replacing its contents or changing its length
           must set its modification date to the current time; opening it
           without writing must not, and a date set with SetFileDate() must
-          stay until the contents change again. The test writes an empty
+          stay until the contents change again. A date with a fraction of
+          a second or an odd second must be stored as the next even second,
+          never as an earlier time. The test writes an empty
           FAT32 image to RAM:, mounts it through fdsk.device as
           FATWRITEDATE:, gives each test file a date three days in the past
           with SetFileDate(), modifies it in one way, and compares the date
@@ -257,6 +259,31 @@ static BOOL set_old_date(CONST_STRPTR name)
     ds.ds_Minute = old_date % 86400 / 60;
     ds.ds_Tick = old_date % 60 * TICKS_PER_SECOND;
     return SetFileDate(name, &ds);
+}
+
+/* Sets old_date + offset seconds and ticks ticks, and checks that FAT
+   stores the next even second: never a time before the one given. */
+static LONG check_rounding(CONST_STRPTR name, LONG offset, LONG ticks)
+{
+    struct DateStamp ds;
+    LONG want = old_date + 2, d;
+
+    ds.ds_Days = (old_date + offset) / 86400;
+    ds.ds_Minute = (old_date + offset) % 86400 / 60;
+    ds.ds_Tick = (old_date + offset) % 60 * TICKS_PER_SECOND + ticks;
+    if (!SetFileDate(name, &ds))
+    {
+        printf("FAIL: rounding: cannot set the date of %s: error %ld\n", name, (long)IoErr());
+        return 1;
+    }
+    d = file_date(name);
+    if (d != want)
+    {
+        printf("FAIL: rounding: %ld s and %ld ticks stored as %+ld s, expected %+ld s\n",
+            (long)offset, (long)ticks, (long)(d - old_date), (long)(want - old_date));
+        return 1;
+    }
+    return 0;
 }
 
 static BOOL put(CONST_STRPTR name, CONST_STRPTR text)
@@ -535,6 +562,11 @@ static int test(CONST_STRPTR handler, CONST_STRPTR first)
             fails++;
             continue;
         }
+        if (file_date(cases[i].name) != old_date)
+        {
+            printf("FAIL: %s: setting an even second changed its value\n", cases[i].name);
+            fails++;
+        }
         changed_at[i][0] = now();
         if (!change(i))
         {
@@ -545,6 +577,21 @@ static int test(CONST_STRPTR handler, CONST_STRPTR first)
         changed_at[i][1] = now();
         done[i] = TRUE;
         fails += check(i, "after the change");
+    }
+
+    /* A fraction of a second and an odd second both round up to the next
+       even second, so a stored time is never earlier than the real one */
+    if (!put(VOLUME "rounding", "ABCD"))
+    {
+        printf("FAIL: rounding: cannot write the file: error %ld\n", (long)IoErr());
+        fails++;
+    }
+    else
+    {
+        fails += check_rounding(VOLUME "rounding", 0, 1);
+        fails += check_rounding(VOLUME "rounding", 0, TICKS_PER_SECOND - 1);
+        fails += check_rounding(VOLUME "rounding", 1, 0);
+        fails += check_rounding(VOLUME "rounding", 1, TICKS_PER_SECOND - 1);
     }
 
     /* The same against what was written: stop the handler, which must write

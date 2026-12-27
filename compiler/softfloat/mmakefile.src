@@ -10,7 +10,7 @@ SOFTFLOATARCHSUFFIX := "zip"
 SOFTFLOATARCHSRCDIR := $(PORTSDIR)/libsoftfloat/$(SOFTFLOATARCHBASE)
 
 %fetch mmake=linklibs-softfloat-fetch archive=$(SOFTFLOATARCHBASE) destination=$(PORTSDIR)/libsoftfloat \
-    archive_origins=$(SOFTFLOATREPOSITORIES) suffixes=$(SOFTFLOATARCHSUFFIX) \
+    location=$(PORTSSOURCEDIR) archive_origins=$(SOFTFLOATREPOSITORIES) suffixes=$(SOFTFLOATARCHSUFFIX) \
     patches_specs=$(PATCHSPEC)
 
 %create_patch mmake=linklibs-softfloat-create-patch \

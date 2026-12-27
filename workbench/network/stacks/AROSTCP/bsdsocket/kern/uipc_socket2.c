@@ -222,6 +222,8 @@ int connstatus;
     if(so == NULL)
         return ((struct socket *)0);
     aligned_bzero_const((caddr_t)so, sizeof(*so));
+    InitSemaphore(&so->so_rcv.sb_sem);
+    InitSemaphore(&so->so_snd.sb_sem);
     so->so_type = head->so_type;
     so->so_options = head->so_options & ~ SO_ACCEPTCONN;
     so->so_linger = head->so_linger;
@@ -345,8 +347,10 @@ sbselqueue(sb, w)
 struct sockbuf *sb;
 struct SocketWaiter *w;
 {
+    SOCKBUF_LOCK(sb);
     selenter(w, &sb->sb_sel);
     sb->sb_flags |= SB_SEL; /* notify us if something happens */
+    SOCKBUF_UNLOCK(sb);
 }
 
 /*
@@ -357,31 +361,48 @@ sbwait(sb, cp)
 struct sockbuf *sb;
 struct SocketBase *cp;
 {
+    int error;
 
+    /*
+     * The caller looked at the buffer under its lock and still has it:
+     * the lock is let go only when this task is on the sleep queue, and
+     * sowakeup() takes it before it looks at SB_WAIT.
+     */
+    SOCKBUF_LOCK(sb);
     sb->sb_flags |= SB_WAIT;
-    return (tsleep(cp, (caddr_t)&sb->sb_cc, netio,
-                   (sb->sb_timeo.tv_sec || sb->sb_timeo.tv_usec) ?
-                   &sb->sb_timeo : NULL));
+    error = tsleep_sem(cp, (caddr_t)&sb->sb_cc, netio,
+                       (sb->sb_timeo.tv_sec || sb->sb_timeo.tv_usec) ?
+                       &sb->sb_timeo : NULL, &sb->sb_sem);
+    SOCKBUF_UNLOCK(sb);
+    return (error);
 }
 
 /*
- * Lock a sockbuf already known to be locked;
- * return any error returned from sleep (EINTR).
+ * Take SB_LOCK of a sockbuf, waiting for whoever has it unless nowait;
+ * return any error returned from sleep (EINTR), EWOULDBLOCK for nowait.
  */
 int
-sb_lock(sb, cp)
+sb_lock(sb, cp, nowait)
 struct sockbuf *sb;
 struct SocketBase *cp;
+int nowait;
 {
-    int error;
+    int error = 0;
 
+    SOCKBUF_LOCK(sb);
     while(sb->sb_flags & SB_LOCK) {
+        if(nowait) {
+            error = EWOULDBLOCK;
+            break;
+        }
         sb->sb_flags |= SB_WANT;
-        if(error = tsleep(cp, (caddr_t)&sb->sb_flags, netio, NULL))
-            return (error);
+        if(error = tsleep_sem(cp, (caddr_t)&sb->sb_flags, netio, NULL, &sb->sb_sem))
+            break;
     }
-    sb->sb_flags |= SB_LOCK;
-    return (0);
+    if(error == 0)
+        sb->sb_flags |= SB_LOCK;
+    SOCKBUF_UNLOCK(sb);
+    return (error);
 }
 
 /*
@@ -397,6 +418,7 @@ register struct sockbuf *sb;
 #ifndef AMITCP
     struct proc *p;
 #endif
+    SOCKBUF_LOCK(sb);
     if(sb->sb_flags & SB_SEL) {
         sb->sb_flags &= ~SB_SEL; /* do not notify us any more */
         selwakeup(&sb->sb_sel);
@@ -405,6 +427,7 @@ register struct sockbuf *sb;
         sb->sb_flags &= ~SB_WAIT;
         wakeup((caddr_t)&sb->sb_cc);
     }
+    SOCKBUF_UNLOCK(sb);
     if(so->so_state & SS_ASYNC) {
 #ifdef AMITCP
         /* a shared base has no task to signal until one sets the mask */
@@ -561,8 +584,8 @@ u_long cc;
  * its own bound (tcp_autobuf_grow()), so that sb_max, which SO_SNDBUF and
  * SO_RCVBUF are checked against, need not be raised for every socket.
  */
-int
-sbreserve_max(sb, cc, max)
+static int
+sbreserve_max_locked(sb, cc, max)
 struct sockbuf *sb;
 u_long cc;
 u_long max;
@@ -589,8 +612,8 @@ u_long max;
 /*
  * Free mbufs held by a socket, and reserved mbuf space.
  */
-void
-sbrelease(sb)
+static void
+sbrelease_locked(sb)
 struct sockbuf *sb;
 {
 
@@ -629,8 +652,8 @@ struct sockbuf *sb;
  * the mbuf chain is recorded in sb.  Empty mbufs are
  * discarded and mbufs are compacted where possible.
  */
-void
-sbappend(sb, m)
+static void
+sbappend_locked(sb, m)
 struct sockbuf *sb;
 struct mbuf *m;
 {
@@ -638,19 +661,27 @@ struct mbuf *m;
 
     if(m == 0)
         return;
-    if(n = sb->sb_mb) {
-        while(n->m_nextpkt)
-            n = n->m_nextpkt;
-        do {
+    SBLASTRECORDCHK(sb, "sbappend 1");
+    SBLASTMBUFCHK(sb, "sbappend 1");
+    /* the end of the last record, kept: the queue is not walked for it */
+    if(n = sb->sb_lastrecord) {
 #ifdef USE_M_EOR
+        do {
             if(n->m_flags & M_EOR) {
                 sbappendrecord(sb, m); /* XXXXXX!!!! */
                 return;
             }
-#endif
         } while(n->m_next && (n = n->m_next));
+#else
+        n = sb->sb_mbtail;
+#endif
     }
     sbcompress(sb, m, n);
+    /* into an empty buffer: what is there now is its one record */
+    if(sb->sb_lastrecord == 0)
+        sb->sb_lastrecord = sb->sb_mb;
+    SBLASTRECORDCHK(sb, "sbappend 2");
+    SBLASTMBUFCHK(sb, "sbappend 2");
 }
 
 #ifdef SOCKBUF_DEBUG
@@ -675,14 +706,46 @@ register struct sockbuf *sb;
         panic("sbcheck");
     }
 }
+
+/* sb_lastrecord is the last record a walk of the queue finds. */
+void
+sblastrecordchk(sb, where)
+struct sockbuf *sb;
+const char *where;
+{
+    register struct mbuf *m = sb->sb_mb;
+
+    while(m && m->m_nextpkt)
+        m = m->m_nextpkt;
+    if(m != sb->sb_lastrecord)
+        panic("sblastrecordchk from %s: sb_mb %p sb_lastrecord %p last %p\n",
+              where, sb->sb_mb, sb->sb_lastrecord, m);
+}
+
+/* sb_mbtail is the last mbuf of that record. */
+void
+sblastmbufchk(sb, where)
+struct sockbuf *sb;
+const char *where;
+{
+    register struct mbuf *m = sb->sb_mb;
+
+    while(m && m->m_nextpkt)
+        m = m->m_nextpkt;
+    while(m && m->m_next)
+        m = m->m_next;
+    if(m != sb->sb_mbtail)
+        panic("sblastmbufchk from %s: sb_mb %p sb_mbtail %p last %p\n",
+              where, sb->sb_mb, sb->sb_mbtail, m);
+}
 #endif
 
 /*
  * As above, except the mbuf chain
  * begins a new record.
  */
-void
-sbappendrecord(sb, m0)
+static void
+sbappendrecord_locked(sb, m0)
 register struct sockbuf *sb;
 register struct mbuf *m0;
 {
@@ -690,18 +753,18 @@ register struct mbuf *m0;
 
     if(m0 == 0)
         return;
-    if(m = sb->sb_mb)
-        while(m->m_nextpkt)
-            m = m->m_nextpkt;
+    SBLASTRECORDCHK(sb, "sbappendrecord 1");
     /*
-     * Put the first mbuf on the queue.
+     * Put the first mbuf on the queue, after the last record.
      * Note this permits zero length records.
      */
     sballoc(sb, m0);
-    if(m)
+    if(m = sb->sb_lastrecord)
         m->m_nextpkt = m0;
     else
         sb->sb_mb = m0;
+    sb->sb_lastrecord = m0;
+    sb->sb_mbtail = m0;
     m = m0->m_next;
     m0->m_next = 0;
 #ifdef USE_M_EOR
@@ -711,6 +774,8 @@ register struct mbuf *m0;
     }
 #endif
     sbcompress(sb, m, m0);
+    SBLASTRECORDCHK(sb, "sbappendrecord 2");
+    SBLASTMBUFCHK(sb, "sbappendrecord 2");
 }
 
 /*
@@ -718,16 +783,19 @@ register struct mbuf *m0;
  * is inserted at the beginning of the sockbuf,
  * but after any other OOB data.
  */
-void
-sbinsertoob(sb, m0)
+static void
+sbinsertoob_locked(sb, m0)
 register struct sockbuf *sb;
 register struct mbuf *m0;
 {
     register struct mbuf *m;
     register struct mbuf **mp;
+    struct mbuf *tail;
+    int last;
 
     if(m0 == 0)
         return;
+    SBLASTRECORDCHK(sb, "sbinsertoob 1");
     for(mp = &sb->sb_mb; m = *mp; mp = &((*mp)->m_nextpkt)) {
 again:
         switch(m->m_type) {
@@ -747,6 +815,17 @@ again:
      */
     sballoc(sb, m0);
     m0->m_nextpkt = *mp;
+    /*
+     * After every record there is, it is the new last one. Before one,
+     * the buffer's last mbuf stays what it is, whatever sbcompress()
+     * links into this record.
+     */
+    last = (*mp == 0);
+    tail = sb->sb_mbtail;
+    if(last) {
+        sb->sb_lastrecord = m0;
+        sb->sb_mbtail = m0;
+    }
     *mp = m0;
     m = m0->m_next;
     m0->m_next = 0;
@@ -757,6 +836,10 @@ again:
     }
 #endif
     sbcompress(sb, m, m0);
+    if(!last)
+        sb->sb_mbtail = tail;
+    SBLASTRECORDCHK(sb, "sbinsertoob 2");
+    SBLASTMBUFCHK(sb, "sbinsertoob 2");
 }
 
 /*
@@ -765,8 +848,8 @@ again:
  * m0 must include a packet header with total length.
  * Returns 0 if no space in sockbuf or insufficient mbufs.
  */
-int
-sbappendaddr(sb, asa, m0, control)
+static int
+sbappendaddr_locked(sb, asa, m0, control)
 register struct sockbuf *sb;
 struct sockaddr *asa;
 struct mbuf *m0, *control;
@@ -797,19 +880,24 @@ struct mbuf *m0, *control;
     else
         control = m0;
     m->m_next = control;
-    for(n = m; n; n = n->m_next)
+    SBLASTRECORDCHK(sb, "sbappendaddr 1");
+    for(n = m; n->m_next; n = n->m_next)
         sballoc(sb, n);
-    if(n = sb->sb_mb) {
-        while(n->m_nextpkt)
-            n = n->m_nextpkt;
-        n->m_nextpkt = m;
-    } else
+    sballoc(sb, n);
+    /* a new last record, n its last mbuf */
+    if(sb->sb_lastrecord)
+        sb->sb_lastrecord->m_nextpkt = m;
+    else
         sb->sb_mb = m;
+    sb->sb_lastrecord = m;
+    sb->sb_mbtail = n;
+    SBLASTRECORDCHK(sb, "sbappendaddr 2");
+    SBLASTMBUFCHK(sb, "sbappendaddr 2");
     return (1);
 }
 
-int
-sbappendcontrol(sb, m0, control)
+static int
+sbappendcontrol_locked(sb, m0, control)
 struct sockbuf *sb;
 struct mbuf *control, *m0;
 {
@@ -829,14 +917,19 @@ struct mbuf *control, *m0;
     if(space > sbspace(sb))
         return (0);
     n->m_next = m0;			/* concatenate data to control */
-    for(m = control; m; m = m->m_next)
+    SBLASTRECORDCHK(sb, "sbappendcontrol 1");
+    for(m = control; m->m_next; m = m->m_next)
         sballoc(sb, m);
-    if(n = sb->sb_mb) {
-        while(n->m_nextpkt)
-            n = n->m_nextpkt;
-        n->m_nextpkt = control;
-    } else
+    sballoc(sb, m);
+    /* a new last record, m its last mbuf */
+    if(sb->sb_lastrecord)
+        sb->sb_lastrecord->m_nextpkt = control;
+    else
         sb->sb_mb = control;
+    sb->sb_lastrecord = control;
+    sb->sb_mbtail = m;
+    SBLASTRECORDCHK(sb, "sbappendcontrol 2");
+    SBLASTMBUFCHK(sb, "sbappendcontrol 2");
     return (1);
 }
 
@@ -908,6 +1001,9 @@ sbcreatetimestamp(struct socket *so)
  * Compress mbuf chain m into the socket
  * buffer sb following mbuf n.  If n
  * is null, the buffer is presumed empty.
+ * The last mbuf linked becomes sb_mbtail: n is the end of the buffer's
+ * last record for every caller but sbinsertoob(), which puts sb_mbtail
+ * back when the record it filled is not the last.
  */
 void
 sbcompress(sb, m, n)
@@ -951,6 +1047,7 @@ register struct mbuf *m, *n;
             n->m_next = m;
         else
             sb->sb_mb = m;
+        sb->sb_mbtail = m;
         sballoc(sb, m);
         n = m;
 #ifdef USE_M_EOR
@@ -973,8 +1070,8 @@ register struct mbuf *m, *n;
  * Free all mbufs in a sockbuf.
  * Check that all resources are reclaimed.
  */
-void
-sbflush(sb)
+static void
+sbflush_locked(sb)
 register struct sockbuf *sb;
 {
 
@@ -989,8 +1086,8 @@ register struct sockbuf *sb;
 /*
  * Drop data from (the front of) a sockbuf.
  */
-void
-sbdrop(sb, len)
+static void
+sbdrop_locked(sb, len)
 register struct sockbuf *sb;
 register int len;
 {
@@ -1027,14 +1124,26 @@ register int len;
         m->m_nextpkt = next;
     } else
         sb->sb_mb = next;
+    /*
+     * Nothing left: no last record or mbuf either. Part of the last
+     * record dropped: what is left of it is where that record begins.
+     */
+    m = sb->sb_mb;
+    if(m == 0) {
+        sb->sb_mbtail = 0;
+        sb->sb_lastrecord = 0;
+    } else if(m->m_nextpkt == 0)
+        sb->sb_lastrecord = m;
+    SBLASTRECORDCHK(sb, "sbdrop");
+    SBLASTMBUFCHK(sb, "sbdrop");
 }
 
 /*
  * Drop a record off the front of a sockbuf
  * and move the next record to the front.
  */
-void
-sbdroprecord(sb)
+static void
+sbdroprecord_locked(sb)
 register struct sockbuf *sb;
 {
     register struct mbuf *m, *mn;
@@ -1047,4 +1156,101 @@ register struct sockbuf *sb;
             MFREE(m, mn);
         } while(m = mn);
     }
+    SB_EMPTY_FIXUP(sb);
+    SBLASTRECORDCHK(sb, "sbdroprecord");
+    SBLASTMBUFCHK(sb, "sbdroprecord");
+}
+
+/*
+ * What the rest of the stack calls: each of the routines above with the
+ * buffer's lock held (sys/socketvar.h). A caller that has the lock
+ * already takes it once more here.
+ */
+void
+sbappend(struct sockbuf *sb, struct mbuf *m)
+{
+    SOCKBUF_LOCK(sb);
+    sbappend_locked(sb, m);
+    SOCKBUF_UNLOCK(sb);
+}
+
+void
+sbappendrecord(struct sockbuf *sb, struct mbuf *m0)
+{
+    SOCKBUF_LOCK(sb);
+    sbappendrecord_locked(sb, m0);
+    SOCKBUF_UNLOCK(sb);
+}
+
+void
+sbinsertoob(struct sockbuf *sb, struct mbuf *m0)
+{
+    SOCKBUF_LOCK(sb);
+    sbinsertoob_locked(sb, m0);
+    SOCKBUF_UNLOCK(sb);
+}
+
+int
+sbappendaddr(struct sockbuf *sb, struct sockaddr *asa, struct mbuf *m0, struct mbuf *control)
+{
+    int r;
+
+    SOCKBUF_LOCK(sb);
+    r = sbappendaddr_locked(sb, asa, m0, control);
+    SOCKBUF_UNLOCK(sb);
+    return (r);
+}
+
+int
+sbappendcontrol(struct sockbuf *sb, struct mbuf *m0, struct mbuf *control)
+{
+    int r;
+
+    SOCKBUF_LOCK(sb);
+    r = sbappendcontrol_locked(sb, m0, control);
+    SOCKBUF_UNLOCK(sb);
+    return (r);
+}
+
+void
+sbflush(struct sockbuf *sb)
+{
+    SOCKBUF_LOCK(sb);
+    sbflush_locked(sb);
+    SOCKBUF_UNLOCK(sb);
+}
+
+void
+sbdrop(struct sockbuf *sb, int len)
+{
+    SOCKBUF_LOCK(sb);
+    sbdrop_locked(sb, len);
+    SOCKBUF_UNLOCK(sb);
+}
+
+void
+sbdroprecord(struct sockbuf *sb)
+{
+    SOCKBUF_LOCK(sb);
+    sbdroprecord_locked(sb);
+    SOCKBUF_UNLOCK(sb);
+}
+
+int
+sbreserve_max(struct sockbuf *sb, u_long cc, u_long max)
+{
+    int r;
+
+    SOCKBUF_LOCK(sb);
+    r = sbreserve_max_locked(sb, cc, max);
+    SOCKBUF_UNLOCK(sb);
+    return (r);
+}
+
+void
+sbrelease(struct sockbuf *sb)
+{
+    SOCKBUF_LOCK(sb);
+    sbrelease_locked(sb);
+    SOCKBUF_UNLOCK(sb);
 }

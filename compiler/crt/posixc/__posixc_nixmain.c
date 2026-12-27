@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: special main function for code which has to use special *nix features.
           This function gets called from a function with a similar name statically
@@ -16,6 +16,7 @@
 #include <proto/dos.h>
 #include <exec/lists.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <aros/startup.h>
 
 #include <setjmp.h>
@@ -81,9 +82,7 @@ static void update_PATH(void);
 
     BUGS
         A failed path conversion is passed to strdup() without a NULL check.
-        Cloning an empty local-variable list leaves an invalid tail link.
-        The previous runtime exit jump target is saved but not restored before
-        return. These paths can invalidate startup or later exit processing.
+        This path can invalidate startup or later exit processing.
 
         PATH construction errors are not reported, and its temporary buffer
         is not freed. An existing PATH, including an empty value, is retained.
@@ -106,6 +105,17 @@ int __posixc_nixmain(int (*main)(int argc, char *argv[]), int argc, char *argv[]
 
     /* Trigger *nix path handling on.  */
     PosixCBase->doupath = 1;
+
+    /* The command line is also in the buffer of the input handle, where
+       ReadArgs() takes it from. A *nix program gets it in argv and reads
+       its input as a file: the handle must not go on counting the command
+       line as file data that was read ahead. */
+    {
+        struct FileHandle *fh = BADDR(Input());
+
+        if (fh && fh->fh_Pos < fh->fh_End)
+            fh->fh_Pos = fh->fh_End = 0;
+    }
 
     /* argv[0] usually contains the name of the program, possibly with the full
        path to it. Here we translate that path, which is an AmigaDOS-style path,
@@ -160,6 +170,11 @@ int __posixc_nixmain(int (*main)(int argc, char *argv[]), int argc, char *argv[]
     }
     else
         D(bug("__posixc_nixmain: setjmp() != 0\n"));
+
+    /* The exit target must not stay in this function once it returns: the
+       functions registered with atexit() are only run after that, and one of
+       them calling exit() would jump into a stack frame that is gone.  */
+    __stdc_set_exitjmp(dummyjmp, exitjmp);
 
     D(bug("__posixc_nixmain: pPosixCBase = %x, Task=%x\n", pPosixCBase, FindTask(NULL)));
     if (!pPosixCBase || !(pPosixCBase->flags & (VFORK_PARENT | EXEC_PARENT)))
@@ -243,10 +258,20 @@ BOOL clone_vars(struct MinList *old_vars)
     }
 
     *old_vars = me->pr_LocalVars;
-    me->pr_LocalVars = l;
 
-    l.mlh_Head->mln_Pred     = (struct MinNode *)&me->pr_LocalVars.mlh_Head;
-    l.mlh_TailPred->mln_Succ = (struct MinNode *)&me->pr_LocalVars.mlh_Tail;
+    if (IsListEmpty((struct List *)&l))
+    {
+        /* Nothing to link in: an empty list header refers to itself, so
+           the copy of one made here would refer to this stack frame.  */
+        NEWLIST(&me->pr_LocalVars);
+    }
+    else
+    {
+        me->pr_LocalVars = l;
+
+        l.mlh_Head->mln_Pred     = (struct MinNode *)&me->pr_LocalVars.mlh_Head;
+        l.mlh_TailPred->mln_Succ = (struct MinNode *)&me->pr_LocalVars.mlh_Tail;
+    }
 
     return TRUE;
 }

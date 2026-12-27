@@ -33,6 +33,7 @@ static int nochange = 0;
 static int removing = 0;
 static int sock_fd = -1;
 
+/* Print the NAT command syntax and terminate with a syntax error. */
 static void
 usage(void)
 {
@@ -41,6 +42,7 @@ usage(void)
 	exit(1);
 }
 
+/* Issue a NAT ioctl unless no-change mode is active. */
 static int
 ipnat_ioctl(unsigned long cmd, void *data)
 {
@@ -164,6 +166,7 @@ parse_nat_proto(const char *name)
  */
 #define MAX_TOKENS 64
 
+/* Split a NAT rule line into bounded whitespace-separated tokens. */
 static int
 tokenize(char *line, char **tokens, int maxtok)
 {
@@ -506,6 +509,52 @@ show_stats(void)
 	printf("  Rules:   %u\n", ns.rule_count);
 	printf("  Entries: %u\n", ns.entry_count);
 }
+
+/******************************************************************************
+
+    NAME
+
+        ipnat
+
+    SYNOPSIS
+
+        ipnat [-lnrsvCF] [-f filename] ...
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Loads, removes, and lists network address translation (NAT)
+        rules and reports NAT statistics through the network stack.
+
+    INPUTS
+
+        -f filename  Process NAT rules from a file; may be repeated.
+        -l           List NAT rules.
+        -s           Display NAT statistics.
+        -n           Suppress NAT ioctl calls; a socket is still opened.
+        -r           Remove matching rules instead of adding them.
+        -v           Print operation details.
+        -C           Clear NAT rules.
+        -F           Flush active NAT entries.
+
+    RESULT
+
+        Returns zero when rule-file processing reports no errors, 5 when
+        a rule file fails, or 20 when no usable network socket can be
+        opened. Invalid syntax invokes the usage handler.
+
+    NOTES
+
+        Clearing rules and flushing active entries are distinct operations.
+        Pending clear or flush requests run before the next -f operation.
+        Some NAT ioctl failures do not affect the final status. With -n,
+        -l and -s do not query live NAT state. Clearing rules or active
+        entries can interrupt connections.
+
+******************************************************************************/
 
 int
 main(int argc, char *argv[])

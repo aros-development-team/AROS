@@ -368,7 +368,7 @@ struct BtHardware
     UWORD               bth_Flags;              /* BTHF_xxx */
     BD_ADDR             bth_Address;            /* Local BD_ADDR */
     UBYTE               bth_AddrString[BT_ADDRSTR_LEN];
-    STRPTR              bth_LocalName;          /* Local name */
+    STRPTR              bth_LocalName;          /* Local name: NULL, or bth_NameBuf */
     ULONG               bth_ClassOfDevice;      /* Local class of device */
     UWORD               bth_HCIVersion;
     UWORD               bth_HCIRevision;
@@ -383,7 +383,8 @@ struct BtHardware
     UBYTE               bth_ResolvingListSize;  /* resolving list slots (0 = none) */
     UBYTE               bth_LEReconnect;        /* BTLR_xxx: how bonded LE peers get reconnected */
     BOOL                bth_LEListsDirty;       /* the bonded set changed: reprogram the controller's lists */
-    STRPTR              bth_WantedName;         /* local name the stack programmed (re-applied on a re-init) */
+    UBYTE               bth_NameBuf[249];       /* the radio's name (HCI: 248 bytes and NUL), re-applied on a re-init */
+    UBYTE               bth_StackLocalName[sizeof(((struct BtGlobalCfg *) 0)->bgc_LocalName)]; /* Hardware task only */
     UWORD               bth_ACLMaxPktSize;
     UWORD               bth_ACLNumPkts;
     UWORD               bth_SCOMaxPktSize;
@@ -581,6 +582,7 @@ struct BtEndpoint
     UBYTE               bep_UUID[16];
     STRPTR              bep_Name;
     struct BtHWEndpoint *bep_Chan;        /* open channel state (hwconn.c private) */
+    ULONG               bep_UseCnt;       /* BtChannels allocated on it (hardware task) */
 };
 
 /* Flags for bch_Flags */
@@ -602,7 +604,12 @@ struct BtEndpoint
 #define BTPRI_REGISTER      (BTPRI_BASE + 0x08)
 #define BTPRI_UNREGISTER    (BTPRI_BASE + 0x09)
 #define BTPRI_ENUMSERVICES  (BTPRI_BASE + 0x0a)
-#define BTPRI_SETLOCALNAME  (BTPRI_BASE + 0x0b) /* data = name */
+#define BTPRI_SETLOCALNAME  (BTPRI_BASE + 0x0b) /* data = name; value = BTNAME_* */
+
+/* BTPRI_SETLOCALNAME modes */
+#define BTNAME_APPLICATION  0
+#define BTNAME_ENUMERATE    1
+#define BTNAME_CONFIG       2
 #define BTPRI_SETSCANMODE   (BTPRI_BASE + 0x0c) /* val = discoverable, idx = connectable */
 #define BTPRI_SETCOD        (BTPRI_BASE + 0x0d) /* data = &ULONG */
 #define BTPRI_OPENCHANNEL   (BTPRI_BASE + 0x0e) /* endpoint channel: open channel */

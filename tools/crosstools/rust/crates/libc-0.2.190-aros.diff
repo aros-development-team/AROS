@@ -33,8 +33,8 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
          pub(crate) use helenos::*;
 diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x target -x Cargo.lock a/src/unix/aros/mod.rs b/src/unix/aros/mod.rs
 --- a/src/unix/aros/mod.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/src/unix/aros/mod.rs	2026-11-03 12:32:27.278807543 +0000
-@@ -0,0 +1,1077 @@
++++ b/src/unix/aros/mod.rs	2026-12-06 12:47:18.846568754 +0000
+@@ -0,0 +1,1164 @@
 +//! Bindings for the AROS C library (posixc.library / stdc.library) and
 +//! pthread.library, as shipped in the AROS SDK.
 +//!
@@ -397,6 +397,7 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +pub const SOCK_STREAM: c_int = 1;
 +pub const SOCK_DGRAM: c_int = 2;
 +pub const SOCK_RAW: c_int = 3;
++pub const SOCK_CLOEXEC: c_int = 0x10000000;
 +pub const SOL_SOCKET: c_int = 0xffff;
 +pub const MSG_PEEK: c_int = 0x2;
 +pub const SHUT_RD: c_int = 0;
@@ -968,12 +969,16 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +    pub fn sem_destroy(sem: *mut sem_t) -> c_int;
 +    pub fn sem_getvalue(sem: *mut sem_t, sval: *mut c_int) -> c_int;
 +    pub fn sem_timedwait(sem: *mut sem_t, abstime: *const crate::timespec) -> c_int;
++    pub fn sem_wait(sem: *mut sem_t) -> c_int;
++    pub fn sem_trywait(sem: *mut sem_t) -> c_int;
++    pub fn sem_post(sem: *mut sem_t) -> c_int;
 +}
 +
 +// Socket option names as bsdsocket.library defines them (sys/socket.h);
 +// std's networking code needs them to compile, sockets themselves are
 +// not reachable through the C library - see the stubs below.
 +pub const SO_DEBUG: c_int = 0x0001;
++pub const SO_ACCEPTCONN: c_int = 0x0002;
 +pub const SO_REUSEADDR: c_int = 0x0004;
 +pub const SO_KEEPALIVE: c_int = 0x0008;
 +pub const SO_BROADCAST: c_int = 0x0020;
@@ -1016,6 +1021,8 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +pub const MCL_FUTURE: c_int = 2;
 +pub const TCP_MAXSEG: c_int = 2;
 +pub const TCP_KEEPIDLE: c_int = 0x100;
++pub const TCP_KEEPINTVL: c_int = 0x200;
++pub const TCP_KEEPCNT: c_int = 0x400;
 +pub const SO_OOBINLINE: c_int = 0x100;
 +pub const IP_TOS: c_int = 3;
 +pub const IP_HDRINCL: c_int = 2;
@@ -1031,6 +1038,10 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +pub const MSG_OOB: c_int = 0x1;
 +pub const MSG_EOR: c_int = 0x8;
 +pub const MSG_TRUNC: c_int = 0x10;
++pub const MSG_DONTROUTE: c_int = 0x4;
++pub const MSG_CTRUNC: c_int = 0x20;
++pub const MSG_WAITALL: c_int = 0x40;
++pub const MSG_DONTWAIT: c_int = 0x80;
 +pub const SOCK_RDM: c_int = 4;
 +pub const SOCK_SEQPACKET: c_int = 5;
 +pub const POLLRDNORM: c_short = 0x40;
@@ -1112,9 +1123,85 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +        status == 0xffff
 +    }
 +}
++
++// ---------------------------------------------------------------------------
++// Interface enumeration
++//
++// std's libc is the one copy of the AROS definitions in a program (its
++// src/unix/aros/net.rs maps sockets onto bsdsocket.library); the libc a
++// program builds against only declares them, so these are declarations and
++// the types and constants that go with them.
++// ---------------------------------------------------------------------------
++
++pub const AF_LINK: c_int = 18;
++pub const IFNAMSIZ: usize = 16;
++
++pub const IFF_UP: c_int = 0x1;
++pub const IFF_BROADCAST: c_int = 0x2;
++pub const IFF_LOOPBACK: c_int = 0x8;
++pub const IFF_POINTOPOINT: c_int = 0x10;
++// AROS follows modern FreeBSD, which renamed IFF_RUNNING to IFF_DRV_RUNNING;
++// the value is the historical IFF_RUNNING one.
++pub const IFF_RUNNING: c_int = 0x40;
++pub const IFF_MULTICAST: c_int = 0x8000;
++
++s! {
++    pub struct ifaddrs {
++        pub ifa_next: *mut ifaddrs,
++        pub ifa_name: *mut c_char,
++        pub ifa_flags: c_uint,
++        pub ifa_addr: *mut crate::sockaddr,
++        pub ifa_netmask: *mut crate::sockaddr,
++        // the broadcast address on an IFF_BROADCAST interface, the far end on
++        // an IFF_POINTOPOINT one; which it is comes from ifa_flags
++        pub ifa_dstaddr: *mut crate::sockaddr,
++        pub ifa_data: *mut c_void,
++    }
++
++    pub struct sockaddr_dl {
++        pub sdl_len: u8,
++        pub sdl_family: u8,
++        pub sdl_index: u16,
++        pub sdl_type: u8,
++        pub sdl_nlen: u8,
++        pub sdl_alen: u8,
++        pub sdl_slen: u8,
++        pub sdl_data: [c_char; 46],
++    }
++
++    pub struct if_data {
++        pub ifi_type: u8,
++        pub ifi_addrlen: u8,
++        pub ifi_hdrlen: u8,
++        pub ifi_mtu: c_ulong,
++        pub ifi_metric: c_ulong,
++        pub ifi_baudrate: c_ulong,
++        pub ifi_ipackets: c_ulong,
++        pub ifi_ierrors: c_ulong,
++        pub ifi_opackets: c_ulong,
++        pub ifi_oerrors: c_ulong,
++        pub ifi_collisions: c_ulong,
++        pub ifi_ibytes: c_ulong,
++        pub ifi_obytes: c_ulong,
++        pub ifi_imcasts: c_ulong,
++        pub ifi_omcasts: c_ulong,
++        pub ifi_iqdrops: c_ulong,
++        pub ifi_noproto: c_ulong,
++        pub ifi_lastchange: crate::timeval,
++        pub ifi_aros_ontime: crate::timeval,
++        pub ifi_aros_lasttotal: u64,
++        pub ifi_aros_usedhcp: u8,
++        pub ifi_aros_usedhcp6: u8,
++    }
++}
++
++extern "C" {
++    pub fn getifaddrs(ifap: *mut *mut ifaddrs) -> c_int;
++    pub fn freeifaddrs(ifa: *mut ifaddrs);
++}
 diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x target -x Cargo.lock a/src/unix/mod.rs b/src/unix/mod.rs
 --- a/src/unix/mod.rs	2006-07-24 02:21:28.000000000 +0100
-+++ b/src/unix/mod.rs	2026-10-17 20:49:04.794861296 +0100
++++ b/src/unix/mod.rs	2026-12-06 12:47:03.446599442 +0000
 @@ -15,7 +15,14 @@
  pub type ssize_t = isize;
  

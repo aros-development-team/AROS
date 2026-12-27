@@ -262,7 +262,7 @@ static void krnDumpResidents(UWORD *lo, UWORD *hi)
     {
         struct Resident *res = (struct Resident *)ptr;
 
-        if (res->rt_MatchWord == RTC_MATCHWORD && res->rt_MatchTag == res)
+        if (*ptr == RTC_MATCHWORD && krnReadMatchTag(ptr) == res)
         {
             krnSBIPutStr("  ");
             krnSBIPutHex((unsigned long)res);

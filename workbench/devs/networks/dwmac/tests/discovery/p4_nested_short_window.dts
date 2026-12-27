@@ -1,0 +1,6 @@
+/dts-v1/;
+/include/ "p4_nested_bus.dtsi"
+
+&soc {
+    ranges = <0x0 0x0 0x50000000 0x99000>;
+};

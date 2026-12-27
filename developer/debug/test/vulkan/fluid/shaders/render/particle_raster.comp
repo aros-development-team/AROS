@@ -1,0 +1,148 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define USE_SIM_SET0
+#define USE_RASTER_SET1
+#include "sim_shared.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Standalone fallback rasterizer (used when paused / orbit-only without running g2p_advect).
+// Matches fused g2p_advect.comp bit-for-bit!
+const float PARTICLE_VOL_8M = 3.5e-6;
+
+void main() {
+    uint tid = gl_GlobalInvocationID.x;
+    uint n_active = (ren.hud_particles_u.x > 0u) ? ren.hud_particles_u.x : sim.num_particles;
+    bool in_range = (tid < n_active);
+
+    int W  = int(ren.viewport_viz.x + 0.5);
+    int H  = int(ren.viewport_viz.y + 0.5);
+    int HW = max(W >> 1, 1);
+    int HH = max(H >> 1, 1);
+    uint viz_mode = uint(ren.viewport_viz.z + 0.5);
+
+    bool flip_z = ((sim.flags & SIM_FLAG_FLIP_Z_ORDER) != 0u) || (ren.cam_pos.z >= 2.0);
+    uint idx = in_range ? (flip_z ? (n_active - 1u - tid) : tid) : 0u;
+
+    bool valid = false;
+    float fx = 0.0;
+    float fy = 0.0;
+    float view_depth = 0.0;
+    float foam = 0.0;
+
+    bool do_thick_lane = false;
+    uint hidx = 0u;
+    uint t_add = 0u;
+    uint f_add = 0u;
+
+    if (in_range) {
+        uvec2 pa = pos_aux[idx];
+        if (pa.x != PARTICLE_DEAD_SENTINEL) {
+        vec3 world_pos = unpackPos(pa);
+        vec4 view_pos = ren.view * vec4(world_pos, 1.0);
+        view_depth = -view_pos.z;
+
+        if (view_depth > 0.08 && !isnan(view_depth) && !isinf(view_depth)) {
+            vec4 clip_pos = ren.proj * view_pos;
+            float inv_w = 1.0 / max(clip_pos.w, 1e-6);
+            vec3 ndc = clip_pos.xyz * inv_w;
+
+            if (abs(ndc.x) <= 1.06 && abs(ndc.y) <= 1.06 && ndc.z >= 0.0 && ndc.z <= 1.0) {
+                fx = (ndc.x * 0.5 + 0.5) * ren.viewport_viz.x;
+                fy = (ndc.y * 0.5 + 0.5) * ren.viewport_viz.y;
+                foam = unpackFoam(pa);
+                valid = true;
+
+                // v10 dynamic strided thickness accumulation (constant ~2M atomics/f from 0.5M..500M, bit-identical at 8M!)
+                uint thick_mask = ren.hud_particles_u.z;
+                if ((viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) && ((idx & thick_mask) == 0u)) {
+                    int hx = clamp(int(fx * 0.5), 0, HW - 1);
+                    int hy = clamp(int(fy * 0.5), 0, HH - 1);
+                    hidx = uint(hy * HW + hx);
+
+                    float half_pix_w = (2.0 * view_depth) / max(ren.cam_pos.w, 1.0);
+                    float half_pix_area = max(half_pix_w * half_pix_w, 1e-6);
+                    float thick_w = max(ren.hud_particles.w, 1e-4);
+                    float dL = clamp((PARTICLE_VOL_8M * thick_w) / half_pix_area, 0.001, max(1.0, 0.25 * thick_w));
+
+                    t_add = max(1u, uint(round(dL * RASTER_THICK_SCALE)));
+                    f_add = (foam > 0.06) ? uint(round(float(t_add) * foam)) : 0u;
+                    do_thick_lane = true;
+                }
+            }
+        }
+        }
+    }
+
+    // Stage 1: Direct strided thickness accumulation (matches Wave v6 g2p_advect.comp - zero shuffle overhead)
+    if (do_thick_lane) {
+        atomicAdd(raster_thick[hidx * 2u], t_add);
+        if (f_add != 0u) atomicAdd(raster_thick[hidx * 2u + 1u], f_add);
+    }
+
+    if (!valid) return;
+
+    // Stage 2: Tapered spherical footprint + center-first Early-Z + lazy f16vec4 vel_aux load
+    // v10: allow cube-root scaled radii down to 0.0045m for ultra-fine 64M..500M droplets (8M unchanged!)
+    float base_r = max(ren.domain_min.w, 0.0045);
+    float spray_taper = mix(1.0, 0.64, smoothstep(0.28, 0.88, foam));
+    float mode_scale = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 1.02 : (1.36 * spray_taper);
+    float radius_w = base_r * mode_scale;
+    float r_px = clamp((radius_w * ren.cam_pos.w) / view_depth, 0.55, 5.2);
+
+    int x0 = max(int(floor(fx - r_px)), 0);
+    int x1 = min(int(ceil(fx + r_px)) - 1, W - 1);
+    int y0 = max(int(floor(fy - r_px)), 0);
+    int y1 = min(int(ceil(fy + r_px)) - 1, H - 1);
+    if (x0 > x1 || y0 > y1) return;
+
+    float front_d = view_depth - radius_w;
+    float z_min = ren.depth_bounds.x;
+    float inv_span = ren.depth_bounds.z;
+    uint front_d16 = uint(round(clamp((front_d - z_min) * inv_span, 0.0, 1.0) * 65534.0));
+
+    // Fast 5-point convex Early-Z culler (collapses duplicate probes when x0==x1 or y0==y1)
+    int cx = clamp(int(fx), x0, x1);
+    int cy = clamp(int(fy), y0, y1);
+    uint d_max = raster_vis[uint(cy * W + cx)] >> 16u;
+    if (d_max <= front_d16) {
+        if (x0 != cx) d_max = max(d_max, raster_vis[uint(cy * W + x0)] >> 16u);
+        if (x1 != cx) d_max = max(d_max, raster_vis[uint(cy * W + x1)] >> 16u);
+        if (y0 != cy) d_max = max(d_max, raster_vis[uint(y0 * W + cx)] >> 16u);
+        if (y1 != cy) d_max = max(d_max, raster_vis[uint(y1 * W + cx)] >> 16u);
+    }
+    if (d_max <= front_d16) return;
+
+    float inv_r = 1.0 / r_px;
+
+    // Lazy FP16 vel_aux load ONLY for the ~5% visible particles
+    vec4 va = vec4(vel_aux[idx]);
+    float speed = length(va.xyz);
+    float local_p = va.w;
+    uint attr16 = packRasterAttr16(speed, foam, local_p);
+
+    for (int py = y0; py <= y1; ++py) {
+        float dy = (float(py) + 0.5 - fy) * inv_r;
+        float dy2 = dy * dy;
+        if (dy2 >= 1.0) continue;
+        uint row_off = uint(py * W);
+        for (int px = x0; px <= x1; ++px) {
+            float dx = (float(px) + 0.5 - fx) * inv_r;
+            float r2 = dx * dx + dy2;
+            if (r2 > 1.0) continue;
+
+            uint pidx = row_off + uint(px);
+            uint cur_d16 = raster_vis[pidx] >> 16u;
+            if (cur_d16 <= front_d16) continue;
+
+            float nz = sqrt(max(0.0, 1.0 - r2));
+            float sphere_d = view_depth - radius_w * nz;
+            uint d16 = uint(round(clamp((sphere_d - z_min) * inv_span, 0.0, 1.0) * 65534.0));
+
+            if (cur_d16 > d16) {
+                atomicMin(raster_vis[pidx], (d16 << 16u) | attr16);
+            }
+        }
+    }
+}

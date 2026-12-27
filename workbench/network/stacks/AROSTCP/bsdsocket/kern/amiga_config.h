@@ -58,6 +58,7 @@ enum var_type
 {
  VAR_FUNC = 1,		/* value is function pointer */
  VAR_LONG,		/* value is pointer to LONG */
+ VAR_ULONG,		/* value is pointer to u_long (64 bits on a 64-bit machine) */
  VAR_STRP,		/* value is pointer to string */
  VAR_FLAG,		/* LONG value is set once */
  VAR_INET,		/* struct sockaddr_in */

@@ -19,6 +19,11 @@ SET(CMAKE_FIND_ROOT_PATH @AROS_BUILDDIR@/bin/@aros_target_arch@-@aros_target_cpu
 SET(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 SET(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 SET(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+# Config mode find_package() defaults to searching outside the root path as
+# well, which on a cross build means a package of the host's can answer for
+# one of AROS's - quietly, since what it finds is a valid package. Confine it
+# like the headers and the libraries above.
+SET(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 SET(CMAKE_SYSTEM_PROCESSOR @aros_target_cpu@)
 SET(CMAKE_AR @aros_plain_ar@ CACHE FILEPATH "Archiver")
 

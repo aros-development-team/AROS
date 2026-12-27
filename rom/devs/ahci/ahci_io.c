@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2004-2023, The AROS Development Team. All rights reserved
+    Copyright (C) 2004-2026, The AROS Development Team. All rights reserved
 
     Desc:
 */
@@ -214,6 +214,7 @@ static BOOL ahci_handle_io(struct IORequest *io)
         TD_SEEK,
         TD_SEEK64,
         TD_WRITE64,
+        HD_SCSICMD,
         NSCMD_DEVICEQUERY,
         NSCMD_TD_FORMAT64,
         NSCMD_TD_READ64,

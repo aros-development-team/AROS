@@ -44,7 +44,7 @@ static void timer_ProcessTick(struct TimerBase *TimerBase, struct ExecBase *SysB
 {
     /* EClockUpdate() (ticks.c) owns the counter arithmetic. tb_ticks_total
      * is not kept here: ReadEClock() (readeclock.c) reads the counter. */
-    EClockUpdate(TimerBase);
+    TimerClockRead(TimerBase, TRUE, NULL, NULL);
 
     D(bug("[Timer] %s: Processing events.. \n", __func__));
 
@@ -113,6 +113,7 @@ static int Timer_Init(struct TimerBase *TimerBase)
         {
             TimerBase->tb_ExecLockBase = ExecLockBase;
             TimerBase->tb_ListLock = AllocLock();
+            TimerBase->tb_ClockLock = AllocLock();
         }
     }
 #endif

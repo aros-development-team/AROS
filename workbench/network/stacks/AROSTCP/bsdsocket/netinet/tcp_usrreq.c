@@ -364,7 +364,7 @@ struct mbuf *m, *nam, *control;
 
     case PRU_RCVOOB:
         if((so->so_oobmark == 0 &&
-                (so->so_state & SS_RCVATMARK) == 0) ||
+                (so->so_rcv.sb_flags & SB_RCVATMARK) == 0) ||
                 so->so_options & SO_OOBINLINE ||
                 tp->t_oobflags & TCPOOB_HADDATA) {
             error = EINVAL;
@@ -759,8 +759,12 @@ struct socket *so;
         if(error)
             return (error);
         /* the defaults grow as needed, until SO_SNDBUF/SO_RCVBUF */
+        SOCKBUF_LOCK(&so->so_snd);
         so->so_snd.sb_flags |= SB_AUTOSIZE;
+        SOCKBUF_UNLOCK(&so->so_snd);
+        SOCKBUF_LOCK(&so->so_rcv);
         so->so_rcv.sb_flags |= SB_AUTOSIZE;
+        SOCKBUF_UNLOCK(&so->so_rcv);
     }
     error = in_pcballoc(so, &tcbinfo);
     if(error)

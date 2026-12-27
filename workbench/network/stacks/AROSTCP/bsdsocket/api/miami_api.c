@@ -202,10 +202,10 @@ AROS_LH7(int, MiamiSysCtl,
         oldlen = (size_t)(ULONG)*oldlenp;
     nlen = (size_t)(ULONG)newlen;
 
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     error = kern_sysctl((int *)name, (u_int)namelen, oldp,
                         oldlenp ? &oldlen : NULL, newp, nlen);
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
 
     if(oldlenp)
         *oldlenp = (LONG)oldlen;
@@ -343,12 +343,12 @@ AROS_LH1(int, MiamiGetHardwareLen,
      * one that is not present -- has no hardware address and returns 0.
      */
     if(name != NULL) {
-        ObtainSemaphore(&syscall_semaphore);
+        api_lock();
         ifp = ifunit((char *)name);
         if(ifp != NULL &&
            (ifp->if_type == IFT_ETHER || ifp->if_type == IFT_IEEE80211))
             len = ifp->if_addrlen;
-        ReleaseSemaphore(&syscall_semaphore);
+        api_unlock();
     }
     return len;
 
@@ -550,7 +550,7 @@ AROS_LH1(LONG, sockatmark,
     /*
      * POSIX.1g sockatmark(): return 1 if the socket's read pointer is at
      * the out-of-band mark, 0 if not, -1 (errno EBADF) for a bad descriptor.
-     * This is the state the SIOCATMARK ioctl reports (SS_RCVATMARK, kept by
+     * This is the state the SIOCATMARK ioctl reports (SB_RCVATMARK, kept by
      * the TCP input and receive paths).  The descriptor is resolved in the
      * SocketBase miami.library holds (SocketBase == MiamiBase->_SocketBase),
      * as with every fd-based Miami call.
@@ -566,7 +566,7 @@ AROS_LH1(LONG, sockatmark,
         writeErrnoValue(SocketBase, EBADF);
         return -1;
     }
-    atmark = (so->so_state & SS_RCVATMARK) != 0;
+    atmark = (so->so_rcv.sb_flags & SB_RCVATMARK) != 0;
     ReleaseSyscallSemaphore(SocketBase);
 
     return atmark;

@@ -21,7 +21,8 @@ SlideSwitch.mcc/MUIA_Numeric_Reverse
    The selected half contains the thumb. Off is marked with "O" and uses
    MPEN_BACKGROUND. On is marked with "I" and uses MPEN_FILL. The label uses
    MPEN_TEXT. The default appearance uses MUII_SliderBack, MUIV_Font_Knob and
-   MUIV_Frame_Slider.
+   MUIV_Frame_Slider. The object is in the window's cycle chain by default;
+   pass MUIA_CycleChain, FALSE to keep it out.
 
    Click either half to select its state. Dragging changes the state when the
    pointer crosses the switch midpoint. Shift-click does not start a drag or

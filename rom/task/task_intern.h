@@ -35,8 +35,6 @@
 #endif
 #endif
 
-#define ETASK_RSVD_SLOTID       1
-
 /* Puddle size, in slots. Must be at least 1 */
 #define TASKSTORAGEPUDDLE       16
 
@@ -87,8 +85,6 @@ struct TaskListPrivate
     struct List                 *tlp_Tasks;
     struct TaskListEntry        *tlp_Next;
 };
-
-#define __TS_FIRSTSLOT 0
 
 struct TaskStorageFreeSlot
 {

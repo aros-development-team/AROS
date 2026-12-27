@@ -27,23 +27,17 @@
  * signal, sleeping waits for it, waking sends it. A wakeup that arrives
  * between the check and the sleep is latched in the signal mask, so it is
  * not lost.
+ *
+ * The signal is the task's only while it is marked or asleep: it is
+ * allocated on marking (or on entering a sleep) and freed when the sleep
+ * returns or the task is marked running again, as Linux has the task
+ * running once schedule() returns. A waker reads and signals the bit under
+ * the same lock the sleeper frees it under, so a late wakeup never reaches
+ * a bit the task has since given to something else.
  */
 
 extern struct Device *TimerBase;
 extern struct timerequest *compat_timer_template(void);
-
-static ULONG current_wake_sig(void)
-{
-    struct task_struct *ts = compat_current();
-
-    return ts ? ts->wake_sig : SIGF_SINGLE;
-}
-
-void __set_current_state(long state)
-{
-    if (state != TASK_RUNNING)
-        SetSignal(0, current_wake_sig());
-}
 
 /*
  * One record per exec task, made on first use and kept for the life of the
@@ -53,21 +47,75 @@ static LIST_HEAD(task_records);
 static raw_spinlock_t task_records_lock;
 static int next_pid = 1;
 
+/* The task's wake signal, allocated if it has none */
+static ULONG wake_mark(struct task_struct *ts)
+{
+    unsigned long flags;
+    BYTE sig;
+
+    if (!ts)
+        return SIGF_SINGLE;
+    if (!ts->wake_sig) {
+        sig = AllocSignal(-1);
+        raw_spin_lock_irqsave(&task_records_lock, flags);
+        ts->wake_sig = (sig >= 0) ? (1UL << sig) : SIGF_SINGLE;
+        /* a wakeup that came while it had no signal is owed to this sleep */
+        if (ts->wake_pending) {
+            ts->wake_pending = FALSE;
+            SetSignal(ts->wake_sig, ts->wake_sig);
+        }
+        raw_spin_unlock_irqrestore(&task_records_lock, flags);
+    }
+    return ts->wake_sig;
+}
+
+/* Give the wake signal back: the task is running */
+static void wake_drop(struct task_struct *ts)
+{
+    unsigned long flags;
+    ULONG sig;
+
+    if (!ts)
+        return;
+    raw_spin_lock_irqsave(&task_records_lock, flags);
+    sig = ts->wake_sig;
+    ts->wake_sig = 0;
+    if (sig && sig != SIGF_SINGLE) {
+        /* a wakeup received but not yet slept on stays owed */
+        if (SetSignal(0, sig) & sig)
+            ts->wake_pending = TRUE;
+        FreeSignal(__builtin_ctzl(sig));
+    }
+    raw_spin_unlock_irqrestore(&task_records_lock, flags);
+}
+
+void __set_current_state(long state)
+{
+    struct task_struct *ts = compat_current();
+
+    if (state != TASK_RUNNING) {
+        if (ts)
+            ts->wake_pending = FALSE;
+        SetSignal(0, wake_mark(ts));
+    } else
+        wake_drop(ts);
+}
+
 struct task_struct *compat_current(void)
 {
     struct Task *task = FindTask(NULL);
     struct task_struct *ts;
     unsigned long flags;
-    BYTE sig;
 
     raw_spin_lock_irqsave(&task_records_lock, flags);
     list_for_each_entry(ts, &task_records, node) {
         if (ts->task == task) {
-            raw_spin_unlock_irqrestore(&task_records_lock, flags);
-            if (ts->wake_sig != SIGF_SINGLE && !(task->tc_SigAlloc & ts->wake_sig)) {
-                sig = AllocSignal(-1);
-                ts->wake_sig = (sig >= 0) ? (1UL << sig) : SIGF_SINGLE;
+            /* a record of an earlier task at the same address: its bit is not this task's */
+            if (ts->wake_sig && ts->wake_sig != SIGF_SINGLE && !(task->tc_SigAlloc & ts->wake_sig)) {
+                ts->wake_sig = 0;
+                ts->wake_pending = FALSE;
             }
+            raw_spin_unlock_irqrestore(&task_records_lock, flags);
             return ts;
         }
     }
@@ -77,8 +125,6 @@ struct task_struct *compat_current(void)
     if (!ts)
         return NULL;
     ts->task = task;
-    sig = AllocSignal(-1);
-    ts->wake_sig = (sig >= 0) ? (1UL << sig) : SIGF_SINGLE;
     ts->group_leader = ts;
     if (task->tc_Node.ln_Name)
         strscpy(ts->comm, task->tc_Node.ln_Name, sizeof(ts->comm));
@@ -91,13 +137,23 @@ struct task_struct *compat_current(void)
 
 int wake_up_process(struct task_struct *p)
 {
-    Signal(p->task, p->wake_sig);
+    unsigned long flags;
+
+    raw_spin_lock_irqsave(&task_records_lock, flags);
+    if (p->wake_sig)
+        Signal(p->task, p->wake_sig);
+    else
+        p->wake_pending = TRUE;
+    raw_spin_unlock_irqrestore(&task_records_lock, flags);
     return 1;
 }
 
 void schedule(void)
 {
-    Wait(current_wake_sig());
+    struct task_struct *ts = compat_current();
+
+    Wait(wake_mark(ts));
+    wake_drop(ts);
 }
 
 /*
@@ -107,8 +163,10 @@ void schedule(void)
  * one. Returns the microseconds left when woken early, 0 when the time
  * ran out.
  */
+
 unsigned long compat_sleep_usecs(unsigned long usecs)
 {
+    struct task_struct *ts = compat_current();
     struct timerequest req;
     struct MsgPort port;
     ULONG sigs, wake;
@@ -116,9 +174,10 @@ unsigned long compat_sleep_usecs(unsigned long usecs)
 
     if (!usecs)
         return 0;
-    wake = current_wake_sig();
+    wake = wake_mark(ts);
     if (!TimerBase) {
         Wait(wake);
+        wake_drop(ts);
         return usecs;
     }
 
@@ -132,6 +191,7 @@ unsigned long compat_sleep_usecs(unsigned long usecs)
     NEWLIST(&port.mp_MsgList);
     if (port.mp_SigBit == (UBYTE)-1) {
         Wait(wake);
+        wake_drop(ts);
         return usecs;
     }
 
@@ -149,6 +209,7 @@ unsigned long compat_sleep_usecs(unsigned long usecs)
         AbortIO((struct IORequest *)&req);
     WaitIO((struct IORequest *)&req);
     FreeSignal(port.mp_SigBit);
+    wake_drop(ts);
 
     if (sigs & wake) {
         s64 spent = (ktime_get() - start) / NSEC_PER_USEC;
@@ -165,8 +226,11 @@ signed long schedule_timeout(signed long timeout)
         schedule();
         return timeout;
     }
-    if (timeout <= 0)
+    if (timeout <= 0) {
+        /* no sleep: running again, as after one */
+        __set_current_state(TASK_RUNNING);
         return 0;
+    }
 
     left = compat_sleep_usecs(jiffies_to_usecs(timeout));
     return left ? (signed long)(usecs_to_jiffies(left) ?: 1) : 0;
@@ -331,6 +395,7 @@ void finish_wait(struct wait_queue_head *wq_head, struct wait_queue_entry *wq_en
 {
     unsigned long flags;
 
+    __set_current_state(TASK_RUNNING);
     spin_lock_irqsave(&wq_head->lock, flags);
     if (!list_empty(&wq_entry->entry))
         list_del_init(&wq_entry->entry);
@@ -342,6 +407,7 @@ long wait_woken(struct wait_queue_entry *wq_entry, unsigned mode, long timeout)
     __set_current_state(mode);
     if (!(wq_entry->flags & WQ_FLAG_WOKEN))
         timeout = schedule_timeout(timeout);
+    __set_current_state(TASK_RUNNING);
     wq_entry->flags &= ~WQ_FLAG_WOKEN;
     return timeout;
 }

@@ -19,14 +19,17 @@ struct HunkRelocList
     ULONG                 *offsets;
     ULONG                  noffsets, ocap;
     BOOL                   lost;
+    ULONG                 *memreq;
+    ULONG                  nmem;
 };
 
-/* segdata node of a SEGTYPE_HUNK seglist; the groups and offsets follow it
-   in the same allocation, so UnLoadSeg() frees them with the node */
+/* segdata node of a SEGTYPE_HUNK seglist. The groups, offsets and
+   requirements follow it in the same allocation and are freed with it. */
 struct HunkSegNode
 {
     struct Node             hsn_Node;
     struct HunkRelocTable   hsn_Relocs;
+    struct HunkMemTable     hsn_Memory;
 };
 #endif
 

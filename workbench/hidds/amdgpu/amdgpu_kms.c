@@ -24,12 +24,14 @@
 #include <uapi/drm/drm_fourcc.h>
 
 /* drm-aros/drm_drv.c */
-struct pci_dev *amdgpu_aros_findcard(void);
+int amdgpu_aros_findcards(void);
+int amdgpu_aros_card_count(void);
+const char *amdgpu_aros_card_busid(int card);
 int amdgpu_aros_init(void);
 void amdgpu_aros_reset(void);
 /* drm-aros/amdgpu_aros.c */
-BOOL amdgpu_aros_has_3d(void);
-BOOL amdgpu_aros_has_mob(void);
+BOOL amdgpu_aros_has_3d(int card);
+BOOL amdgpu_aros_has_mob(int card);
 
 #define LOCK_KMS(kms)   ObtainSemaphore(&(kms)->lock)
 #define UNLOCK_KMS(kms) ReleaseSemaphore(&(kms)->lock)
@@ -602,7 +604,7 @@ BOOL Amdgpu_KMS_Init(struct Amdgpu_KMS *kms)
      * Once the card is found the driver's helper tasks are running and
      * the module must stay resident; the caller learns that from 'started'.
      */
-    if (!amdgpu_aros_findcard())
+    if (!amdgpu_aros_findcards())
         return FALSE;
     kms->started = TRUE;
     if (amdgpu_aros_init() != 0)
@@ -611,18 +613,36 @@ BOOL Amdgpu_KMS_Init(struct Amdgpu_KMS *kms)
         return FALSE;
     }
 
-    kms->fd = drmOpen(NULL, NULL);
-    if (kms->fd < 0)
+    /* the first card that came up and has a display connected: with a
+       second card in the machine the monitor may be on either */
+    kms->fd = -1;
+    for (kms->card = 0; kms->card < amdgpu_aros_card_count(); kms->card++)
     {
-        bug("[Amdgpu:KMS] %s: drmOpen failed (%d)\n", __func__, kms->fd);
-        return FALSE;
+        if (!amdgpu_aros_has_3d(kms->card))
+            continue;
+
+        kms->fd = drmOpen(NULL, amdgpu_aros_card_busid(kms->card));
+        if (kms->fd < 0)
+        {
+            bug("[Amdgpu:KMS] %s: drmOpen failed (%d)\n", __func__, kms->fd);
+            continue;
+        }
+        if (Amdgpu_KMS_SelectDisplay(kms))
+            break;
+
+        if (kms->connector)
+            drmModeFreeConnector(kms->connector);
+        kms->connector = NULL;
+        kms->crtc_id = 0;
+        kms->max_width = kms->max_height = 0;
+        drmClose(kms->fd);
+        kms->fd = -1;
     }
-
-    if (!Amdgpu_KMS_SelectDisplay(kms))
+    if (kms->fd < 0)
         return FALSE;
 
-    kms->has3d = amdgpu_aros_has_3d();
-    kms->cursor_ok = amdgpu_aros_has_mob();
+    kms->has3d = amdgpu_aros_has_3d(kms->card);
+    kms->cursor_ok = amdgpu_aros_has_mob(kms->card);
 
     kms->render_task = NewCreateTask(TASKTAG_PC,    Amdgpu_KMS_RenderTask,
                                      TASKTAG_NAME,  "Amdgpu Render Task",

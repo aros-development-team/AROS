@@ -76,6 +76,13 @@ struct PosixCIntBase {
        for descriptor lookups; it is self for an ordinary Process/CLI child.
        Resolved through __fd_owner() / FD_ARRAY() / FD_SLOTS() / FD_POOL(). */
     struct PosixCIntBase *fd_owner;
+    /* While a Task that called vfork() runs as the child (see __vfork.c),
+       that Task alone uses the child's descriptor table, fd_pretend_owner.
+       The other Tasks of the program share this base and keep using
+       fd_owner: a thread that reads meanwhile must not find its descriptor
+       missing from the child's table. */
+    struct Task *fd_pretend_task;
+    struct PosixCIntBase *fd_pretend_owner;
     int fd_slots;
     struct _fdesc **fd_array;
     /* Serialises fd_array/fd_slots access. The descriptor table is shared
@@ -133,6 +140,8 @@ struct PosixCIntBase {
        they are given a NULL mbstate_t pointer */
     mbstate_t mbs_mbsnrtowcs;
     mbstate_t mbs_wcsnrtombs;
+
+    size_t upath_size;
 };
 
 /* flags; values of flags are power of two so they can be ORed together */

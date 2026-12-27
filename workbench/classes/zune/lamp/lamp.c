@@ -183,20 +183,21 @@ static void lamp_draw_led(Object *obj, const struct Lamp_DATA *data, ULONG size)
     }
 }
 
-// Lamp default colors
+// Lamp default colors: the default settings of Lamp.mcc in MUI 5, twelve
+// different colors
 const static ULONG defaultcolors[][3] =
 {
     {0x00000000, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_Off
     {0x00000000, 0xffffffff, 0x00000000}, // MUIV_Lamp_Color_Ok
-    {0x80808080, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_Warning
-    {0xc0c0c0c0, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_Error
+    {0xe0e0e0e0, 0x40404040, 0x40404040}, // MUIV_Lamp_Color_Warning
+    {0xb4b4b4b4, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_Error
     {0xffffffff, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_FatalError
-    {0x00000000, 0xc0c0c0c0, 0x00000000}, // MUIV_Lamp_Color_Processing
-    {0xc0c0c0c0, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_LookingUp
-    {0xffffffff, 0x00000000, 0x00000000}, // MUIV_Lamp_Color_Connecting
-    {0xffffffff, 0xffffffff, 0x00000000}, // MUIV_Lamp_Color_SendingData
-    {0x00000000, 0x00000000, 0xffffffff}, // MUIV_Lamp_Color_ReceivingData
-    {0x00000000, 0x00000000, 0xffffffff}, // MUIV_Lamp_Color_LoadingData
+    {0xc3c3c3c3, 0x85858585, 0x54545454}, // MUIV_Lamp_Color_Processing
+    {0xffffffff, 0xa9a9a9a9, 0x97979797}, // MUIV_Lamp_Color_LookingUp
+    {0xffffffff, 0x7a7a7a7a, 0x00000000}, // MUIV_Lamp_Color_Connecting
+    {0xffffffff, 0x00000000, 0xffffffff}, // MUIV_Lamp_Color_SendingData
+    {0x00000000, 0x6e6e6e6e, 0xbbbbbbbb}, // MUIV_Lamp_Color_ReceivingData
+    {0x5a5a5a5a, 0xaaaaaaaa, 0xb7b7b7b7}, // MUIV_Lamp_Color_LoadingData
     {0xffffffff, 0xffffffff, 0x00000000}, // MUIV_Lamp_Color_SavingData
 };
 
@@ -724,10 +725,9 @@ IPTR Lamp__MUIM_Draw(struct IClass *cl, Object *obj, struct MUIP_Draw *msg)
     }
     else
     {
-        LONG right = _mleft(obj) + (LONG)size;
-        LONG bottom = _mtop(obj) + (LONG)size;
-        if (right > _mright(obj)) right = _mright(obj);
-        if (bottom > _mbottom(obj)) bottom = _bottom(obj);
+        /* size is already limited to the inner width and height */
+        LONG right = _mleft(obj) + (LONG)size - 1;
+        LONG bottom = _mtop(obj) + (LONG)size - 1;
         if (data->lmp_PenNr != -1)
         {
             if (data->lmp_PenChangedOld == PCH_NEWSPEC)

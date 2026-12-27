@@ -30,6 +30,8 @@
  */
 
 #include <aros/symbolsets.h>
+#include <exec/memory.h>
+#include <proto/exec.h>
 #include <sys/param.h>
 #include <errno.h>
 #include <stdint.h>
@@ -198,7 +200,7 @@ static struct __random_state *get_random_state(void)
 static void free_random_state(struct PosixCIntBase *PosixCIntBase)
 {
     if (PosixCIntBase->rs) {
-        free(PosixCIntBase->rs);
+        FreeVec(PosixCIntBase->rs);
         PosixCIntBase->rs = NULL;
     }
 }
@@ -557,5 +559,8 @@ allocatestate(unsigned type)
 		type = (MAX_TYPES - 1);
 
 	asize = sizeof(struct __random_state) + (size_t)breaks[type];
-	return (malloc(asize));
+	/* Not malloc(): the state lives as long as the posixc base, which can
+	   outlive the program whose C library pool malloc() would use (a library
+	   with "rellib posixc" first loaded by the program keeps the base). */
+	return (AllocVec(asize, MEMF_ANY));
 }

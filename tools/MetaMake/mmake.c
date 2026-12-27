@@ -21,6 +21,11 @@ Boston, MA 02111-1307, USA.  */
 
 //#define DEBUG_MMAKE
 
+#ifdef __AROS__
+/* for setenv() and unsetenv() */
+#   define _GNU_SOURCE
+#endif
+
 #include "config.h"
 
 #ifndef PACKAGE_VERSION

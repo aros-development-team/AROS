@@ -1,2 +1,15 @@
 TYPE  = TOOL
 STACK = 8192
+TOOLTYPE = "(CLIPUNIT=<clipboard unit number>)"
+TOOLTYPE = "(CLIPBOARD)"
+TOOLTYPE = "(SCREEN)"
+TOOLTYPE = "(PUBSCREEN=<public screen name>)"
+TOOLTYPE = "(FONTSIZE=<font size>)"
+TOOLTYPE = "(FONTNAME=<font name>)"
+TOOLTYPE = "(BACKDROP)"
+TOOLTYPE = "(WINDOW)"
+TOOLTYPE = "(BOOKMARK)"
+TOOLTYPE = "(WINDOWLEFT=<left edge>)"
+TOOLTYPE = "(WINDOWTOP=<top edge>)"
+TOOLTYPE = "(WINDOWWIDTH=<width>)"
+TOOLTYPE = "(WINDOWHEIGHT=<height>)"

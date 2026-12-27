@@ -24,6 +24,7 @@ FILES := \
     fread \
     fstest \
     getenv \
+    getvarclose \
     hunkalignment \
     inhibit \
     isinteractive \
@@ -36,6 +37,7 @@ FILES := \
     namefromfh \
     nil \
     notify \
+    oldfilewrite \
     openfromlock \
     output \
     r \

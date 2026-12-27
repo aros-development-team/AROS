@@ -1,0 +1,14 @@
+include $(SRCDIR)/config/aros.cfg
+
+#MM- workbench-hidds : hidd-pwm
+
+INCLUDE_FILES := $(call WILDCARD, include/*.h)
+%copy_includes path=hidd dir=include
+
+USER_LDFLAGS := -static
+
+%build_module mmake=hidd-pwm \
+    modname=pwm modtype=hidd \
+    files="pwmclass"
+
+%common

@@ -17,7 +17,7 @@ workbench-libs-vhi-includes: $(GENDIR)/$(CURDIR)/.includes-generated
 $(GENDIR)/$(CURDIR):
 	%mkdir_q dir="$@"
 
-$(GENDIR)/$(CURDIR)/.includes-generated : $(GENMODULE) | $(GENDIR)/$(CURDIR)
+$(GENDIR)/$(CURDIR)/.includes-generated : $(GENMODULE) $(SRCDIR)/$(CURDIR)/vhi.conf | $(GENDIR)/$(CURDIR)
 	@$(ECHO) "Generating VHI Driver API headers..."
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/vhi.conf -d $(GENDIR)/include writeincludes vhi library
 	@$(GENMODULE) -c $(SRCDIR)/$(CURDIR)/vhi.conf -d $(AROS_INCLUDES) writeincludes vhi library

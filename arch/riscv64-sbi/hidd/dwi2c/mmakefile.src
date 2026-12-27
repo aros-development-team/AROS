@@ -1,36 +1,22 @@
 include $(SRCDIR)/config/aros.cfg
 
 #
-# i2c bus driver for the DesignWare controller, for machines described
-# by a device tree.
+# dwi2c.hidd on riscv64-sbi: the controllers and their pads come from the
+# device tree. The rest of the driver is in rom/hidds/dwi2c.
 #
-# The controller does the signalling itself, so this subclasses
-# hidd.i2c and replaces its transaction methods rather than its bit
-# level ones. Clients reach a chip on the bus the ordinary way, through
-# hidd.i2c.device; see <hidd/dwi2c.h>.
-#
-
-FILES := dwi2c_init dwi2c_class dwi2c_hw dp1000_pinctrl
-
-INCLUDE_FILES := dwi2c.h
 
 USER_CPPFLAGS := \
                -D__OOP_NOLIBBASE__ \
                -D__OOP_NOATTRBASES__ \
                -D__OOP_NOMETHODBASES__
 
-USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+USER_INCLUDES := -I$(SRCDIR)/rom/hidds/dwi2c -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
 
-# A kickstart module cannot auto-open stdc.library, so anything it needs
-# from libc has to come from the static one at link time
-USER_LDFLAGS := -static
+#MM kernel-hidd-dwi2c-sbi : linklibs-fdt
 
-%copy_includes path=hidd
-
-#MM kernel-hidd-dwi2c : linklibs-fdt
-
-%build_module mmake=kernel-hidd-dwi2c \
-    modname=dwi2c modtype=hidd \
-    files=$(FILES) uselibs="fdt"
+%build_archspecific \
+    mainmmake=kernel-hidd-dwi2c maindir=rom/hidds/dwi2c \
+    arch=sbi modname=dwi2c \
+    files="dwi2c_init dp1000_pinctrl"
 
 %common

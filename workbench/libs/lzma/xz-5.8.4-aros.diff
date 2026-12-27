@@ -16,3 +16,102 @@ diff -ruN xz-5.8.4/src/liblzma/check/crc64_fast.c xz-5.8.4.aros/src/liblzma/chec
  #ifdef WORDS_BIGENDIAN
  #	define A1(x) ((x) >> 56)
  #else
+diff -ruN xz-5.8.4/src/xz/file_io.c xz-5.8.4.aros/src/xz/file_io.c
+--- xz-5.8.4/src/xz/file_io.c	2026-12-24 23:52:16.503520140 +0000
++++ xz-5.8.4.aros/src/xz/file_io.c	2026-12-25 00:00:28.867063578 +0000
+@@ -16,7 +16,62 @@
+ #ifdef TUKLIB_DOSLIKE
+ #	include <io.h>
+ #else
+-#	include <poll.h>
++#	ifdef __AROS__
++// AROS has no poll(): the two descriptors that io_wait() watches are
++// handed to select().
++#		include <sys/select.h>
++struct pollfd {
++	int fd;
++	short events;
++	short revents;
++};
++#		define POLLIN 0x01
++#		define POLLOUT 0x04
++
++static int
++poll(struct pollfd *pfd, size_t count, int timeout)
++{
++	fd_set readfds;
++	fd_set writefds;
++	struct timeval tv;
++	int maxfd = -1;
++
++	FD_ZERO(&readfds);
++	FD_ZERO(&writefds);
++
++	for (size_t i = 0; i < count; ++i) {
++		pfd[i].revents = 0;
++		if (pfd[i].events & POLLIN)
++			FD_SET(pfd[i].fd, &readfds);
++		if (pfd[i].events & POLLOUT)
++			FD_SET(pfd[i].fd, &writefds);
++		if (pfd[i].fd > maxfd)
++			maxfd = pfd[i].fd;
++	}
++
++	tv.tv_sec = timeout / 1000;
++	tv.tv_usec = (timeout % 1000) * 1000;
++
++	const int ret = select(maxfd + 1, &readfds, &writefds, NULL,
++			timeout < 0 ? NULL : &tv);
++	if (ret <= 0)
++		return ret;
++
++	int ready = 0;
++	for (size_t i = 0; i < count; ++i) {
++		if (FD_ISSET(pfd[i].fd, &readfds))
++			pfd[i].revents |= POLLIN;
++		if (FD_ISSET(pfd[i].fd, &writefds))
++			pfd[i].revents |= POLLOUT;
++		if (pfd[i].revents != 0)
++			++ready;
++	}
++
++	return ready;
++}
++#	else
++#		include <poll.h>
++#	endif
+ #	include <libgen.h>
+ static bool warn_fchown;
+ #endif
+@@ -146,6 +201,9 @@
+ 		message_fatal(_("Error creating a pipe: %s"),
+ 				strerror(errno));
+ 
++#ifndef __AROS__
++	// AROS pipes cannot be switched to non-blocking mode. The pipe is
++	// only written to by the signal handler and watched by io_wait().
+ 	// Make both ends of the pipe non-blocking.
+ 	for (unsigned i = 0; i < 2; ++i) {
+ 		int flags = fcntl(user_abort_pipe[i], F_GETFL);
+@@ -155,6 +213,7 @@
+ 					strerror(errno));
+ 	}
+ #endif
++#endif
+ 
+ #ifdef __DJGPP__
+ 	// Avoid doing useless things when statting files.
+diff -ruN xz-5.8.4/src/xz/private.h xz-5.8.4.aros/src/xz/private.h
+--- xz-5.8.4/src/xz/private.h	2026-12-24 23:52:16.503711740 +0000
++++ xz-5.8.4.aros/src/xz/private.h	2026-12-24 23:52:16.505583940 +0000
+@@ -18,6 +18,10 @@
+ #include <sys/stat.h>
+ #include <errno.h>
+ #include <signal.h>
++#ifdef __AROS__
++// AROS has no alarm(): the progress indicator polls the clock instead.
++#	undef SIGALRM
++#endif
+ #include <locale.h>
+ #include <stdio.h>
+ 

@@ -1,0 +1,13 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+# Platform home for the rp2350-riscv target: the Raspberry Pi RP2350's
+# Hazard3 core 0 (RV32IMAC + Zba/Zbb/Zbs/Zbkb/Zcb/Zcmp, no F), booted by
+# the chip's ROM from flash, the kernel running in M-mode with no MMU.
+
+# Built without the A extension (configure): libriscvatomic, which the
+# toolchain's default link and the kernel's own link take, is built with
+# the core linklibs.
+#MM- core-linklibs-riscvatomic-rp2350 : linklibs-riscvatomic
+
+%common

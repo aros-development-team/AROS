@@ -22,6 +22,11 @@
 #   libelf; nv_cubin_stub.c stands in, the extension that uses it is
 #   experimental and off.
 #
+#   Since 26.3 NVK's video decode is a Rust crate (nvk_rs) the C driver
+#   calls through nvk_rust.h. Video is experimental and off, so
+#   nvk_rs_stub.c answers those calls instead; nvk_rust.h is still
+#   written by cbindgen from the crate, so the prototypes follow it.
+#
 #   The entrypoint tables reference the nvk_*/wsi_*/vk_common_* functions
 #   weakly, so the module links this archive, libvulkan_wsi and
 #   libvulkan_runtime with --whole-archive, as meson's link_whole does.
@@ -62,6 +67,7 @@ NVK_SOURCES := \
     $(NVK_SRCDIR)/nvk_cmd_indirect \
     $(NVK_SRCDIR)/nvk_cmd_meta \
     $(NVK_SRCDIR)/nvk_cmd_pool \
+    $(NVK_SRCDIR)/nvk_cmd_video \
     $(NVK_SRCDIR)/nvk_cubin \
     $(NVK_SRCDIR)/nvk_descriptor_set \
     $(NVK_SRCDIR)/nvk_descriptor_set_layout \
@@ -88,6 +94,7 @@ NVK_SOURCES := \
     $(NVK_SRCDIR)/nvk_sampler \
     $(NVK_SRCDIR)/nvk_shader \
     $(NVK_SRCDIR)/nvk_upload_queue \
+    $(NVK_SRCDIR)/nvk_video_session \
     $(NVK_SRCDIR)/nvk_wsi \
     $(NVK_SRCDIR)/layers/nvk_app_workarounds \
     $(NVK_SRCDIR)/nvkmd/nouveau/nvkmd_nouveau_ctx \
@@ -134,7 +141,8 @@ NVK_RUNTIME_SOURCES := \
 
 NVK_AROS_SOURCES := \
     $(SRCDIR)/$(CURDIR)/nvk_drm \
-    $(SRCDIR)/$(CURDIR)/nvkcl
+    $(SRCDIR)/$(CURDIR)/nvkcl \
+    $(SRCDIR)/$(CURDIR)/nvk_rs_stub
 
 NVK_GEN_SOURCES := \
     $(NVK_GENDIR)/nvk_entrypoints \
@@ -252,7 +260,14 @@ $(NV_PUSH_GENERATED) &: $(SRCDIR)/$(CURDIR)/gen-nv-push.sh $(NVH_SRCDIR)/meson.b
 	$(Q)$(SHELL) $(SRCDIR)/$(CURDIR)/gen-nv-push.sh $(NVH_SRCDIR) $(NVH_GENDIR) "$(PYTHON)" \
 	|| ($(RM) $(NV_PUSH_GENERATED); false)
 
-#MM
-mesa3d-nvk-generate : $(NVK_PY_GENERATED) $(NV_PUSH_GENERATED)
+# nvk_rust.h: the C prototypes of nvk_rs, which nvk_rs_stub.c implements
+$(NVK_GENDIR)/nvk_rust.h : $(NVK_SRCDIR)/rust/cbindgen.toml $(wildcard $(NVK_SRCDIR)/rust/*.rs $(NVK_SRCDIR)/rust/*/*.rs $(NVK_SRCDIR)/rust/*/*/*.rs)
+	%mkdir_q dir="$(NVK_GENDIR)"
+	$(Q)$(ECHO) "Generating nvk_rust.h"
+	$(Q)$(HOST_CBINDGEN) -q --config $(NVK_SRCDIR)/rust/cbindgen.toml --lang c --output $@ -- $(NVK_SRCDIR)/rust/lib.rs \
+	|| ($(RM) $@; false)
+
+#MM mesa3d-nvk-generate : tools-crosstools-rust-cbindgen
+mesa3d-nvk-generate : $(NVK_PY_GENERATED) $(NV_PUSH_GENERATED) $(NVK_GENDIR)/nvk_rust.h
 
 %common

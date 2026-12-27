@@ -1,0 +1,86 @@
+--- a/src/sftpserver.c
++++ b/src/sftpserver.c
+@@ -57,6 +57,7 @@
+ #include "libssh/misc.h"
+
+ #define SFTP_HANDLES 256
++#define SFTP_MAX_PACKET_SIZE (256 * 1024)
+
+ #define MAX_ENTRIES_NUM_IN_PACKET 50
+ #define MAX_LONG_NAME_LEN 350
+@@ -2363,22 +2364,43 @@
+         return SSH_ERROR;
+     }
+     sftp = *sftpp;
++
++    /* After a framing error closed the channel, libssh still delivers the
++     * data the client pipelined behind the bad packet. Discard it instead
++     * of serving requests on a closed channel. */
++    if (ssh_channel_is_closed(sftp->channel)) {
++        return (int)len;
++    }
+
+     do {
++        uint32_t packet_len;
++        uint32_t packet_bytes;
+         int decode_len;
+
+-        /* A packet not yet complete waits for the rest: report what was
+-         * consumed so far, so the channel does not hand the packets
+-         * already served back in again */
+-        if (undecoded_len < sizeof(uint32_t) ||
+-            PULL_BE_U32(data, 0) > undecoded_len - sizeof(uint32_t)) {
++        /* Reject invalid lengths before treating a packet as incomplete.
++         * OpenSSH's maximum SFTP packet length is 256 KiB. On errors, return
++         * the complete prefix already handled: SSH_ERROR tells libssh that
++         * nothing was consumed and would cause those packets to be replayed. */
++        if (undecoded_len < sizeof(uint32_t)) {
++            return (int)(len - undecoded_len);
++        }
++
++        packet_len = PULL_BE_U32(data, 0);
++        if (packet_len == 0 || packet_len > SFTP_MAX_PACKET_SIZE) {
++            SSH_LOG(SSH_LOG_WARNING, "invalid SFTP packet length: %" PRIu32,
++                    packet_len);
++            goto close_channel;
++        }
++        if (packet_len > undecoded_len - sizeof(uint32_t)) {
+             return (int)(len - undecoded_len);
+         }
+
++        packet_bytes = packet_len + (uint32_t)sizeof(uint32_t);
+         decode_len =
+             sftp_decode_channel_data_to_packet(sftp, data, undecoded_len);
+-        if (decode_len == SSH_ERROR) {
+-            return SSH_ERROR;
++        if (decode_len != (int)packet_bytes) {
++            SSH_LOG(SSH_LOG_WARNING, "failed to decode SFTP packet");
++            goto close_channel;
+         }
+
+         msg = sftp_get_client_message_from_packet(sftp);
+@@ -2386,10 +2408,9 @@
+         sftp_client_message_free(msg);
+         if (rc != SSH_OK) {
+             SSH_LOG(SSH_LOG_PROTOCOL, "process sftp failed!");
+-            ssh_channel_send_eof(sftp->channel);
+-            ssh_channel_close(sftp->channel);
+             // Leave freeing resources on caller
+-            return rc;
++            undecoded_len -= packet_bytes;
++            goto close_channel;
+         }
+
+         undecoded_len -= decode_len;
+@@ -2397,6 +2418,11 @@
+     } while (undecoded_len > 0);
+
+     return len;
++
++close_channel:
++    ssh_channel_send_eof(sftp->channel);
++    ssh_channel_close(sftp->channel);
++    return (int)(len - undecoded_len);
+ }
+ #else
+ /* Not available on Windows for now */

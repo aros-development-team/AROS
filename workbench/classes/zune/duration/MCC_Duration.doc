@@ -1,0 +1,69 @@
+TABLE OF CONTENTS
+
+Duration.mcc/Duration.mcc
+Duration.mcc/MUIA_Numeric_Value
+Duration.mcc/MUIA_Numeric_Default
+Duration.mcc/MUIA_Numeric_Min
+Duration.mcc/MUIA_Numeric_Max
+Duration.mcc/MUIM_Numeric_Stringify
+Duration.mcc/MUIM_Numeric_SetDefault
+Duration.mcc/Duration.mcc
+
+   Duration.mcc is a passive Zune display derived from Area.mui. It shows
+   elapsed or remaining time supplied by the application in seconds. The
+   format is HH:MM:SS below one day and D HH:MM:SS otherwise. The hour field
+   is the hour within the day. There is no timer or input handling of its own.
+
+   #include <zune/duration.h>
+
+   Object *duration = MUI_NewObject(MUIC_Duration,
+       MUIA_Numeric_Value, 207, TAG_DONE);
+
+   The application can update the duration with an ordinary set() call.
+   Layout reserves room for the full range with the current font. The object
+   can expand horizontally, retains its single-line height and centers text
+   within its inner area. Area owns its appearance.
+
+   The class implements only the Numeric interfaces listed in this document.
+   It is not a Numeric.mui subclass and does not implement scale conversion,
+   numeric input, custom numeric format strings, or Numeric persistence.
+Duration.mcc/MUIA_Numeric_Value
+
+   MUIA_Numeric_Value -- [ISG], LONG
+
+   Current duration in seconds. Negative values become zero. An explicit
+   Value overrides Default at construction. Observe changes using normal
+   Zune notifications. Setting the same normalized value is suppressed.
+   OM_SET requires writable tags, which may be changed or ignored.
+Duration.mcc/MUIA_Numeric_Default
+
+   MUIA_Numeric_Default -- [ISG], LONG
+
+   Initial duration when Value is omitted, and the value restored by
+   MUIM_Numeric_SetDefault. Defaults to zero; negative values become zero.
+   Changing Default does not change Value. OM_SET requires writable tags.
+Duration.mcc/MUIA_Numeric_Min
+
+   MUIA_Numeric_Min -- [..G], LONG
+
+   Fixed minimum, zero. Writes are ignored. OM_SET requires writable tags.
+Duration.mcc/MUIA_Numeric_Max
+
+   MUIA_Numeric_Max -- [..G], LONG
+
+   Fixed maximum, 2147483647 seconds. Writes are ignored. OM_SET requires
+   writable tags.
+Duration.mcc/MUIM_Numeric_Stringify
+
+   STRPTR text = (STRPTR)DoMethod(obj, MUIM_Numeric_Stringify, value);
+
+   Format a signed LONG duration, without changing the object Value. Negative
+   values are formatted as zero. The returned string belongs to the instance
+   and remains valid until the next Stringify call on it or its disposal.
+   Do not modify or free the returned string.
+Duration.mcc/MUIM_Numeric_SetDefault
+
+   DoMethod(obj, MUIM_Numeric_SetDefault);
+
+   Restore Default through the ordinary Value setter. Returns zero, not a
+   notification or drawing status.

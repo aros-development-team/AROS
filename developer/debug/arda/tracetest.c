@@ -1,11 +1,64 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    tracetest - emits ARDA trace events, for testing the instrumentation
-    ring and the agent's LOG commands.
-
-    Usage: tracetest [COUNT=<n>] [NAME=<event name>] [TEXT=<text>] [VALUE=<base>]
+    Desc: tracetest - emit ARDA trace events
 */
+
+/******************************************************************************
+
+    NAME
+
+        tracetest
+
+    SYNOPSIS
+
+        COUNT/N, NAME/K, TEXT/K, VALUE/N
+
+    LOCATION
+
+        SYS:Developer/Debug/Tests/arda
+
+    FUNCTION
+
+        Add events to ARDA's system-wide trace ring through libardatrace,
+        then print how many entries the ring holds. Used to test the ring
+        and the agent's LOG commands; the events appear in LOG READ with
+        source "app".
+
+    INPUTS
+
+        COUNT  --  number of events to add. Default 5.
+        NAME   --  event name. Default "tracetest".
+        TEXT   --  event text; each event gets " #<i>" appended, i counting
+                   from 0. Default "hello from tracetest".
+        VALUE  --  value of the first event; each following one is one
+                   higher. Default 0.
+
+    RESULT
+
+        RETURN_OK, or RETURN_FAIL when the trace ring is not available.
+
+    NOTES
+
+        The agent does not have to run: the ring keeps the events until
+        they are read.
+
+    EXAMPLE
+
+        tracetest COUNT=3 NAME=demo VALUE=100
+
+        adds the events demo/100 "hello from tracetest #0" to
+        demo/102 "hello from tracetest #2".
+
+    BUGS
+
+    SEE ALSO
+
+        ARDA, <arda/ardatrace.h>
+
+    INTERNALS
+
+******************************************************************************/
 
 #include <proto/exec.h>
 #include <proto/dos.h>

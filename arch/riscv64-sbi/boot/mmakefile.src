@@ -107,16 +107,17 @@ BSP_USBCLASSES := USB/hub USB/hubss USB/hid USB/bootkeyboard USB/bootmouse \
                   USB/massstorage
 BSP_HANDLERS  := ram con afs cdrom sfs pfs3 fat
 BSP_HIDDS     := hiddclass inputclass gfx efifbgfx keyboard mouse bus pci pcidt \
-                 storage system power telemetry ipmi dwuart i2c dwi2c \
+                 storage system power telemetry ipmi dwuart i2c \
                  acpiacad acpibattery acpifan acpibutton acpithermal \
                  acpipowermeter
+BSP_HIDDS_ARCH := dwi2c
 
 %make_package mmake=kernel-bsp-sbi-riscv64 \
     file=$(AROSARCHDIR)/aros-bsp.pkg \
     libs=$(BSP_LIBS) arch_libs=$(BSP_LIBS_ARCH) \
     res=$(BSP_RSRC) arch_res=$(BSP_RSRC_ARCH) \
     devs=$(BSP_DEVS) arch_devs=$(BSP_DEVS_ARCH) \
-    handlers=$(BSP_HANDLERS) hidds=$(BSP_HIDDS) \
+    handlers=$(BSP_HANDLERS) hidds=$(BSP_HIDDS) arch_hidds=$(BSP_HIDDS_ARCH) \
     classes=$(BSP_USBCLASSES)
 
 #

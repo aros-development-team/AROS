@@ -240,6 +240,23 @@
 
     if (cis == BNULL || cis == (BPTR)SYS_DupStream)
         cis = sis;
+
+    /* A System() command string is a script of its own, as on AmigaOS:
+     * every line of it runs, then the shell ends without reading on from
+     * its input stream. It used to be injected into the input handle
+     * itself, where RunCommand() injects the arguments of each command it
+     * starts: that overwrote the rest of the string, so only the first
+     * line ran. Give the string a NIL: handle of its own as
+     * cli_CurrentInput; the shell closes it when it is used up. Run,
+     * NewShell and the boot shell are unchanged.
+     */
+    if (cis == sis && command != NULL && command[0] != '\0' &&
+        (cliType == CLI_SYSTEM || cliType == CLI_ASYSTEM)) {
+        cis = Open("NIL:", MODE_OLDFILE);
+        if (!cis) goto end;
+
+        cis_opened = TRUE;
+    }
     D(bug("[SystemTagList] cli_CurrentInput: %p\n", cis));
 
     if (sos == (BPTR)SYS_DupStream)
@@ -394,7 +411,8 @@
         proctags[0].ti_Data  = me->pr_Task.tc_Node.ln_Pri;
         proctags[1].ti_Data  = (IPTR)shellName;
         proctags[8].ti_Data  = ((cliType == CLI_NEWCLI) || (cliType == CLI_ASYSTEM)) ? TRUE : FALSE;
-        proctags[9].ti_Data  = isAsynch ? (IPTR)NULL : (IPTR)me->pr_WindowPtr;
+        proctags[9].ti_Data  = GetTagData(NP_WindowPtr,
+                               isAsynch ? (IPTR)NULL : (IPTR)me->pr_WindowPtr, tags);
         proctags[10].ti_Data = (IPTR)shellseg;
         proctags[13].ti_Data = (IPTR)entry;
         /* A synchronous command retains its caller's console even

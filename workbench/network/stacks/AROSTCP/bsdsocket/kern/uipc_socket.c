@@ -129,9 +129,7 @@ extern struct ifnet *ifunit(register char *);
 static int
 sblock_call(struct sockbuf *sb, struct SocketBase *p, int nowait)
 {
-    if((sb->sb_flags & SB_LOCK) && nowait)
-        return EWOULDBLOCK;
-    return sblock(sb, p);
+    return sb_lock(sb, p, nowait);
 }
 
 /*
@@ -167,6 +165,8 @@ int proto;
     if(so == NULL)
         return (ENOBUFS);
     aligned_bzero_const((caddr_t)so, sizeof(*so));
+    InitSemaphore(&so->so_rcv.sb_sem);
+    InitSemaphore(&so->so_snd.sb_sem);
     so->so_type = type;
 #ifndef AMITCP
     if(p->p_ucred->cr_uid == 0)
@@ -485,17 +485,20 @@ int flags;
 #endif /* AMITCP */
     if(control)
         clen = control->m_len;
-#define	snderr(errno)	{ error = errno; splx(s); goto release; }
+#define	snderr(errno)	{ error = errno; SOCKBUF_UNLOCK(&so->so_snd); goto release; }
 
 restart:
-    s = splnet();       /* sowakeup() changes sb_flags at splnet */
     error = sblock_call(&so->so_snd, uio->uio_procp,
                         (so->so_state & SS_NBIO) || (flags & MSG_DONTWAIT));
-    splx(s);
     if(error)
         goto out;
     do {
-        s = splnet();
+        /*
+         * The room in the buffer is looked at, and waited for, under the
+         * buffer's lock: the stack is taken once for a write, when what
+         * was put together goes to the protocol.
+         */
+        SOCKBUF_LOCK(&so->so_snd);
         if(so->so_state & SS_CANTSENDMORE)
             snderr(EPIPE);
         if(so->so_error)
@@ -521,12 +524,12 @@ restart:
                 snderr(EWOULDBLOCK);
             sbunlock(&so->so_snd);
             error = sbwait(&so->so_snd, uio->uio_procp);
-            splx(s);
+            SOCKBUF_UNLOCK(&so->so_snd);
             if(error)
                 goto out;
             goto restart;
         }
-        splx(s);
+        SOCKBUF_UNLOCK(&so->so_snd);
         mp = &top;
         space -= clen;
         do {
@@ -599,18 +602,15 @@ nopages:
                         break;
                     }
                 }
-#if defined(AMITCP) && 0
-            /* all the data in 1 mbuf chain */
+                /*
+                 * All the buffer has room for goes to the protocol as one
+                 * chain, for a stream as for a datagram: handed over a
+                 * cluster at a time, a 64 KB write took the stack's lock
+                 * some thirty times and TCP looked at each piece.
+                 */
                 while(space > 0);
-#else
-                while(space > 0 && atomic);
-#endif
             if(dontroute)
                 so->so_options |= SO_DONTROUTE;
-            /* more of this write follows at once (FreeBSD's
-             * PRUS_MORETOCOME): TCP sends no part of a segment meanwhile */
-            if(!atomic && resid > 0 && space > 0)
-                so->so_snd.sb_flags |= SB_MORETOCOME;
             s = splnet();				/* XXX */
             error = (*so->so_proto->pr_usrreq)(so,
                                                (flags & MSG_OOB) ? PRU_SENDOOB : //PRU_SEND,
@@ -625,7 +625,6 @@ nopages:
                                                PRU_SEND_EOF : PRU_SEND,
                                                top, addr, control);
             splx(s);
-            so->so_snd.sb_flags &= ~SB_MORETOCOME;
             if(dontroute)
                 so->so_options &= ~SO_DONTROUTE;
             clen = 0;
@@ -638,9 +637,7 @@ nopages:
     } while(resid);
 
 release:
-    s = splnet();
     sbunlock(&so->so_snd);
-    splx(s);
 out:
     if(top)
         m_freem(top);
@@ -757,13 +754,17 @@ bad:
 
 
 restart:
-    s = splnet();       /* sowakeup() changes sb_flags at splnet */
     if(error = sblock_call(&so->so_rcv, uio->uio_procp,
-                           (so->so_state & SS_NBIO) || (flags & MSG_DONTWAIT))) {
-        splx(s);
+                           (so->so_state & SS_NBIO) || (flags & MSG_DONTWAIT)))
         return (error);
-    }
 
+    /*
+     * The receive buffer is worked on under its own lock, which is let go
+     * while data is copied to the caller: the stack appends what arrives
+     * meanwhile. The stack itself is taken once, at the end, to tell the
+     * protocol what was read.
+     */
+    SOCKBUF_LOCK(&so->so_rcv);
     m = so->so_rcv.sb_mb;
     /*
      * If we have less data than requested, block awaiting more
@@ -788,10 +789,18 @@ restart:
         if(so->so_error) {
             if(m)
                 break;
+            /* the protocol sets it with the stack to itself: taken from
+             * it the same way, the stack's lock before the buffer's */
+            SOCKBUF_UNLOCK(&so->so_rcv);
+            s = splnet();
             error = so->so_error;
             if((flags & MSG_PEEK) == 0)
                 so->so_error = 0;
-            goto release;
+            splx(s);
+            sbunlock(&so->so_rcv);
+            if(error == 0)      /* another call took it */
+                goto restart;
+            return (error);
         }
         if(so->so_state & SS_CANTRCVMORE) {
             if(m)
@@ -824,7 +833,7 @@ restart:
         }
         sbunlock(&so->so_rcv);
         error = sbwait(&so->so_rcv, uio->uio_procp);
-        splx(s);
+        SOCKBUF_UNLOCK(&so->so_rcv);
         if(error)
             return (error);
         goto restart;
@@ -881,12 +890,22 @@ dontblock:
             controlp = &(*controlp)->m_next;
     }
     if(m) {
-        if((flags & MSG_PEEK) == 0)
+        if((flags & MSG_PEEK) == 0) {
             m->m_nextpkt = nextrecord;
+            /* the record begins here now: so does the last one, if it is */
+            if(nextrecord == 0)
+                so->so_rcv.sb_lastrecord = m;
+        }
         type = m->m_type;
         if(type == MT_OOBDATA)
             flags |= MSG_OOB;
+    } else if((flags & MSG_PEEK) == 0) {
+        /* the address and control were all of the record */
+        so->so_rcv.sb_mb = nextrecord;
+        SB_EMPTY_FIXUP(&so->so_rcv);
     }
+    SBLASTRECORDCHK(&so->so_rcv, "soreceive 1");
+    SBLASTMBUFCHK(&so->so_rcv, "soreceive 1");
     moff = 0;
     offset = 0;
     while(m &&  uio->uio_resid > 0 &&  error == 0) {
@@ -899,7 +918,8 @@ dontblock:
         else if(m->m_type != MT_DATA && m->m_type != MT_HEADER)
             panic("receive 3");
 #endif
-        so->so_state &= ~SS_RCVATMARK;
+        if(so->so_rcv.sb_flags & SB_RCVATMARK)
+            so->so_rcv.sb_flags &= ~SB_RCVATMARK;
 
         len = uio->uio_resid;
 
@@ -911,15 +931,15 @@ dontblock:
          * If mp is set, just pass back the mbufs.
          * Otherwise copy them out via the uio, then free.
          * Sockbuf must be consistent here (points to current mbuf,
-         * it points to next record) when we drop priority;
+         * it points to next record) when we let go of its lock;
          * we must note any additions to the sockbuf when we
-         * block interrupts again.
+         * take it again.
          */
 
         if(mp == 0) {
-            splx(s);
+            SOCKBUF_UNLOCK(&so->so_rcv);
             uiowrite(mtod(m, caddr_t) + moff, (int)len, uio);
-            s = splnet();
+            SOCKBUF_LOCK(&so->so_rcv);
         } else
             uio->uio_resid -= len;
 
@@ -943,8 +963,22 @@ dontblock:
                     MFREE(m, so->so_rcv.sb_mb);
                     m = so->so_rcv.sb_mb;
                 }
-                if(m)
+                /*
+                 * The buffer is kept whole here, with what it holds of
+                 * its last record and mbuf: the stack appends to it as
+                 * soon as this task lets it in (the copy above, the wait
+                 * below).
+                 */
+                if(m) {
                     m->m_nextpkt = nextrecord;
+                    if(nextrecord == 0)
+                        so->so_rcv.sb_lastrecord = m;
+                } else {
+                    so->so_rcv.sb_mb = nextrecord;
+                    SB_EMPTY_FIXUP(&so->so_rcv);
+                }
+                SBLASTRECORDCHK(&so->so_rcv, "soreceive 2");
+                SBLASTMBUFCHK(&so->so_rcv, "soreceive 2");
             }
         } else {
             if(flags & MSG_PEEK)
@@ -966,7 +1000,7 @@ dontblock:
             if((flags & MSG_PEEK) == 0) {
                 so->so_oobmark -= len;
                 if(so->so_oobmark == 0) {
-                    so->so_state |= SS_RCVATMARK;
+                    so->so_rcv.sb_flags |= SB_RCVATMARK;
                     break;
                 }
             } else
@@ -987,8 +1021,8 @@ dontblock:
                 break;
             error = sbwait(&so->so_rcv, uio->uio_procp);
             if(error) {
+                SOCKBUF_UNLOCK(&so->so_rcv);
                 sbunlock(&so->so_rcv);
-                splx(s);
                 return (0);
             }
             if(m = so->so_rcv.sb_mb)
@@ -996,22 +1030,30 @@ dontblock:
         }
     }
     if((flags & MSG_PEEK) == 0) {
-        if(m == 0)
+        if(m == 0) {
             so->so_rcv.sb_mb = nextrecord;
-        else if(pr->pr_flags & PR_ATOMIC) {
+            SB_EMPTY_FIXUP(&so->so_rcv);
+            SBLASTRECORDCHK(&so->so_rcv, "soreceive 3");
+            SBLASTMBUFCHK(&so->so_rcv, "soreceive 3");
+        } else if(pr->pr_flags & PR_ATOMIC) {
             flags |= MSG_TRUNC;
             (void) sbdroprecord(&so->so_rcv);
         }
-        if(pr->pr_flags & PR_WANTRCVD && so->so_pcb)
+        if(pr->pr_flags & PR_WANTRCVD && so->so_pcb) {
+            /* into the protocol without the buffer's lock: it takes the
+             * stack's, which comes first */
+            SOCKBUF_UNLOCK(&so->so_rcv);
             (*pr->pr_usrreq)(so, PRU_RCVD, (struct mbuf *)0,
                              (struct mbuf *)(long)flags,
                              (struct mbuf *)0);
+            SOCKBUF_LOCK(&so->so_rcv);
+        }
     }
     if(flagsp)
         *flagsp |= flags;
 release:
+    SOCKBUF_UNLOCK(&so->so_rcv);
     sbunlock(&so->so_rcv);
-    splx(s);
     return (error);
 }
 
@@ -1042,12 +1084,18 @@ register struct socket *so;
     struct SocketBase *sb_base = FindSocketBase(FindTask(NULL));
 
     s = splimp();
+    SOCKBUF_LOCK(sb);
     sb->sb_flags |= SB_NOINTR;
+    SOCKBUF_UNLOCK(sb);
     (void) sblock(sb, sb_base);
     socantrcvmore(so);
     sbunlock(sb);
+    /* what the buffer holds moves to asb; its lock stays where it is */
+    SOCKBUF_LOCK(sb);
     asb = *sb;
-    aligned_bzero_const((caddr_t)sb, sizeof(*sb));
+    bzero((caddr_t)sb, offsetof(struct sockbuf, sb_sem));
+    SOCKBUF_UNLOCK(sb);
+    InitSemaphore(&asb.sb_sem);
     splx(s);
     if(pr->pr_flags & PR_RIGHTS && pr->pr_domain->dom_dispose)
         (*pr->pr_domain->dom_dispose)(asb.sb_mb);
@@ -1236,7 +1284,13 @@ struct mbuf *m0;
                     goto bad;
                 }
                 /* the application's size: no autosizing */
-                (optname == SO_SNDBUF ? &so->so_snd : &so->so_rcv)->sb_flags &= ~SB_AUTOSIZE;
+                {
+                    struct sockbuf *asb = (optname == SO_SNDBUF ? &so->so_snd : &so->so_rcv);
+
+                    SOCKBUF_LOCK(asb);
+                    asb->sb_flags &= ~SB_AUTOSIZE;
+                    SOCKBUF_UNLOCK(asb);
+                }
                 break;
 
             case SO_SNDLOWAT:
@@ -1250,8 +1304,12 @@ struct mbuf *m0;
 
                 so->so_eventmask = *mtod(m, int *);
                 so->so_state |= SS_ASYNC;
+                SOCKBUF_LOCK(&so->so_rcv);
                 so->so_rcv.sb_flags |= SB_ASYNC;
+                SOCKBUF_UNLOCK(&so->so_rcv);
+                SOCKBUF_LOCK(&so->so_snd);
                 so->so_snd.sb_flags |= SB_ASYNC;
+                SOCKBUF_UNLOCK(&so->so_snd);
                 splx(s);
             }
                 DEVENTS(log(LOG_DEBUG, "Setting SO_EVENTMASK = 0x%08lx", so->so_eventmask);)
@@ -1417,9 +1475,11 @@ register struct socket *so;
     else if(so->so_pgid > 0 && (p = pfind(so->so_pgid)) != 0)
         psignal(p, SIGURG);
 #endif
+    SOCKBUF_LOCK(&so->so_rcv);
     if(so->so_rcv.sb_flags & SB_SEL) {
         so->so_rcv.sb_flags &= ~SB_SEL; /* do not notify us any more */
         selwakeup(&so->so_rcv.sb_sel);
     }
+    SOCKBUF_UNLOCK(&so->so_rcv);
 }
 

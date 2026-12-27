@@ -34,7 +34,13 @@ void amdgpu_compat_log(const char *fmt, ...);
 void *drm_gem_amdgpu_mmap(struct drm_device *dev, struct drm_file *f, uint32_t handle);
 void drm_gem_amdgpu_munmap(struct drm_device *dev, struct drm_file *f, uint32_t handle);
 
-extern struct drm_device *current_drm_device;
+/* drm-aros/drm_drv.c: the cards */
+int amdgpu_aros_card_count(void);
+struct drm_device *amdgpu_aros_card_drm(int card);
+int amdgpu_aros_drm_card(struct drm_device *ddev);
+
+/* The device a file was opened on */
+#define drm_file_dev(file)  ((file)->minor->dev)
 
 #define MAX_DRM_FILES 128
 /* fds are slots here; a dup'd fd shares its source's drm_file, which is
@@ -94,14 +100,15 @@ static IPTR drm_call(APTR func, IPTR a, IPTR b, IPTR c, IPTR d)
 
 static int drm_driver_ioctl_impl(int fd, unsigned long index, void *data, unsigned long size)
 {
-    struct drm_device *dev = current_drm_device;
+    struct drm_device *dev;
     const struct drm_driver *drv;
     const struct drm_ioctl_desc *desc;
     int ret;
 
-    if (fd < 0 || fd >= MAX_DRM_FILES || !drm_files[fd] || !dev)
+    if (fd < 0 || fd >= MAX_DRM_FILES || !drm_files[fd])
         return -EINVAL;
 
+    dev = drm_file_dev(drm_files[fd]);
     drv = dev->driver;
     if (!drv || !drv->ioctls)
         return -EINVAL;
@@ -142,15 +149,36 @@ int drmCommandWriteRead(int fd, unsigned long drmCommandIndex, void *data, unsig
     return drm_driver_ioctl(fd, drmCommandIndex, data, size);
 }
 
+/* The card a bus ID names ("pci:0000:03:00.0", with or without the prefix);
+   without one or with an empty one, the first card that is running */
+static struct drm_device *drm_device_by_busid(const char *busid)
+{
+    int card, n = amdgpu_aros_card_count();
+
+    if (busid && !strncmp(busid, "pci:", 4))
+        busid += 4;
+    if (busid && !*busid)
+        busid = NULL;
+    for (card = 0; card < n; card++)
+    {
+        struct drm_device *dev = amdgpu_aros_card_drm(card);
+
+        if (dev && (!busid || !strcmp(busid, dev_name(dev->dev))))
+            return dev;
+    }
+    return NULL;
+}
+
 int drmOpen(const char *name, const char *busid)
 {
+    struct drm_device *dev = drm_device_by_busid(busid);
     struct drm_file *file;
     int i;
 
-    if (!current_drm_device)
+    if (!dev)
         return -ENODEV;
 
-    file = drm_file_alloc(current_drm_device->primary);
+    file = drm_file_alloc(dev->primary);
     if (IS_ERR(file))
         return PTR_ERR(file);
 
@@ -230,13 +258,15 @@ ADD2INIT(drm_files_init, 0);
 drmVersionPtr drmGetVersion(int fd)
 {
     static drmVersion ver;
+    struct drm_device *dev = (fd >= 0 && fd < MAX_DRM_FILES && drm_files[fd]) ? drm_file_dev(drm_files[fd]) : NULL;
 
-    if (current_drm_device && current_drm_device->driver)
+    /* every card is the same driver's */
+    if (dev && dev->driver)
     {
-        ver.version_major = current_drm_device->driver->major;
-        ver.version_minor = current_drm_device->driver->minor;
-        ver.version_patchlevel = current_drm_device->driver->patchlevel;
-        ver.name = (char *)current_drm_device->driver->name;
+        ver.version_major = dev->driver->major;
+        ver.version_minor = dev->driver->minor;
+        ver.version_patchlevel = dev->driver->patchlevel;
+        ver.name = (char *)dev->driver->name;
         ver.name_len = strlen(ver.name);
     }
     else
@@ -288,8 +318,7 @@ static int drm_getcap(struct drm_device *dev, struct drm_get_cap *req)
         case DRM_CAP_TIMESTAMP_MONOTONIC:   req->value = 1; break;
         case DRM_CAP_ADDFB2_MODIFIERS:      req->value = 1; break;
         case DRM_CAP_SYNCOBJ:               req->value = 1; break;
-        /* fence chains are not carried, so no timeline syncobjs */
-        case DRM_CAP_SYNCOBJ_TIMELINE:      req->value = 0; break;
+        case DRM_CAP_SYNCOBJ_TIMELINE:      req->value = 1; break;
         case DRM_CAP_CURSOR_WIDTH:
         case DRM_CAP_CURSOR_HEIGHT:         req->value = 64; break;
         default:                            req->value = 0; return -EINVAL;
@@ -299,12 +328,13 @@ static int drm_getcap(struct drm_device *dev, struct drm_get_cap *req)
 
 static int drmIoctl_impl(int fd, unsigned long request, void *arg)
 {
-    struct drm_device *dev = current_drm_device;
+    struct drm_device *dev;
     struct drm_file *file;
     int ret = -EINVAL;
 
     if (fd < 0 || fd >= MAX_DRM_FILES || !(file = drm_files[fd]))
         return ret;
+    dev = drm_file_dev(file);
 
     if (DRM_IOCTL_NR(request) >= DRM_COMMAND_BASE && DRM_IOCTL_NR(request) < DRM_COMMAND_END)
         return drm_driver_ioctl(fd, DRM_IOCTL_NR(request) - DRM_COMMAND_BASE, arg, _IOC_SIZE(request));
@@ -420,14 +450,14 @@ void *drmMMap(int fd, uint32_t handle, VOID (*unmapped)(APTR), APTR data)
 {
     if (fd < 0 || fd >= MAX_DRM_FILES || !drm_files[fd])
         return NULL;
-    return (void *)drm_call(drm_gem_amdgpu_mmap, (IPTR)current_drm_device, (IPTR)drm_files[fd], handle, 0);
+    return (void *)drm_call(drm_gem_amdgpu_mmap, (IPTR)drm_file_dev(drm_files[fd]), (IPTR)drm_files[fd], handle, 0);
 }
 
 void drmMUnmap(int fd, uint32_t handle)
 {
     if (fd < 0 || fd >= MAX_DRM_FILES || !drm_files[fd])
         return;
-    drm_call(drm_gem_amdgpu_munmap, (IPTR)current_drm_device, (IPTR)drm_files[fd], handle, 0);
+    drm_call(drm_gem_amdgpu_munmap, (IPTR)drm_file_dev(drm_files[fd]), (IPTR)drm_files[fd], handle, 0);
 }
 
 BOOL drmGetChipName(int fd, char *name, int namelen)
@@ -454,12 +484,13 @@ int drmGetCap(int fd, uint64_t capability, uint64_t *value)
 
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device)
 {
+    struct drm_device *dev = (fd >= 0 && fd < MAX_DRM_FILES && drm_files[fd]) ? drm_file_dev(drm_files[fd]) : NULL;
     struct pci_dev *pdev;
     drmDevicePtr d;
 
-    if (!current_drm_device || !current_drm_device->dev || !dev_is_pci(current_drm_device->dev))
+    if (!dev || !dev->dev || !dev_is_pci(dev->dev))
         return -ENODEV;
-    pdev = to_pci_dev(current_drm_device->dev);
+    pdev = to_pci_dev(dev->dev);
 
     d = kzalloc(sizeof(*d) + sizeof(drmPciBusInfo) + sizeof(drmPciDeviceInfo) + 2 * sizeof(char *) + 32, GFP_KERNEL);
     if (!d)
@@ -468,7 +499,7 @@ int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device)
     d->deviceinfo.pci = (drmPciDeviceInfoPtr)(d->businfo.pci + 1);
     d->nodes = (char **)(d->deviceinfo.pci + 1);
     d->nodes[DRM_NODE_PRIMARY] = (char *)(d->nodes + 2);
-    strcpy(d->nodes[DRM_NODE_PRIMARY], "/dev/dri/card0");
+    snprintf(d->nodes[DRM_NODE_PRIMARY], 32, "/dev/dri/card%d", amdgpu_aros_drm_card(dev));
     d->available_nodes = 1 << DRM_NODE_PRIMARY;
     d->bustype = DRM_BUS_PCI;
     d->businfo.pci->domain = 0;

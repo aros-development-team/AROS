@@ -1,0 +1,23 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# dwspi.hidd on the Raspberry Pi 5: the SSI controllers in RP1, found in
+# the device tree. The rest of the driver is in rom/hidds/dwspi.
+#
+
+USER_CPPFLAGS := \
+               -D__OOP_NOLIBBASE__ \
+               -D__OOP_NOATTRBASES__ \
+               -D__OOP_NOMETHODBASES__
+
+USER_INCLUDES := -I$(SRCDIR)/rom/hidds/dwspi -I$(SRCDIR)/rom/hidds/dwspi/include \
+                 -I$(SRCDIR)/arch/arm-native/soc/broadcom/2712/rp1
+
+#MM- kernel-hidd-dwspi-raspi-includes : kernel-gpio-bcm2708-includes kernel-openfirmware-includes
+
+%build_archspecific \
+    mainmmake=kernel-hidd-dwspi maindir=rom/hidds/dwspi \
+    arch=raspi modname=dwspi \
+    files="dwspi_init"
+
+%common

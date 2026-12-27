@@ -56,7 +56,10 @@
 *       drag. Numeric.mui continues to handle raw-key and mouse-wheel input.
 *
 *       The constructor supplies MUII_SliderBack, MUIV_Font_Knob and
-*       MUIV_Frame_Slider as the default background, font and frame.
+*       MUIV_Frame_Slider as the default background, font and frame. It also
+*       puts the object into the window's cycle chain, so that the user can
+*       reach it with Tab and change it with the keys Numeric.mui handles;
+*       pass MUIA_CycleChain, FALSE to keep it out.
 *
 */
 
@@ -164,6 +167,7 @@ Object *SlideSwitch__OM_NEW(struct IClass *cl, Object *obj, struct opSet *msg)
         MUIA_Background,      MUII_SliderBack,
         MUIA_Font,            MUIV_Font_Knob,
         MUIA_Frame,           MUIV_Frame_Slider,
+        MUIA_CycleChain,      TRUE,
         TAG_MORE,             (IPTR)msg->ops_AttrList
     );
 

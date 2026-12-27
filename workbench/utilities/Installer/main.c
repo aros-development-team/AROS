@@ -30,6 +30,17 @@ ScriptArg script;
 
 IPTR args[TOTAL_ARGS] = { 0 };
 UBYTE **tooltypes;
+static struct DiskObject *projecticon;
+static BPTR wbcurrentdir;
+
+static void project_cleanup(void)
+{
+    CurrentDir(wbcurrentdir);
+    if (projecticon != NULL)
+    {
+        FreeDiskObject(projecticon);
+    }
+}
 
 /*
  * MAIN
@@ -76,13 +87,28 @@ int main(int argc, char *argv[])
     else
     {
         STRPTR ttemp;
+        struct WBStartup *wbmsg = (struct WBStartup *)argv;
+        STRPTR project = NULL;
 
         /* Invoked from Workbench */
         preferences.fromcli = FALSE;
         tooltypes = ArgArrayInit(argc, (UBYTE **)argv);
 
+        /* Started through a project icon: its tooltypes, and the project is the script */
+        if (wbmsg->sm_NumArgs > 1 && wbmsg->sm_ArgList[1].wa_Lock != BNULL &&
+            wbmsg->sm_ArgList[1].wa_Name != NULL && atexit(project_cleanup) == 0)
+        {
+            wbcurrentdir = CurrentDir(wbmsg->sm_ArgList[1].wa_Lock);
+            project = (STRPTR)wbmsg->sm_ArgList[1].wa_Name;
+            projecticon = GetDiskObject(project);
+            if (projecticon != NULL && projecticon->do_ToolTypes != NULL)
+            {
+                tooltypes = (UBYTE **)projecticon->do_ToolTypes;
+            }
+        }
+
         /* open script file */
-        ttemp = ArgString(tooltypes, "SCRIPT", NULL);
+        ttemp = ArgString(tooltypes, "SCRIPT", project);
         if (ttemp == NULL)
         {
 #ifdef DEBUG

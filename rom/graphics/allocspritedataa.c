@@ -88,12 +88,19 @@ bug("[AllocSpriteData] Bitmap contents:\n");                    \
         SPRITEA_XReplication (LONG)  -  0 - perform a 1 to 1 conversion
                                         1 - each pixel from the source is replicated twice
                                         2 - each pixel is replicated 4 times.
-                                       -1 - skip every 2nc pixel in the source bitmap
+                                       -1 - skip every 2nd pixel in the source bitmap
                                        -2 - only include every fourth pixel from the source.
-        SPRITEA_YReplication (LONG)  - like SPRITEA_YReplication, but for vertical direction.
-        SPRITEA_OutputHeight (ULONG) - Output height of the sprite. Must be at least as high
-                                       as the bitmap. Defaults to bitmap height.
-        SPRITEA_Attach               - (Not implemented)
+        SPRITEA_YReplication (LONG)  - like SPRITEA_XReplication, but for vertical direction.
+        SPRITEA_OutputHeight (ULONG) - Output height of the sprite. Must not be higher than
+                                       the bitmap. Defaults to bitmap height.
+        SPRITEA_OldDataFormat (BOOL) - If non-zero, bitmap is not a BitMap but points to
+                                       classic sprite data: two position/control
+                                       words, then two words per row, one for each
+                                       bit-plane. SPRITEA_OutputHeight gives the
+                                       number of rows. The sprite is 16 pixels wide and
+                                       SPRITEA_Width is ignored.
+        SPRITEA_Attached             - Not implemented: a non-zero value makes the call
+                                       fail.
 
     RESULT
         SpritePtr - pointer to a ExtSprite structure,
@@ -161,10 +168,13 @@ bug("[AllocSpriteData] Bitmap contents:\n");                    \
 
             /* Currently we don't support this */
             case SPRITEA_Attached:
-                return 0;
+                if (tag->ti_Data)
+                    return 0;
+                break;
 
             case SPRITEA_OldDataFormat:
-                have_OldDataFormat = TRUE;
+                have_OldDataFormat = (tag->ti_Data != 0);
+                break;
             }
         }
 

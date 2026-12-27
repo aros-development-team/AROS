@@ -23,7 +23,8 @@
         string gadgets.
 
     INPUTS
-        The string gadget editing hook to replace the old one.
+        The string gadget editing hook to replace the old one, or NULL
+        to restore the default hook.
 
     RESULT
         The old edit hook.
@@ -43,6 +44,9 @@
     AROS_LIBFUNC_INIT
 
     struct Hook *oldhook = GetPrivIBase(IntuitionBase)->GlobalEditHook;
+
+    if (hook == NULL)
+        hook = &GetPrivIBase(IntuitionBase)->DefaultEditHook;
 
     GetPrivIBase(IntuitionBase)->GlobalEditHook = hook;
 

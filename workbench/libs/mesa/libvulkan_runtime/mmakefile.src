@@ -36,6 +36,7 @@ VK_RUNTIME_SOURCES := \
     $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_device_memory \
     $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_fence \
     $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_framebuffer \
+    $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_frame_pacer \
     $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_graphics_state \
     $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_image \
     $(top_srcdir)/$(CUR_MESADIR)/runtime/vk_instance \

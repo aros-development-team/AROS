@@ -1,0 +1,109 @@
+
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/arch/riscv-rp2350/board/board.mk
+
+%set_archincludes mainmmake=kernel-kernel maindir=rom/kernel \
+  modname=kernel pri=10 arch=rp2350-riscv \
+  includes="-I$(SRCDIR)/$(CURDIR)"
+
+%get_archincludes modname=kernel \
+    includeflag=TARGET_KERNEL_INCLUDES maindir=rom/kernel
+
+%get_archincludes modname=exec \
+    includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
+
+PRIV_KERNEL_INCLUDES = \
+    $(TARGET_KERNEL_INCLUDES) \
+	-I$(SRCDIR)/rom/kernel \
+	$(TARGET_EXEC_INCLUDES) \
+	-I$(SRCDIR)/rom/exec
+
+# Platform files
+CFILES := \
+        kernel_startup \
+        kernel_console \
+        atomic_test \
+        cpuclock \
+        psram_init \
+        psram_test
+
+AFILES := \
+        startup
+
+# One static image, no loader or package: everything exec needs to come
+# up, scanned for romtags in place (kernel_startup.c). task.resource
+# opens utility.library at coldstart.
+BSP_RES  := kernel task
+BSP_LIBS := exec utility
+
+BSP_KOBJS := \
+    $(addprefix $(KOBJSDIR)/, $(addsuffix _resource.o, $(BSP_RES))) \
+    $(addprefix $(KOBJSDIR)/, $(addsuffix _library.o, $(BSP_LIBS)))
+
+#MM kernel-rp2350-riscv: kernel-kernel-kobj kernel-exec-kobj kernel-task-kobj kernel-utility-kobj
+#MM
+kernel-rp2350-riscv: $(OSGENDIR)/boot/core.elf $(OSGENDIR)/boot/core-sram.elf
+		$(Q)$(NOP)
+
+#MM- kernel-rp2350-riscv-quick: kernel-kernel-kobj-quick kernel-exec-kobj-quick kernel-task-kobj-quick kernel-utility-kobj-quick kernel-rp2350-riscv
+
+# libriscvatomic after everything that can call it, as the specs place
+# it before libgcc for other links
+ELFCORELIBS := -L$(AROS_LIB) -larossupport -lautoinit -lamiga -llibinit -lstdc.static -lriscvatomic
+ifeq ("$(AROS_TOOLCHAIN)","gnu")
+ELFCORELIBS += -L$(CROSSTOOLSDIR)/lib/gcc/$(AROS_TARGET_CPU)-aros/$(TARGET_GCC_VER) -lgcc
+endif
+
+# Kept unstripped (the symbols serve a crash dump and the debugger).
+# core.elf boots from flash; core-sram.elf, the same objects linked into
+# SRAM, is for a debugger load. In core.elf, the code that must run
+# while QMI direct mode is on is RP2350_SRAMCODE, and check-sramtext.sh
+# fails the link if it refers to the XIP window; core-sram.elf has every
+# address in SRAM, so the check would prove nothing there.
+$(OSGENDIR)/boot/core.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript.lds \
+                          $(SRCDIR)/$(CURDIR)/check-sramtext.sh
+		@$(ECHO) "Creating   $@"
+		%mkdirs_q $(OSGENDIR)/boot
+		@$(KERNEL_LD) -Map $(OSGENDIR)/boot/core.map -T $(SRCDIR)/$(CURDIR)/ldscript.lds -o $@ $(filter %.o,$^) $(ELFCORELIBS) || { $(RM) $@; exit 1; }
+		@$(ECHO) "Checking   $@ SRAM residency"
+		@$(SHELL) $(SRCDIR)/$(CURDIR)/check-sramtext.sh "$(TARGET_OBJDUMP)" "$@" || { $(RM) $@; exit 1; }
+
+$(OSGENDIR)/boot/core-sram.elf: $(BSP_KOBJS) $(SRCDIR)/$(CURDIR)/ldscript-sram.lds
+		@$(ECHO) "Creating   $@"
+		%mkdirs_q $(OSGENDIR)/boot
+		@$(KERNEL_LD) -Map $(OSGENDIR)/boot/core-sram.map -T $(SRCDIR)/$(CURDIR)/ldscript-sram.lds -o $@ $(filter %.o,$^) $(ELFCORELIBS)
+
+#MM kernel-kernel-rp2350-riscv : includes
+
+# The rp2350 platform builds the native RISC-V code (riscv-native).
+#MM- kernel-kernel-rp2350 : kernel-kernel-native-riscv
+#MM- kernel-kernel-rp2350-quick : kernel-kernel-native-riscv-quick
+#MM- kernel-kernel-rp2350-linklib : kernel-kernel-native-riscv-linklib
+#MM- kernel-kernel-rp2350-set-archincludes : kernel-kernel-native-riscv-set-archincludes
+
+# ... and the machine-mode code (riscv-native/mmode): the mtimecmp tick,
+# the UART debug hooks and the self-tests.
+#MM- kernel-kernel-rp2350 : kernel-kernel-mmode-riscv
+#MM- kernel-kernel-rp2350-quick : kernel-kernel-mmode-riscv-quick
+#MM- kernel-kernel-rp2350-linklib : kernel-kernel-mmode-riscv-linklib
+#MM- kernel-kernel-rp2350-set-archincludes : kernel-kernel-mmode-riscv-set-archincludes
+
+USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR) -I$(AROS_DEVELOPER)/include
+USER_AFLAGS := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
+USER_CPPFLAGS += -DAROS_ARCHITECTURE="\"$(AROS_TARGET_PLATFORM)\""
+USER_CPPFLAGS += $(RP2350_BOARD_CPPFLAGS)
+
+# Build settings for kernel_startup.c, given on the make command line
+# (make kernel-rp2350-riscv RP2350_CMDLINE='...'; delete kernel_startup.o
+# first, as make does not see a changed define):
+#   RP2350_BOARD        the board profile (../board/board.mk)
+#   RP2350_CMDLINE      the built-in command line (self-test words)
+ifneq ($(RP2350_CMDLINE),)
+USER_CPPFLAGS += -DRP2350_CMDLINE="\"$(RP2350_CMDLINE)\""
+endif
+
+%build_archspecific \
+  mainmmake=kernel-kernel modname=kernel maindir=rom/kernel arch=rp2350-riscv \
+  files="$(CFILES)" asmfiles="$(AFILES)" compiler=kernel
+
+%common

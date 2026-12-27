@@ -17,6 +17,7 @@
 #include "vc_mb.h"
 #include "vc_fb.h"
 #include "boot.h"
+#include "mmu.h"
 
 #undef ARM_PERIIOBASE
 #define ARM_PERIIOBASE (__arm_periiobase)
@@ -200,7 +201,7 @@ int vcfb_init(int emulated)
      * and the RAM ranges (Pi 5: carveout at 0x3f800000) - map it
      * explicitly instead of relying on query_vmem()'s coverage.
      * Normal-NC: framebuffer wants write-combining, not Device. */
-    mmu_map_section(vcfb_base, vcfb_base, vcfb_pitch * vcfb_height, 1, 0, 3, 0);
+    mmu_map_section((uintptr_t)vcfb_base, (uintptr_t)vcfb_base, vcfb_pitch * vcfb_height, 1, 0, 3, 0);
 
     fb_Init(fb_width, fb_height, fb_depth, fb_pitch);
 

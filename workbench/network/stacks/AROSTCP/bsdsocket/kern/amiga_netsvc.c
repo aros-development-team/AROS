@@ -150,12 +150,12 @@ LONG net_reload(void)
      * external service can do socket I/O to drop/reacquire its bindings without
      * blocking on the semaphore we hold here.
      */
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
     D(bug("[AROSTCP](amiga_netsvc.c) net_reload(): stopping services\n"));
     netservice_stop_all(FALSE);
     D(bug("[AROSTCP](amiga_netsvc.c) net_reload(): starting services\n"));
     error = netservice_start_all();
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
 
     /* New config is up: tell external services to re-establish their bindings,
      * then bump the generation and notify cooperative consumers to refresh. */

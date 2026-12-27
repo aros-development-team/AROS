@@ -73,6 +73,11 @@ static ULONG M68KEmu_OpenLibrary(M68KEmuContext *ctx, const char *)
     return ctx->native_result;
 }
 
+static bool m68k_socket_task_open(M68KEmuContext *)
+{
+    return true;
+}
+
 static ULONG m68k_open_class_library(M68KEmuContext *ctx, const char *, ULONG version)
 {
     ++ctx->class_calls;

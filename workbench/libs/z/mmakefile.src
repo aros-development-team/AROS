@@ -175,6 +175,60 @@ endif
     files="$(LIBZ_NOGZIP_FILES)" \
     objdir=$(GENDIR)/$(CURDIR)/static-nogzip
 
+#MM- linklibs: linklibs-minizip-static
+#MM linklibs-minizip-static : zlib-fetch
+
+# minizip is the zip reader zlib carries in contrib/. Other systems package it
+# as a library of its own with a minizip.pc, and ports look for it that way,
+# so build it from the sources already unpacked here rather than fetching a
+# second copy. iowin32.c is left out: it is the Windows file backend.
+
+MINIZIP_FILES := ioapi unzip zip
+
+USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNO_STRERROR -DNDEBUG
+USER_INCLUDES := -I$(ARCHSRCDIR) -I$(ARCHSRCDIR)/contrib/minizip
+
+%build_linklib mmake=linklibs-minizip-static libname=minizip \
+    files="$(addprefix $(ARCHSRCDIR)/contrib/minizip/,$(MINIZIP_FILES))" \
+    objdir=$(GENDIR)/$(CURDIR)/minizip
+
+#MM- ports-includes : workbench-libs-minizip-includes-copy
+#MM workbench-libs-minizip-includes-copy : zlib-fetch
+
+# ints.h comes with them: ioapi.h includes it unconditionally. mz64conf.h and
+# bzlib.h are only reached with HAVE_MINIZIP64_CONF_H or HAVE_BZIP2 set.
+MINIZIP_HEADERS := ioapi.h unzip.h zip.h crypt.h ints.h
+
+#MM
+workbench-libs-minizip-includes-copy : $(addprefix $(AROS_INCLUDES)/minizip/,$(MINIZIP_HEADERS))
+
+$(AROS_INCLUDES)/minizip:
+	%mkdir_q dir=$@
+
+$(AROS_INCLUDES)/minizip/%.h : $(ARCHSRCDIR)/contrib/minizip/%.h | $(AROS_INCLUDES)/minizip
+	@$(CP) $< $@
+
+#MM- ports-includes : workbench-libs-minizip-pkgc
+#MM workbench-libs-minizip-pkgc : zlib-fetch
+
+#MM
+workbench-libs-minizip-pkgc : $(AROS_LIB)/pkgconfig/minizip.pc
+
+# minizip ships no .pc of its own in zlib's contrib, so write one.
+$(AROS_LIB)/pkgconfig/minizip.pc :
+	@$(IF) $(TEST) ! -d $(AROS_LIB)/pkgconfig ; then $(MKDIR) $(AROS_LIB)/pkgconfig ; else $(NOP) ; fi
+	@$(ECHO) "prefix=/Developer" > $@
+	@$(ECHO) "exec_prefix=\$${prefix}" >> $@
+	@$(ECHO) "libdir=\$${exec_prefix}/lib" >> $@
+	@$(ECHO) "includedir=\$${prefix}/include" >> $@
+	@$(ECHO) "" >> $@
+	@$(ECHO) "Name: minizip" >> $@
+	@$(ECHO) "Description: zip reader and writer from zlib's contrib" >> $@
+	@$(ECHO) "Version: 1.3.1" >> $@
+	@$(ECHO) "Requires: zlib" >> $@
+	@$(ECHO) "Libs: -L\$${libdir} -lminizip" >> $@
+	@$(ECHO) "Cflags: -I\$${includedir} -I\$${includedir}/minizip" >> $@
+
 INCLUDE_FILES := zlib.h chromeconf.h
 %copy_includes mmake=workbench-libs-z-includes-copy dir=$(ARCHSRCDIR)
 

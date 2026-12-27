@@ -27,6 +27,11 @@ static const char *alsa_func_names[] = {
     "snd_pcm_hw_params_get_buffer_size",
     "snd_pcm_hw_params_set_buffer_size",
     "snd_pcm_drop",
+    "snd_pcm_readi",
+    "snd_pcm_hw_params_set_period_size_near",
+    "snd_pcm_hw_params_set_buffer_size_near",
+    "snd_pcm_get_params",
+    "snd_pcm_resume",
 
     "snd_mixer_open",
     "snd_mixer_close",
@@ -101,6 +106,11 @@ BOOL ALSA_HostLib_Init()
 
     libchandle = hostlib_load_so(LIBC_SOFILE, libc_func_names,
                                  LIBC_NUM_FUNCS, (void **)&libc_func);
+    if (!libchandle) {
+        HostLib_Close(libasoundhandle, NULL);
+        libasoundhandle = NULL;
+        return FALSE;
+    }
 
     return TRUE;
 }

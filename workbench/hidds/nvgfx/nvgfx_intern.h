@@ -258,6 +258,8 @@ struct HIDDNVGfxSensorData
 
 /* Create the telemetry objects of the card 'gfx' drives; 'pcidev' is its pci.hidd object */
 VOID HIDDNVGfxTelemetryInit(OOP_Class *cl, OOP_Object *gfx, OOP_Object *pcidev);
+/* Add the compute device of the card 'gfx' drives to the compute subsystem */
+VOID HIDDNVGfxComputeInit(OOP_Class *cl, OOP_Object *gfx);
 IPTR HIDDNVGfxDrmCall(APTR func, IPTR a0, IPTR a1, IPTR a2, IPTR a3);
 
 /* class and interface IDs, shared with drm-compat/linux_i2c.c */
@@ -341,6 +343,8 @@ struct staticdata
     OOP_Class       *thermalclass;      /* the card's sensors (nvgfx_telemetry.c) */
     OOP_Class       *fanclass;
     OOP_Class       *powerclass;
+    struct Library  *computeBase;       /* compute.hidd, when there is one (nvgfx_compute.c) */
+    OOP_Class       *computeclass;      /* the card as a compute device */
 
     /* the 3D parts opened on demand (nvgfx_nvdd.c) */
     struct SignalSemaphore nvddLock;
@@ -633,6 +637,8 @@ VOID HIDDNVGfxSetOffsets(OOP_Object * bm, LONG newxoffset, LONG newyoffset);
 /* Declaration of nouveau initialization functions */
 struct pci_dev;
 extern struct pci_dev *nouveau_init_findcard(void);
+extern int nouveau_init_construct(struct pci_dev *pdev);
+extern void nouveau_init_abandon(void);
 extern int nouveau_init_probe(struct pci_dev *pdev);
 extern int nouveau_init(void);
 extern void nouveau_shutdown(void);

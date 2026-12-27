@@ -211,7 +211,6 @@ struct BtHWEndpoint
     struct BtEndpoint  *hep_Endpoint;
     UWORD               hep_State;     /* HEPS_xxx */
     UWORD               hep_LocalCID;  /* L2CAP */
-    ULONG               hep_UseCnt;    /* BtChannel objects allocated on it */
     ULONG               hep_CloseTick; /* ms tick after which an unused channel closes */
     struct MinList      hep_ReadReqs;  /* BtChannel read requests */
     struct MinList      hep_RxQueue;   /* HCRxSDU */

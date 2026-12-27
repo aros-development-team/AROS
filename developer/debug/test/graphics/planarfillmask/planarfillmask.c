@@ -1,5 +1,6 @@
 /* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
 #include <aros/debug.h>
+#include <aros/macros.h>
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <graphics/rastport.h>
@@ -19,7 +20,7 @@ int main(void)
 {
     struct BitMap *bm = AllocBitMap(32, 8, 4, BMF_CLEAR, NULL);
     struct RastPort rp;
-    UWORD bits = 0xa000;
+    UWORD bits = AROS_WORD2BE(0xa000);
 
     if (!bm)
         return 20;

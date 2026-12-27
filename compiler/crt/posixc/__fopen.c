@@ -33,7 +33,7 @@ FILE * __fopen (
 
         D(bug("[posixc] %s: path '%s'\n", __func__, pathname));
 
-        fd = open(pathname, openmode, 644);
+        fd = open(pathname, openmode, 0666);
         D(bug("[posixc] %s: fd = %x\n", __func__, fd));
         if (fd != -1)
         {

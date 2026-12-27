@@ -43,6 +43,10 @@ typedef struct _fcb
        zero-filled when data is written there; reads at the position see
        EOF. Maintained by the __dos64 helpers under io_lock. */
     QUAD seekpastend;
+    /* Date to give the file when it is closed, NULL when none: utimes() on
+       a file that is open for writing here. DOS stamps a written file when
+       it is closed, which would replace the date that was set. */
+    struct DateStamp *closedate;
 
 } fcb;
 
@@ -53,6 +57,33 @@ typedef struct _fcb
    (which also lock). A NULL/absent handle needs no serialisation. */
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
+
+/* Count the descriptors on an fcb. io_lock is not taken for this: a Task
+   that waits in a read holds it for as long as the read takes, and a
+   descriptor must be dup'd, inherited or closed meanwhile (a child started
+   while a thread of the program reads a pipe inherits that pipe). Both
+   return the new count. */
+static inline unsigned int __fcb_retain(fcb *f)
+{
+    unsigned int count;
+
+    Forbid();
+    count = ++f->opencount;
+    Permit();
+
+    return count;
+}
+
+static inline unsigned int __fcb_release(fcb *f)
+{
+    unsigned int count;
+
+    Forbid();
+    count = --f->opencount;
+    Permit();
+
+    return count;
+}
 
 /* privflags */
 #define _FCB_ISDIR        ((unsigned int)1<<0)
@@ -76,6 +107,10 @@ typedef struct _fdesc
 {
     fcb  *fcb;
     int  fdflags;
+    int  fdlocal;     /* the number is not reserved in fd.library for this
+                         descriptor: another subsystem holds it there (a
+                         socket of another process), and this descriptor
+                         stands for the number in this table only. */
     APTR allocpool;   /* pool this fdesc was allocated from; a descriptor
                          table can cross posixc.library instances during
                          vfork/launcher handoff, so free it to the allocator

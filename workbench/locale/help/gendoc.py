@@ -12,6 +12,9 @@ Usage: python gendoc.py <sourcedir> <targetdir>
 <sourcedir> will be scanned recursively for C source files.
 <targetdir> where to place the guide. Directory will be created
             if it doesn't exist.
+
+Only autodocs of programs are used. They are recognized by their LOCATION
+section, which autodocs of C functions don't have.
 """
 
 import re
@@ -42,9 +45,9 @@ def parsedoc(filename, targetdir):
     blocks = {}
     filehandle = open(filename, encoding="ISO-8859-15")
     content = filehandle.read()
-    doc = AD_REGX.search(content)
-    current_title = None
-    if doc:
+    for doc in AD_REGX.finditer(content):
+        blocks = {}
+        current_title = None
         for line in doc.group(1).splitlines():
             match = TITLES_REGX.match(line)
             if match:
@@ -53,10 +56,17 @@ def parsedoc(filename, targetdir):
             elif current_title:
                 blocks[current_title] += line.expandtabs()[4:] + "\n"
 
+        # ignore autodocs of C functions, only programs have a location
+        if "LOCATION" not in blocks:
+            blocks = {}
+            continue
+
         # check for empty chapters, because we don't want to print them
         for title, content in blocks.items():
             if content.strip() == "":
                 blocks[title] = ""
+
+        break
 
     filehandle.close()
 

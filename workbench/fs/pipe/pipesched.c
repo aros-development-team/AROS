@@ -191,6 +191,16 @@ PIPEDATA  *pipe;
         }     /* end of writerlist loop */
     }
 
+  /* A reader that got part of its request and finds the pipe empty returns
+  ** with what it got, as a read from a pipe does on other systems.  Waiting
+  ** for the full length would hold back a request until the writer sends
+  ** more, so a program that writes a request and waits for the answer
+  ** would never get it.
+  */
+  if ( PipebufEmpty (pipe->buf)                                        &&
+       ((wd= (WAITINGDATA *) FirstItem (&pipe->readerlist)) != NULL)   &&
+       (wd->pktinfo.pipewait.len != (ULONG) wd->pkt->dp_Arg3)             )
+    EndPipeIO (pipe, wd);
 
   if ( PipebufEmpty (pipe->buf)                &&
        (! (pipe->flags & OPEN_FOR_WRITE))      &&

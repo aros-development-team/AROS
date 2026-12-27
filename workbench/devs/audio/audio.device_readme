@@ -1,3 +1,45 @@
+AROS audio.device
+-----------------
+
+OpenDevice(), synchronous commands and CloseDevice() leave a pending
+Ctrl-C signal intact. I/O replies use the configured reply port action.
+If the device rejects a WRITE or flushes it before accepting it for
+playback, its synchronous reply callback runs in the submitting task.
+
+The device plays through AHI unit 0 (AHI_DEFAULT_UNIT) and shares it with
+other programs. The four channels are mixed into one stereo 32-bit stream
+at 44100 Hz: channels 0 and 3 on the left, channels 1 and 2 on the right.
+This requires ahi.device V6 or later.
+
+On stereo output with panning, one channel at volume 64 is about 12 dB
+quieter than when each channel had its own AHI voice. The mixer halves
+each contribution so two full-volume channels fit on one side without
+clipping. AHI's center position (0x8000) halves each side again.
+
+A CMD_WRITE is replied when its sound has been taken for playback, so the
+program can reuse its buffer at once. Queued writes follow each other
+without a gap, and a write that arrives within about 2 ms of the end of the
+previous one can continue it. ADCMD_PERVOL takes effect when it arrives, or
+at the next cycle boundary with ADIOF_SYNCCYCLE.
+
+Limitations
+
+If the worker stalls, the caller waiting for it blocks indefinitely.
+During the last CloseDevice(), the device stops accepting new requests.
+Until it accepts requests again, new supported I/O completes with
+IOERR_ABORTED and AbortIO() returns IOERR_ABORTED without changing the
+target request.
+
+Sound is heard about 65 ms later than a direct write to the AHI unit.
+While the unit cannot take data, for instance when another program has
+stopped it, writes are still replied on time and the sound that could not
+be sent is dropped. Output resumes when the unit runs again.
+
+If ahi.device returns an error, outstanding and later I/O fails with that
+error until every opener has closed the device and it is opened again.
+The last CloseDevice() waits a bounded time for the remaining sound to
+play, then cancels it.
+
 NOTICE(2010-06-26):
 
 This is an original README file that acompanied the audio.device package. The

@@ -38,7 +38,9 @@
         dirfd    - descriptor of an open directory, or AT_FDCWD
         pathname - file to change
         mode     - new permission bits
-        flags    - 0 or AT_SYMLINK_NOFOLLOW (ignored: AROS has no lchmod())
+        flags    - 0 or AT_SYMLINK_NOFOLLOW. The mode of a symbolic link
+                   itself cannot be changed: with AT_SYMLINK_NOFOLLOW the
+                   call fails with EOPNOTSUPP when pathname is one.
 
     RESULT
         0 on success, -1 with errno set on failure.
@@ -69,6 +71,18 @@
         return -1;
     else if (__at_isabsolute(pathname))
         oldcd = dirlock = BNULL;
+
+    if (flags & AT_SYMLINK_NOFOLLOW)
+    {
+        struct stat st;
+
+        if (lstat(pathname, &st) == 0 && S_ISLNK(st.st_mode))
+        {
+            __at_leave(oldcd, dirlock);
+            errno = EOPNOTSUPP;
+            return -1;
+        }
+    }
 
     result = chmod(pathname, mode);
 

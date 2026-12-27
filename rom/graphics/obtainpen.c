@@ -73,7 +73,10 @@
        in the colortable attached to the colormap structure
        are changed
     */
-    struct PaletteExtra *pe = cm->PalExtra;
+    struct PaletteExtra *pe = cm ? cm->PalExtra : NULL;
+
+    if (NULL == pe)
+        return -1;
 
     ObtainSemaphore(&pe->pe_Semaphore);
 

@@ -353,7 +353,8 @@ static void emit_mov32(struct HJEmit *e, int rd, uint32_t v)
 #define R_MEM     20
 #define R_FLAGS   21  /* X N Z C V in bits 4..0: NZCV in the order of A64 */
 #define R_BUDGET  22
-#define R_LIMIT   24  /* mem_size - 4 */
+#define R_LIMIT   24  /* mem_size - 3. A successful host write overlapping a
+                         read/write host range makes this 0 until run cleanup. */
 #define R_SCR     25  /* scratch inside an access; slow path kind */
 #define R_F1      26  /* flag scratch */
 #define R_F2      27  /* flag scratch; guest PC for the slow path */
@@ -368,8 +369,10 @@ static void emit_mov32(struct HJEmit *e, int rd, uint32_t v)
 struct HJStub
 {
     unsigned br1, br2, br3, back;   /* br3: HJ_NO_BRANCH when there is none */
-    uint8_t kind, areg;
-    uint32_t pc;
+    uint8_t kind, areg, yield_mode, yield_flags, flag_size;
+    int8_t dst_reg, flag_src;
+    int32_t disp;
+    uint32_t pc, next_pc;
 };
 
 struct HJTrans
@@ -381,6 +384,7 @@ struct HJTrans
     struct HJStub stub[HJ_MAX_STUBS];
     unsigned nstub;
     int library_mode;
+    uint8_t can_yield;
 };
 
 
@@ -414,31 +418,47 @@ static void emit_exit_reason(struct HJTrans *t, uint32_t pc, int reason)
     emit_glue_jump(t, t->g_exit);
 }
 
+static struct HJStub *new_stub(struct HJTrans *t)
+{
+    struct HJStub *s;
+
+    if (t->nstub >= HJ_MAX_STUBS)
+    {
+        t->e.bad = 1;
+        return NULL;
+    }
+    s = &t->stub[t->nstub++];
+    s->br3 = HJ_NO_BRANCH;
+    s->yield_mode = HJ_YIELD_NONE;
+    s->yield_flags = HJ_YF_NONE;
+    s->flag_size = 0;
+    s->dst_reg = -1;
+    s->flag_src = -1;
+    s->disp = 0;
+    s->next_pc = 0;
+    return s;
+}
+
 /* One guest access through host register 'areg'. Loads leave the value in
    w17; stores take it from w17. The access is made inline only when it
    lies at or below mem_size - 4, inside one 4 KiB page, on a page whose
-   flags in the state (taken from the domain's map at every run) leave this
-   kind of access direct. Every other access goes to an out-of-line call of
-   the C slow path, which applies the contract's rule exactly: ranges to the
-   byte, longwords as two word accesses. */
-static void emit_access(struct HJTrans *t, int kind, int areg)
+   flags in the state (host ranges and translated code) leave this
+   kind of access direct. A store stub can branch back to the inline
+   store for data beside code. Otherwise C handles ranges to the byte
+   and longwords as two word accesses. */
+static struct HJStub *emit_access(struct HJTrans *t, int kind, int areg)
 {
     struct HJEmit *e = &t->e;
     int store = kind >= SLOW_W8;
     int size = (kind == SLOW_R8 || kind == SLOW_W8) ? 0 : (kind == SLOW_R16 || kind == SLOW_W16) ? 1 : 2;
     int scr = store ? R_SCR : R_VAL;
-    struct HJStub *s;
+    struct HJStub *s = new_stub(t);
 
-    if (t->nstub >= HJ_MAX_STUBS)
-    {
-        e->bad = 1;
-        return;
-    }
-    s = &t->stub[t->nstub++];
-    s->br3 = HJ_NO_BRANCH;
+    if (!s)
+        return NULL;
     put(e, a64_cmp(areg, R_LIMIT));
     s->br1 = e->n;
-    put(e, a64_bcond(A64_HI, 0));
+    put(e, a64_bcond(A64_HS, 0));
     if (size)
     {
         /* a word or long that ends in the next page */
@@ -471,6 +491,131 @@ static void emit_access(struct HJTrans *t, int kind, int areg)
     s->kind = (uint8_t)kind;
     s->areg = (uint8_t)areg;
     s->pc = t->in->pc;
+    return s;
+}
+
+/* After a successful final store, the slow stub takes the yield exit only
+   if the instruction can yield here and the yield word is set. It materializes
+   any deferred flags, finishes any postincrement and exits at the next PC.
+   Direct RAM accesses have no inline yield check. See flag_liveness() for
+   the flags required at the store boundary. */
+static void emit_store(struct HJTrans *t, int kind, int areg,
+                       const struct HJEA *post_ea, int post_size)
+{
+    struct HJStub *s = emit_access(t, kind, areg);
+
+    if (s && t->can_yield)
+    {
+        int yf = insn_stub_flags(t->in);
+
+        s->yield_mode = HJ_YIELD_STORE;
+        s->next_pc = t->in->next;
+        if (insn_need_stub_flags(yf, t->in->need))
+        {
+            s->yield_flags = (uint8_t)yf;
+            s->flag_size = t->in->size;
+            if (t->in->kind == K_ALUM)
+                s->flag_src = (int8_t)t->in->src.reg;
+        }
+        if (post_ea && post_ea->mode == EA_POST)
+        {
+            s->dst_reg = (int8_t)post_ea->reg;
+            s->disp = step_of(post_size, post_ea->reg);
+        }
+    }
+}
+
+static void emit_add_const(struct HJEmit *e, int rd, int rn, int32_t c);
+static void emit_flags_logic(struct HJEmit *e, int reg, int size);
+static void emit_flags_const(struct HJEmit *e, uint32_t nz);
+static void emit_alu(struct HJTrans *t, int op, int size, int dval, int sval, int out,
+                     unsigned need);
+static void emit_addx_core(struct HJEmit *e, int sub, int size, int dval, int sval,
+                           int want_flags);
+
+static void emit_stub_flags(struct HJTrans *t, const struct HJStub *s)
+{
+    struct HJEmit *e = &t->e;
+    int sval;
+
+    switch (s->yield_flags)
+    {
+    case HJ_YF_CLR:
+        emit_flags_const(e, HJF_Z);
+        break;
+    case HJ_YF_LOGIC:
+        emit_flags_logic(e, R_VAL, s->flag_size);
+        break;
+    case HJ_YF_ADD:
+        sval = s->flag_src >= 0 ? REG_D(s->flag_src) : R_SRC;
+        put(e, a64_addsub_reg(0, 1, 0, R_RES, R_VAL, sval, 0, 0));
+        emit_alu(t, OP_ADD, s->flag_size, R_RES, sval, R_RES, HJF_ALL);
+        break;
+    case HJ_YF_SUB:
+        sval = s->flag_src >= 0 ? REG_D(s->flag_src) : R_SRC;
+        put(e, a64_addsub_reg(0, 0, 0, R_RES, R_VAL, sval, 0, 0));
+        emit_alu(t, OP_SUB, s->flag_size, R_RES, sval, R_RES, HJF_ALL);
+        break;
+    case HJ_YF_NEG:
+        put(e, a64_addsub_reg(0, 1, 0, R_RES, ZR, R_VAL, 0, 0));
+        emit_alu(t, OP_SUB, s->flag_size, ZR, R_RES, R_RES, HJF_ALL);
+        break;
+    case HJ_YF_ADDX:
+        put(e, a64_ubfx(R_F1, R_FLAGS, 4, 1));
+        put(e, a64_addsub_reg(0, 1, 0, R_VAL, R_VAL, R_SRC, 0, 0));
+        put(e, a64_addsub_reg(0, 1, 0, R_VAL, R_VAL, R_F1, 0, 0));
+        emit_addx_core(e, 0, s->flag_size, R_VAL, R_SRC, 1);
+        break;
+    case HJ_YF_SUBX:
+        put(e, a64_ubfx(R_F1, R_FLAGS, 4, 1));
+        put(e, a64_addsub_reg(0, 0, 0, R_VAL, R_VAL, R_SRC, 0, 0));
+        put(e, a64_addsub_reg(0, 0, 0, R_VAL, R_VAL, R_F1, 0, 0));
+        emit_addx_core(e, 1, s->flag_size, R_VAL, R_SRC, 1);
+        break;
+    case HJ_YF_NEGX:
+        put(e, a64_ubfx(R_F1, R_FLAGS, 4, 1));
+        put(e, a64_addsub_reg(0, 1, 0, R_VAL, ZR, R_VAL, 0, 0));
+        put(e, a64_addsub_reg(0, 1, 0, R_VAL, R_VAL, R_F1, 0, 0));
+        emit_addx_core(e, 1, s->flag_size, ZR, R_VAL, 1);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Only the page test branches here. Probe a little-endian window of
+   two bitmap bytes, then branch to the store just after that test. */
+static void emit_store_probe(struct HJEmit *e, const struct HJStub *s)
+{
+    int r = s->areg, size = s->kind - SLOW_W8;
+    unsigned slow, direct;
+
+    put(e, a64_ldst_uimm(3, 1, R_SCR, R_STATE, ST_MARKS));
+    put(e, a64_lsr(R_F2, r, M68KJIT_PAGE_SHIFT));
+    put(e, a64_addsub_reg(1, 0, 0, R_SCR, R_SCR, R_F2, 0, 2));
+    put(e, a64_ldst_uimm(2, 1, R_SCR, R_SCR, 0));
+    put(e, a64_cmp(R_SCR, ZR));
+    slow = e->n;
+    put(e, a64_bcond(A64_LE, 0));
+    put(e, a64_ldst_uimm(3, 1, R_F2, R_STATE, ST_SAVED));
+    put(e, a64_addsub_reg(1, 0, 0, R_SCR, R_F2, R_SCR, 0, 0));
+    put(e, a64_ubfx(R_F2, r, 4, 8));
+    put(e, a64_ldst_reg(1, 1, R_SCR, R_SCR, R_F2));
+    put(e, a64_ubfx(R_F2, r, 1, 3));
+    put(e, a64_shiftv(0, 1, R_SCR, R_SCR, R_F2));
+    if (!size)
+        put(e, a64_logic_const(3, ZR, R_SCR, 1));
+    else
+    {
+        /* UBFIZ: the low address bit selects one extra word. */
+        put(e, a64_bitfield(0, 2, R_F2, r, 32 - size, 0));
+        put(e, a64_logic_const(1, R_F2, R_F2, (1u << size) - 1));
+        put(e, a64_tst(R_SCR, R_F2));
+    }
+    direct = e->n;
+    put(e, a64_bcond(A64_EQ, 0));
+    patch(e, direct, s->br2 + 1);
+    patch(e, slow, e->n);
 }
 
 static void emit_stubs(struct HJTrans *t)
@@ -482,14 +627,47 @@ static void emit_stubs(struct HJTrans *t)
     {
         const struct HJStub *s = &t->stub[i];
 
-        patch(e, s->br1, e->n);
         patch(e, s->br2, e->n);
+        if (s->kind >= SLOW_W8 && s->kind <= SLOW_W32)
+            emit_store_probe(e, s);
+        patch(e, s->br1, e->n);
         if (s->br3 != HJ_NO_BRANCH)
             patch(e, s->br3, e->n);
         if (s->areg != R_ADDR)
             put(e, a64_mov(R_ADDR, s->areg));
         emit_mov32(e, R_F2, s->pc);
         put(e, a64_bl(words_to(e, t->g_slow[s->kind])));
+        if (s->yield_mode != HJ_YIELD_NONE)
+        {
+            unsigned br_cont, br_more = HJ_NO_BRANCH;
+
+            put(e, a64_ldst_uimm(2, 1, R_F2, R_STATE, ST_YIELD));
+            br_cont = e->n;
+            put(e, a64_cbz(0, 0, R_F2, 0));
+            if (s->yield_mode == HJ_YIELD_BF_W32)
+            {
+                put(e, a64_logic_const(0, R_SCR, R_SRC, 7u));
+                put(e, a64_addsub_reg(0, 0, 0, R_SCR, R_SCR, R_F1, 0, 0));
+                put(e, a64_addsub_imm(0, 1, 1, ZR, R_SCR, 32, 0));
+                br_more = e->n;
+                put(e, a64_bcond(A64_HI, 0));
+            }
+            if (s->yield_flags != HJ_YF_NONE)
+                emit_stub_flags(t, s);
+            if (s->yield_mode == HJ_YIELD_LINK)
+            {
+                if (s->dst_reg != 7)
+                    put(e, a64_mov(REG_A(s->dst_reg), REG_A(7)));
+                emit_add_const(e, REG_A(7), REG_A(7), s->disp);
+            }
+            else if (s->dst_reg >= 0)
+                put(e, a64_addsub_imm(0, 0, 0, REG_A(s->dst_reg), REG_A(s->dst_reg),
+                                      (uint32_t)s->disp, 0));
+            emit_exit_reason(t, s->next_pc, HJ_EXIT_YIELD);
+            patch(e, br_cont, e->n);
+            if (br_more != HJ_NO_BRANCH)
+                patch(e, br_more, e->n);
+        }
         put(e, a64_b((int32_t)s->back - (int32_t)e->n));
     }
 }
@@ -626,7 +804,7 @@ static void emit_write(struct HJTrans *t, const struct HJEA *ea, int size, int v
     areg = emit_address(t, ea, size);
     if (val != R_VAL)
         put(&t->e, a64_mov(R_VAL, val));
-    emit_access(t, write_kind(size), areg);
+    emit_store(t, write_kind(size), areg, ea, size);
     emit_post(t, ea, size);
 }
 
@@ -789,15 +967,58 @@ static void emit_rmw(struct HJTrans *t, const struct HJInsn *in, int op, int sva
     if (op != OP_CMP)
     {
         put(&t->e, a64_mov(R_VAL, R_RES));
-        emit_access(t, write_kind(in->size), areg);
+        emit_store(t, write_kind(in->size), areg, &in->dst, in->size);
     }
     emit_post(t, &in->dst, in->size);
+}
+
+static void emit_addx_core(struct HJEmit *e, int sub, int size, int dval, int sval, int want_flags)
+{
+    int shift = 32 - 8 * size;
+
+    put(e, a64_ubfx(R_F1, R_FLAGS, 4, 1));
+    if (size == 4)
+    {
+        if (sub)
+            put(e, a64_addsub_reg(0, 1, 1, ZR, ZR, R_F1, 0, 0));
+        else
+            put(e, a64_addsub_imm(0, 1, 1, ZR, R_F1, 1, 0));
+        put(e, a64_adc_sbc(0, sub, 1, R_SCR, dval, sval));
+    }
+    else
+    {
+        put(e, a64_lsl(R_SCR, dval, shift));
+        put(e, a64_lsl(R_F2, sval, shift));
+        put(e, a64_logic_reg(0, 1, 0, R_F2, R_F2, R_F1, 0, shift - 1));
+        if (!sub)
+            put(e, a64_logic_reg(0, 1, 0, R_SCR, R_SCR, R_F1, 0, shift - 1));
+        put(e, a64_addsub_reg(0, sub, 1, R_SCR, R_SCR, R_F2, 0, 0));
+    }
+    if (want_flags)
+    {
+        put(e, a64_mrs_nzcv(R_F1));
+        put(e, a64_lsr(R_F1, R_F1, 28));
+        if (sub)
+            put(e, a64_logic_const(2, R_F1, R_F1, HJF_C));
+    }
+    if (size < 4)
+        put(e, a64_lsr(R_SCR, R_SCR, shift));
+    if (want_flags)
+    {
+        put(e, a64_tst(R_SCR, R_SCR));
+        put(e, a64_cset(R_F2, A64_EQ));
+        put(e, a64_logic_reg(0, 0, 0, R_F2, R_F2, R_FLAGS, 1, 2));
+        put(e, a64_bfi(R_F1, R_F2, 2, 1));
+        put(e, a64_bfi(R_FLAGS, R_F1, 0, 4));
+        put(e, a64_lsr(R_F2, R_F1, 1));
+        put(e, a64_bfi(R_FLAGS, R_F2, 4, 1));
+    }
 }
 
 static void emit_addx(struct HJTrans *t, const struct HJInsn *in)
 {
     struct HJEmit *e = &t->e;
-    int size = in->size, shift = 32 - 8 * size, sub = in->op == OP_SUB;
+    int size = in->size, sub = in->op == OP_SUB;
     int dval, sval, areg = -1;
 
     if (in->count == 1)
@@ -830,49 +1051,13 @@ static void emit_addx(struct HJTrans *t, const struct HJInsn *in)
         dval = R_VAL;
         areg = ax;
     }
-    put(e, a64_ubfx(R_F1, R_FLAGS, 4, 1));
-    if (size == 4)
-    {
-        if (sub)
-            put(e, a64_addsub_reg(0, 1, 1, ZR, ZR, R_F1, 0, 0));
-        else
-            put(e, a64_addsub_imm(0, 1, 1, ZR, R_F1, 1, 0));
-        put(e, a64_adc_sbc(0, sub, 1, R_SCR, dval, sval));
-    }
-    else
-    {
-        put(e, a64_lsl(R_SCR, dval, shift));
-        put(e, a64_lsl(R_F2, sval, shift));
-        put(e, a64_logic_reg(0, 1, 0, R_F2, R_F2, R_F1, 0, shift - 1));
-        if (!sub)
-            put(e, a64_logic_reg(0, 1, 0, R_SCR, R_SCR, R_F1, 0, shift - 1));
-        put(e, a64_addsub_reg(0, sub, 1, R_SCR, R_SCR, R_F2, 0, 0));
-    }
-    if (in->need)
-    {
-        put(e, a64_mrs_nzcv(R_F1));
-        put(e, a64_lsr(R_F1, R_F1, 28));
-        if (sub)
-            put(e, a64_logic_const(2, R_F1, R_F1, HJF_C));
-    }
-    if (size < 4)
-        put(e, a64_lsr(R_SCR, R_SCR, shift));
-    if (in->need)
-    {
-        put(e, a64_tst(R_SCR, R_SCR));
-        put(e, a64_cset(R_F2, A64_EQ));
-        put(e, a64_logic_reg(0, 0, 0, R_F2, R_F2, R_FLAGS, 1, 2));
-        put(e, a64_bfi(R_F1, R_F2, 2, 1));
-        put(e, a64_bfi(R_FLAGS, R_F1, 0, 4));
-        put(e, a64_lsr(R_F2, R_F1, 1));
-        put(e, a64_bfi(R_FLAGS, R_F2, 4, 1));
-    }
+    emit_addx_core(e, sub, size, dval, sval, in->need != 0);
     if (in->dst.mode == EA_DN)
         emit_insert(e, REG_D(in->dst.reg), R_SCR, size);
     else
     {
         put(e, a64_mov(R_VAL, R_SCR));
-        emit_access(t, write_kind(size), areg);
+        emit_store(t, write_kind(size), areg, in->count == 1 ? &in->dst : NULL, size);
         if (in->count == 1)
             emit_post(t, &in->dst, size);
     }
@@ -930,7 +1115,7 @@ static void emit_bit(struct HJTrans *t, const struct HJInsn *in)
         put(e, a64_logic_reg(0, 1, 0, v, v, R_RES, 0, 0));
     if (areg >= 0)
     {
-        emit_access(t, SLOW_W8, areg);
+        emit_store(t, SLOW_W8, areg, &in->dst, 1);
         emit_post(t, &in->dst, 1);
     }
 }
@@ -1014,16 +1199,13 @@ static void emit_div_probe(struct HJTrans *t, const struct HJInsn *in, int size)
     }
     else
         areg = emit_address(t, ea, size);   /* no guest register changes in these modes */
-    if (t->nstub >= HJ_MAX_STUBS)
-    {
-        e->bad = 1;
+    s = new_stub(t);
+    if (!s)
         return;
-    }
-    s = &t->stub[t->nstub++];
     emit_mov32(e, R_VAL, 0);
     put(e, a64_cmp(areg, R_LIMIT));
     s->br1 = e->n;
-    put(e, a64_bcond(A64_HI, 0));
+    put(e, a64_bcond(A64_HS, 0));
     put(e, a64_logic_const(0, R_SCR, areg, 0xFFFu));
     put(e, a64_addsub_imm(0, 1, 1, ZR, R_SCR, 0x1000u - (uint32_t)size, 0));
     s->br3 = e->n;
@@ -1331,8 +1513,17 @@ static void emit_bf(struct HJTrans *t, const struct HJInsn *in)
         put(e, a64_logic_reg(1, 0, 1, R_RES, R_RES, R_VAL, 0, 0));
         put(e, a64_logic_reg(1, 1, 0, R_RES, R_RES, R_SCR, 0, 0));
     }
-    put(e, a64_bitfield(1, 2, R_VAL, R_RES, 8, 63));
-    emit_access(t, SLOW_W32, R_ADDR);
+    {
+        struct HJStub *s;
+
+        put(e, a64_bitfield(1, 2, R_VAL, R_RES, 8, 63));
+        s = emit_access(t, SLOW_W32, R_ADDR);
+        if (s && t->can_yield)
+        {
+            s->yield_mode = HJ_YIELD_BF_W32;
+            s->next_pc = in->next;
+        }
+    }
     put(e, a64_logic_const(0, R_SCR, R_SRC, 7u));
     put(e, a64_addsub_reg(0, 0, 0, R_SCR, R_SCR, R_F1, 0, 0));
     put(e, a64_addsub_imm(0, 1, 1, ZR, R_SCR, 32, 0));
@@ -1376,7 +1567,7 @@ static void emit_bf(struct HJTrans *t, const struct HJInsn *in)
         put(e, a64_logic_reg(0, 0, 1, R_VAL, R_VAL, R_RES, 0, 0));
         put(e, a64_logic_reg(0, 1, 0, R_VAL, R_VAL, R_SCR, 0, 0));
     }
-    emit_access(t, SLOW_W8, R_ADDR);
+    emit_store(t, SLOW_W8, R_ADDR, NULL, 1);
     patch(e, br_no5_w, e->n);
 }
 
@@ -1402,7 +1593,7 @@ static void emit_cas(struct HJTrans *t, const struct HJInsn *in)
     br_ne = e->n;
     put(e, a64_bcond(A64_NE, 0));
     put(e, a64_mov(R_VAL, du));
-    emit_access(t, write_kind(in->size), areg);
+    emit_store(t, write_kind(in->size), areg, &in->dst, in->size);
     br_done = e->n;
     put(e, a64_b(0));
     patch(e, br_ne, e->n);
@@ -1427,9 +1618,13 @@ static void emit_movep(struct HJTrans *t, const struct HJInsn *in)
                 put(e, a64_lsr(R_VAL, dx, shift));
             else
                 put(e, a64_mov(R_VAL, dx));
-            emit_access(t, SLOW_W8, R_ADDR);
             if (i + 1 < size)
+            {
+                emit_access(t, SLOW_W8, R_ADDR);
                 put(e, a64_addsub_imm(0, 0, 0, R_ADDR, R_ADDR, 2, 0));
+            }
+            else
+                emit_store(t, SLOW_W8, R_ADDR, NULL, 1);
         }
         return;
     }
@@ -1590,7 +1785,7 @@ static void emit_shift(struct HJTrans *t, const struct HJInsn *in)
         else
         {
             put(e, a64_mov(R_VAL, R_RES));
-            emit_access(t, SLOW_W16, areg);
+            emit_store(t, SLOW_W16, areg, &in->dst, 2);
             emit_post(t, &in->dst, 2);
         }
     }
@@ -1609,7 +1804,10 @@ static void emit_movem(struct HJTrans *t, const struct HJInsn *in)
             {
                 put(e, a64_addsub_imm(0, 1, 0, an, an, (uint32_t)step, 0));
                 put(e, a64_mov(R_VAL, r));
-                emit_access(t, wkind, an);
+                if ((in->mask & ((1u << r) - 1u)) == 0)
+                    emit_store(t, wkind, an, NULL, step);
+                else
+                    emit_access(t, wkind, an);
             }
         return;
     }
@@ -1631,7 +1829,10 @@ static void emit_movem(struct HJTrans *t, const struct HJInsn *in)
             if (in->count == 0)
             {
                 put(e, a64_mov(R_VAL, r));
-                emit_access(t, wkind, R_RES);
+                if (r == 15 || (in->mask >> (r + 1)) == 0)
+                    emit_store(t, wkind, R_RES, NULL, step);
+                else
+                    emit_access(t, wkind, R_RES);
             }
             else
             {
@@ -1702,16 +1903,27 @@ static void emit_insn(struct HJTrans *t, const struct HJInsn *in)
         put(e, a64_mov(R_RES, an));
         put(e, a64_addsub_imm(0, 1, 0, REG_A(7), REG_A(7), 4, 0));
         put(e, a64_mov(R_VAL, R_RES));
-        emit_access(t, SLOW_W32, REG_A(7));
+        emit_store(t, SLOW_W32, REG_A(7), NULL, 4);
         break;
     case K_LINK:
+    {
+        struct HJStub *s;
+
         put(e, a64_addsub_imm(0, 1, 0, REG_A(7), REG_A(7), 4, 0));
         put(e, a64_mov(R_VAL, REG_A(in->dst.reg)));
-        emit_access(t, SLOW_W32, REG_A(7));
+        s = emit_access(t, SLOW_W32, REG_A(7));
+        if (s && t->can_yield)
+        {
+            s->yield_mode = HJ_YIELD_LINK;
+            s->dst_reg = (int8_t)in->dst.reg;
+            s->disp = in->src.disp;
+            s->next_pc = in->next;
+        }
         if (in->dst.reg != 7)
             put(e, a64_mov(REG_A(in->dst.reg), REG_A(7)));
         emit_add_const(e, REG_A(7), REG_A(7), in->src.disp);
         break;
+    }
     case K_UNLK:
         if (in->dst.reg != 7)
             put(e, a64_mov(REG_A(7), REG_A(in->dst.reg)));
@@ -1818,7 +2030,7 @@ static void emit_insn(struct HJTrans *t, const struct HJInsn *in)
         if (in->need)
             emit_flags_logic(e, R_VAL, 1);
         put(e, a64_logic_const(1, R_VAL, R_VAL, 0x80u));
-        emit_access(t, SLOW_W8, an);
+        emit_store(t, SLOW_W8, an, &in->dst, 1);
         emit_post(t, &in->dst, 1);
         break;
     case K_ALUA:
@@ -1883,7 +2095,7 @@ static void emit_insn(struct HJTrans *t, const struct HJInsn *in)
         if (dn < 0)
         {
             put(e, a64_mov(R_VAL, R_RES));
-            emit_access(t, write_kind(size), areg);
+            emit_store(t, write_kind(size), areg, &in->dst, size);
             emit_post(t, &in->dst, size);
         }
         break;
@@ -2124,6 +2336,7 @@ static void emit_glue(struct HJGlue *g, struct HJEmit *e)
     put(e, a64_blr(R_ADDR));
     put(e, a64_mov(R_VAL, 0));
     glue_regs(e, 1);
+    put(e, a64_ldst_uimm(2, 1, R_LIMIT, R_STATE, ST_LIMIT));
     put(e, a64_ldst_uimm(2, 1, R_ADDR, R_STATE, ST_ABORT));
     abort_at = e->n;
     put(e, a64_cbz(0, 1, R_ADDR, 0));
@@ -2189,7 +2402,11 @@ size_t hjb_block(void *trans, const struct HJGlue *g, const struct HJInsn *in, u
     t->start = start;
     t->nstub = 0;
     for (i = 0; i < n; i++)
+    {
+        t->can_yield = (uint8_t)(i + 1 < n && in[i + 1].kind != K_LINEA &&
+                                 in[i + 1].kind != K_FAULT);
         emit_insn(t, &in[i]);
+    }
     if (!is_terminator(in[n - 1].kind))
         emit_exit_to(t, in[n - 1].next);
     emit_stubs(t);

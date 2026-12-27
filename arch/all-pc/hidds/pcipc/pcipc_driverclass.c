@@ -61,9 +61,59 @@ const char pcipcHWPCIE[] = "IA32-native PCI Express Controller";
 
 struct acpiHostBridge
 {
-    struct Node         ahb_Node;
+    struct MinNode      ahb_Node;
+    ACPI_HANDLE         ahb_Handle;
+    UWORD               ahb_Segment;
+    UBYTE               ahb_Bus;                /* The first bus behind the bridge */
     struct MinList      ahb_irqRoutingTable;
 };
+
+/*
+ * The address of a function's configuration space in the ECAM window the
+ * MCFG table describes for its segment and bus, or 0 if there is none.
+ */
+IPTR PCIPC_ECAMAddress(struct pcipc_staticdata *psd, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub)
+{
+    ACPI_MCFG_ALLOCATION *alloc;
+    ULONG offset;
+
+    if (!psd->pcipc_acpiMcfgTbl)
+        return 0;
+
+    for (offset = sizeof(ACPI_TABLE_MCFG);
+         offset + sizeof(ACPI_MCFG_ALLOCATION) <= psd->pcipc_acpiMcfgTbl->Header.Length;
+         offset += sizeof(ACPI_MCFG_ALLOCATION))
+    {
+        alloc = ACPI_ADD_PTR(ACPI_MCFG_ALLOCATION, psd->pcipc_acpiMcfgTbl, offset);
+
+        if ((alloc->PciSegment == segment) &&
+            (bus >= alloc->StartBusNumber) && (bus <= alloc->EndBusNumber))
+        {
+            return ((IPTR)alloc->Address) | ((IPTR)(bus - alloc->StartBusNumber) << 20) |
+                   ((dev & 31) << 15) | ((sub & 7) << 12);
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * The configuration mechanisms only reach segment 0. The other segments are
+ * accessible through their ECAM window alone.
+ */
+ULONG PCIPC_ReadConfigLong(struct pcipc_staticdata *psd, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub, UWORD reg)
+{
+    IPTR ecam;
+
+    if (!segment)
+        return psd->ReadConfigLong(bus, dev, sub, reg);
+
+    ecam = PCIPC_ECAMAddress(psd, segment, bus, dev, sub);
+    if (!ecam)
+        return 0xffffffff;
+
+    return *(ULONG volatile *)(ecam + (reg & 0xffc));
+}
 
 /*
     We overload the New method in order to introduce the HardwareName attributes.
@@ -77,7 +127,8 @@ OOP_Object *PCIPC__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg
         { aHidd_Name,           (IPTR)"pcipc.hidd"                              },
         { TAG_DONE,             0                                               }
     };
-    IPTR mmbase = 0;
+    UWORD segment = (UWORD)GetTagData(aHidd_PCIDriver_Segment, 0, msg->attrList);
+    UBYTE firstBus = (UBYTE)GetTagData(aHidd_PCIDriver_FirstBus, 0, msg->attrList);
     OOP_Object *controllerObj;
 
     D(bug("[PCIPC:Driver] %s: IRQ Routing Table @ 0x%p\n", __func__, routingtable);)
@@ -110,8 +161,21 @@ OOP_Object *PCIPC__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg
             }
         }
 
-        /* The buses we operate start at the host bridges the firmware describes */
-        PCIPC_DeclareFirmwareNodes(cl, controllerObj, 0, PCIPC_ACPINODE_HOST, 0);
+        data->segment = segment;
+
+        /*
+         * ECAM use is detected when the device at 0000:00:00.0 is found,
+         * which only happens on the instance for that bus. The instances
+         * for the other buses of the segment look at the same register.
+         * A segment other than 0 is only accessible through ECAM.
+         */
+        if (segment)
+            data->ecam = (APTR)PCIPC_ECAMAddress(PSD(cl), segment, firstBus, 0, 0);
+        else if (firstBus)
+            data->ecam = (APTR)(IPTR)PSD(cl)->ReadConfigLong(0, 0, 0, PCIEXBAR);
+
+        /* The buses we operate start at the host bridge the firmware describes */
+        PCIPC_DeclareFirmwareNodes(cl, controllerObj, segment, firstBus, PCIPC_ACPINODE_HOST, 0);
     }
     D(bug("[PCIPC:Driver] %s: returning 0x%p\n", __func__, controllerObj);)
 
@@ -183,23 +247,29 @@ ULONG PCIPC__Hidd_PCIDriver__ReadConfigLong(OOP_Class *cl, OOP_Object *o,
         /*
             Use legacy access if MMIO isnt possible.
         */
-        return PSD(cl)->ReadConfigLong(msg->bus, msg->dev, msg->sub, msg->reg);
+        return PCIPC_ReadConfigLong(PSD(cl), data->segment, msg->bus, msg->dev, msg->sub, msg->reg);
     }
 }
 
 UWORD PCIPC__Hidd_PCIDriver__ReadConfigWord(OOP_Class *cl, OOP_Object *o,
                                             struct pHidd_PCIDriver_ReadConfigWord *msg)
 {
-    return ReadConfigWord(PSD(cl), msg->bus, msg->dev, msg->sub, msg->reg);
+    struct PCIPCBusData *data = OOP_INST_DATA(cl, o);
+
+    if (msg->reg & 1)
+    {
+        bug("[PCIPC:Driver] %s: missaligned word access! (reg = %u)\n", __func__, msg->reg);
+    }
+
+    return ReadSegConfigWord(PSD(cl), data->segment, msg->bus, msg->dev, msg->sub, msg->reg);
 }
 
 UBYTE PCIPC__Hidd_PCIDriver__ReadConfigByte(OOP_Class *cl, OOP_Object *o,
                                             struct pHidd_PCIDriver_ReadConfigByte *msg)
 {
-    pcicfg temp;
+    struct PCIPCBusData *data = OOP_INST_DATA(cl, o);
 
-    temp.ul = PSD(cl)->ReadConfigLong(msg->bus, msg->dev, msg->sub, (msg->reg & ~3));
-    return temp.ub[msg->reg & 3];
+    return ReadSegConfigByte(PSD(cl), data->segment, msg->bus, msg->dev, msg->sub, msg->reg);
 }
 
 void PCIPC__Hidd_PCIDriver__WriteConfigLong(OOP_Class *cl, OOP_Object *o,
@@ -222,7 +292,8 @@ void PCIPC__Hidd_PCIDriver__WriteConfigLong(OOP_Class *cl, OOP_Object *o,
         /*
             Use legacy access if MMIO isnt possible.
         */
-        PSD(cl)->WriteConfigLong(msg->bus, msg->dev, msg->sub, msg->reg, msg->val);
+        if (!data->segment)
+            PSD(cl)->WriteConfigLong(msg->bus, msg->dev, msg->sub, msg->reg, msg->val);
     }
 }
 
@@ -258,7 +329,8 @@ void PCIPC__Hidd_PCIDriver__WriteConfigWord(OOP_Class *cl, OOP_Object *o,
         /*
             Use legacy access if MMIO isnt possible.
         */
-        PSD(cl)->WriteConfigWord(msg->bus, msg->dev, msg->sub, msg->reg, msg->val);
+        if (!data->segment)
+            PSD(cl)->WriteConfigWord(msg->bus, msg->dev, msg->sub, msg->reg, msg->val);
     }
 }
 
@@ -387,7 +459,7 @@ static void FindIRQRouting(struct pcipc_staticdata *psd, struct acpiHostBridge *
                 func_num = address & 0xff;
 
                 /* Check if this is a PCI-PCI bridge */
-                is_bridge = ReadConfigWord(psd, bus_num, dev_num, func_num,
+                is_bridge = ReadSegConfigWord(psd, ahb->ahb_Segment, bus_num, dev_num, func_num,
                     PCIBR_SUBCLASS) == 0x0604;
 
                 /* Look for more routing tables */
@@ -397,7 +469,7 @@ static void FindIRQRouting(struct pcipc_staticdata *psd, struct acpiHostBridge *
                         __func__, bus_num, dev_num, func_num);)
 
                     /* Get this bridge's bus number */
-                    child_bus_num = ReadConfigByte(psd, bus_num, dev_num, func_num,
+                    child_bus_num = ReadSegConfigByte(psd, ahb->ahb_Segment, bus_num, dev_num, func_num,
                         PCIBR_SECBUS);
                     FindIRQRouting(psd, ahb, child, child_bus_num);
                 }
@@ -409,20 +481,83 @@ static void FindIRQRouting(struct pcipc_staticdata *psd, struct acpiHostBridge *
     return;
 }
 
+/* Evaluates an object of the namespace that has to be an integer */
+static BOOL ACPIEvalInteger(ACPI_HANDLE handle, char *name, ULONG *value)
+{
+    ACPI_BUFFER buffer = { ACPI_ALLOCATE_BUFFER, NULL };
+    BOOL found = FALSE;
+
+    if (ACPI_SUCCESS(AcpiEvaluateObject(handle, name, NULL, &buffer)) && buffer.Pointer)
+    {
+        ACPI_OBJECT *obj = buffer.Pointer;
+
+        if (obj->Type == ACPI_TYPE_INTEGER)
+        {
+            *value = (ULONG)obj->Integer.Value;
+            found = TRUE;
+        }
+        FreeVec(buffer.Pointer);
+    }
+
+    return found;
+}
+
+/* Takes the start of the first bus number range among the resources */
+static ACPI_STATUS ACPIHostBridgeBusNoCallback(ACPI_RESOURCE *resource, void *data)
+{
+    LONG *bus = (LONG *)data;
+    ACPI_RESOURCE_ADDRESS64 addr;
+
+    if ((*bus == -1) && ACPI_SUCCESS(AcpiResourceToAddress64(resource, &addr)) &&
+        (addr.ResourceType == ACPI_BUS_NUMBER_RANGE) &&
+        (addr.Address.Minimum <= addr.Address.Maximum) && (addr.Address.Minimum <= 255))
+    {
+        D(bug("[PCIPC:Driver] %s: Bus Range = %u->%u\n", __func__,
+            (ULONG)addr.Address.Minimum, (ULONG)addr.Address.Maximum);)
+        *bus = (LONG)addr.Address.Minimum;
+    }
+
+    return AE_OK;
+}
+
+/*
+ * Where the buses behind a host bridge are: the segment is _SEG, or 0
+ * without it. The first bus is the start of the bus number range in _CRS,
+ * otherwise _BBN. A bridge that says neither is the only one of its
+ * segment, and its buses start at 0. Returns whether the bus was given.
+ */
+static BOOL ACPIHostBridgeLocation(ACPI_HANDLE handle, UWORD *segment, UBYTE *bus)
+{
+    ULONG value;
+    LONG busNo = -1;
+
+    *segment = ACPIEvalInteger(handle, METHOD_NAME__SEG, &value) ? (UWORD)value : 0;
+
+    AcpiWalkResources(handle, METHOD_NAME__CRS, ACPIHostBridgeBusNoCallback, &busNo);
+    if ((busNo == -1) && ACPIEvalInteger(handle, METHOD_NAME__BBN, &value) && (value <= 255))
+        busNo = (LONG)value;
+
+    *bus = (busNo == -1) ? 0 : (UBYTE)busNo;
+
+    D(bug("[PCIPC:Driver] %s: segment %04x, first bus %02x%s\n", __func__,
+        *segment, *bus, (busNo == -1) ? " (assumed)" : "");)
+
+    return (busNo != -1);
+}
+
 /*
  * The driver and device objects tell where in the ACPI namespace they are
  * described (see PCIPC_DeclareFirmwareNodes()). Collect the host bridges
- * and the nodes with a PCI address below them. This is kept apart from the
- * routing table search above, which takes only the host bridges it can
- * route for.
+ * and the nodes with a PCI address below them.
  */
-static void ACPIRecordNode(struct pcipc_staticdata *psd, ACPI_HANDLE handle, UBYTE bus, UBYTE dev, UBYTE sub)
+static void ACPIRecordNode(struct pcipc_staticdata *psd, ACPI_HANDLE handle, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub)
 {
     struct PCIPCACPINode *an = AllocVec(sizeof(struct PCIPCACPINode), MEMF_ANY);
 
     if (an)
     {
         an->handle = handle;
+        an->segment = segment;
         an->bus = bus;
         an->dev = dev;
         an->sub = sub;
@@ -430,7 +565,7 @@ static void ACPIRecordNode(struct pcipc_staticdata *psd, ACPI_HANDLE handle, UBY
     }
 }
 
-static void ACPIScanBus(struct pcipc_staticdata *psd, ACPI_HANDLE parent, UBYTE bus)
+static void ACPIScanBus(struct pcipc_staticdata *psd, ACPI_HANDLE parent, UWORD segment, UBYTE bus)
 {
     ACPI_HANDLE child = NULL;
 
@@ -445,17 +580,17 @@ static void ACPIScanBus(struct pcipc_staticdata *psd, ACPI_HANDLE parent, UBYTE 
                 UBYTE dev = (info->Address >> 16) & 0xff;
                 UWORD sub = info->Address & 0xffff;     /* 0xffff: every function */
 
-                ACPIRecordNode(psd, child, bus, dev, (sub == 0xffff) ? 0xff : sub);
+                ACPIRecordNode(psd, child, segment, bus, dev, (sub == 0xffff) ? 0xff : sub);
 
                 if (sub == 0xffff)
                     sub = 0;
                 /* Carry on behind PCI-PCI bridges */
-                if (ReadConfigWord(psd, bus, dev, sub, PCIBR_SUBCLASS) == 0x0604)
+                if (ReadSegConfigWord(psd, segment, bus, dev, sub, PCIBR_SUBCLASS) == 0x0604)
                 {
-                    UBYTE secbus = ReadConfigByte(psd, bus, dev, sub, PCIBR_SECBUS);
+                    UBYTE secbus = ReadSegConfigByte(psd, segment, bus, dev, sub, PCIBR_SECBUS);
 
                     if (secbus > bus)
-                        ACPIScanBus(psd, child, secbus);
+                        ACPIScanBus(psd, child, segment, secbus);
                 }
             }
             FreeVec(info);
@@ -463,208 +598,68 @@ static void ACPIScanBus(struct pcipc_staticdata *psd, ACPI_HANDLE parent, UBYTE 
     }
 }
 
-static ACPI_STATUS ACPIScanHostBridge(ACPI_HANDLE handle, ULONG nesting_level,
-    void *context, void **return_value)
-{
-    struct pcipc_staticdata *psd = (struct pcipc_staticdata *)context;
-    struct PCIPCACPINode *an;
-    ACPI_BUFFER buffer = { ACPI_ALLOCATE_BUFFER, NULL };
-    UBYTE bus = 0;
-
-    /* A host bridge is reported once for every ID it matches */
-    ForeachNode(&psd->pcipc_acpiNodes, an)
-    {
-        if (an->handle == handle)
-            return AE_OK;
-    }
-
-    if (ACPI_SUCCESS(AcpiEvaluateObject(handle, "_BBN", NULL, &buffer)) && buffer.Pointer)
-    {
-        ACPI_OBJECT *obj = buffer.Pointer;
-
-        if (obj->Type == ACPI_TYPE_INTEGER)
-            bus = obj->Integer.Value;
-        FreeVec(buffer.Pointer);
-    }
-
-    /* The host bridge itself is what the driver object stands for */
-    ACPIRecordNode(psd, handle, bus, PCIPC_ACPINODE_HOST, 0);
-    ACPIScanBus(psd, handle, bus);
-
-    return AE_OK;
-}
-
-#undef UtilityBase
-#define UtilityBase (psd->utilityBase)
-
-static unsigned int ACPIHostBridgeBusNoCallback(struct acpi_resource *resource, void *data)
-{
-    D(bug("[PCIPC:Driver] %s()\n", __func__);)
-    if ((resource->Length > 0) && (resource->Type == ACPI_BUS_NUMBER_RANGE))
-    {
-        LONG *bus = (ULONG *)data;
-        D(bug("[PCIPC:Driver] %s: Bus Range = %u->%u\n", __func__, resource->Data.Address64.Address.Minimum, resource->Data.Address64.Address.Maximum);)
-        *bus = (LONG)resource->Data.Address64.Address.Minimum;
-    }
-    return AE_OK;
-}
-
-static void ACPIHostBridgeEval(ACPI_HANDLE handle, struct acpiHostBridge *hbNode)
-{
-    ACPI_BUFFER buffer;
-    ACPI_STATUS Status;
-    buffer.Length = ACPI_ALLOCATE_LOCAL_BUFFER;
-    LONG busNo = -1;
-
-    Status = AcpiEvaluateObject(handle, METHOD_NAME__BBN,
-        NULL, &buffer);
-    if (!ACPI_FAILURE (Status))
-    {
-        D(
-            bug("[PCIPC:Driver] %s: _BBN method returned (%p)\n",
-                    __func__, buffer.Pointer);
-            bug("[PCIPC:Driver] %s:     = %p\n",
-                    __func__, *(ULONG *)buffer.Pointer);
-        )
-        hbNode->ahb_Node.ln_Type = (UBYTE)(*(LONG *)buffer.Pointer);
-        FreeVec(buffer.Pointer);
-        buffer.Pointer = NULL;
-    }
-
-    /* Check the devices resource settings for the Bus number .. */
-    Status = AcpiWalkResources(handle, METHOD_NAME__CRS, ACPIHostBridgeBusNoCallback, &busNo);
-    if ((!ACPI_FAILURE (Status)) && (busNo != -1))
-    {
-        D(bug("[PCIPC:Driver] %s: CRS returned bus #%u\n", __func__, (UBYTE)busNo);)
-    }
-
-    if ((hbNode->ahb_Node.ln_Type != (UBYTE)busNo) && (busNo != -1))
-        hbNode->ahb_Node.ln_Type = (UBYTE)busNo;
-
-    /* Attempt to find the ECAM address, if this is a
-     * hot plug capable host bridge */
-    buffer.Length = ACPI_ALLOCATE_LOCAL_BUFFER;
-    Status = AcpiEvaluateObject(handle, METHOD_NAME__CBA,
-        NULL, &buffer);
-    if (!ACPI_FAILURE (Status))
-    {
-        D(
-            bug("[PCIPC:Driver] %s: _CBA method returned\n",
-                    __func__);
-            bug("[PCIPC:Driver] %s:     = %p\n",
-                    __func__, *(ULONG *)buffer.Pointer);
-        )
-        FreeVec(buffer.Pointer);
-        buffer.Pointer = NULL;
-        /* Attempt to find the segment number ... */
-        buffer.Length = ACPI_ALLOCATE_LOCAL_BUFFER;
-        Status = AcpiEvaluateObject(handle, METHOD_NAME__SEG,
-            NULL, &buffer);
-        if (!ACPI_FAILURE (Status))
-        {
-            D(
-                bug("[PCIPC:Driver] %s: _SEG method returned\n",
-                        __func__);
-                bug("[PCIPC:Driver] %s:     = %p\n",
-                        __func__, *(ULONG *)buffer.Pointer);
-            )
-            FreeVec(buffer.Pointer);
-            buffer.Pointer = NULL;
-        }
-        else
-        {
-            D(bug("[PCIPC:Driver] %s: _SEG failed (%08x)\n", __func__, Status);)
-        }
-    }
-    else
-    {
-        D(bug("[PCIPC:Driver] %s: _CBA failed (%08x)\n", __func__, Status);)
-    }
-}
-
-/* Parse a routing table */
+/*
+ * Collect the host bridges, with the interrupt routing for the buses behind
+ * each of them. The list is kept in the order of segment and first bus.
+ */
 static ACPI_STATUS ACPIHostBridgeCallbackA(ACPI_HANDLE handle, ULONG nesting_level,
     void *context, void **return_value)
 {
     struct pcipc_staticdata *psd = (struct pcipc_staticdata *)context;
+    struct List *bridges = (struct List *)return_value;
     struct acpiHostBridge *hbNode, *tmp;
-    ACPI_DEVICE_INFO *hbInfo;
-    ACPI_STATUS Status;
+    struct Node *pred = NULL;
+    BOOL busGiven;
 
     D(bug("[PCIPC:Driver] %s: Host bridge handle @ 0x%p\n", __func__, handle);)
 
-    /* Get device:function part of PCI address */
-    Status = AcpiGetObjectInfo(handle, &hbInfo);
-    if (!ACPI_FAILURE (Status))
+    /* A host bridge is reported once for every ID it matches */
+    ForeachNode(bridges, tmp)
     {
-        if ((hbInfo->Valid & (ACPI_VALID_ADR | ACPI_VALID_HID)) == (ACPI_VALID_ADR | ACPI_VALID_HID))
-        {
-            BOOL found = FALSE;
-            
-            hbNode = AllocVec(sizeof(struct acpiHostBridge) + hbInfo->HardwareId.Length + 1, MEMF_CLEAR);
-            hbNode->ahb_Node.ln_Name = (APTR)((IPTR)hbNode + sizeof(struct acpiHostBridge));
-            CopyMem(hbInfo->HardwareId.String, hbNode->ahb_Node.ln_Name, hbInfo->HardwareId.Length);
-            hbNode->ahb_Node.ln_Type = -1;
-            NEWLIST(&hbNode->ahb_irqRoutingTable);
-
-            D(bug("[PCIPC:Driver] %s: host bridge hid '%s' (type %u)\n",
-                __func__, hbNode->ahb_Node.ln_Name, hbInfo->Type);)
-
-            ACPIHostBridgeEval(handle, hbNode);
-
-            if (hbNode->ahb_Node.ln_Type == -1)
-                hbNode->ahb_Node.ln_Type = 1;
-            hbNode->ahb_Node.ln_Pri = -hbNode->ahb_Node.ln_Type;
-            D(bug("[PCIPC:Driver] %s: bus id #%u\n", __func__, hbNode->ahb_Node.ln_Type);)
-            ForeachNode((struct List *)return_value, tmp)
-            {
-                if ((!Stricmp(tmp->ahb_Node.ln_Name, hbNode->ahb_Node.ln_Name)) &&
-                    (tmp->ahb_Node.ln_Type == hbNode->ahb_Node.ln_Type))
-                {
-                    found = TRUE;
-                }
-            }
-
-            if (!found)
-            {
-                UINT32 busNumber = 0;
-                ACPI_OBJECT *obj;
-                ACPI_BUFFER outBuf = { ACPI_ALLOCATE_BUFFER, NULL };
-                BOOL busValid = FALSE;
-
-                Status = AcpiEvaluateObject(handle, "_BBN", NULL, &outBuf);
-                if (ACPI_SUCCESS(Status)) {
-                    obj = (ACPI_OBJECT *)outBuf.Pointer;
-                    if (obj && obj->Type == ACPI_TYPE_INTEGER) {
-                        busNumber = obj->Integer.Value;
-                        busValid = TRUE;
-                        D(bug("[PCIPC:Driver] %s: evaluated _BBN = %u\n", __func__, busNumber));
-                    } else {
-                        bug("[PCIPC:Driver] %s: WARNING: _BBN present but not integer (type %u), falling back\n", 
-                            __func__, obj ? obj->Type : 0xFFFF);
-                    }
-                    FreeVec(outBuf.Pointer);
-                }
-                if (!busValid) {
-                    // fallback from _ADR
-                    busNumber = (hbInfo->Address >> 16) & 0xFFFF;
-                    if (busNumber > 255)
-                        busNumber = 0;  // Clamp to valid PCI bus range
-                }
-                D(bug("[PCIPC:Driver] %s: Checking routing for bus %u\n", __func__, busNumber));
-                FindIRQRouting(psd, hbNode, handle, busNumber);
-
-                Enqueue((struct List *)return_value, &hbNode->ahb_Node);
-            }
-            else
-            {
-                D(bug("[PCIPC:Driver] %s: host bridge (bus id %u) already registered!\n",
-                        __func__, hbNode->ahb_Node.ln_Type);)
-                FreeVec(hbNode);
-            }
-        }
-        FreeVec(hbInfo);
+        if (tmp->ahb_Handle == handle)
+            return AE_OK;
     }
+
+    hbNode = AllocVec(sizeof(struct acpiHostBridge), MEMF_CLEAR);
+    if (!hbNode)
+        return AE_OK;
+
+    hbNode->ahb_Handle = handle;
+    NEWLIST(&hbNode->ahb_irqRoutingTable);
+    busGiven = ACPIHostBridgeLocation(handle, &hbNode->ahb_Segment, &hbNode->ahb_Bus);
+
+    /* Every function is operated by one driver instance: one bridge per first bus */
+    ForeachNode(bridges, tmp)
+    {
+        if ((tmp->ahb_Segment == hbNode->ahb_Segment) && (tmp->ahb_Bus == hbNode->ahb_Bus))
+        {
+            bug("[PCIPC:Driver] %s: host bridge for %04x:%02x%s is already known, ignoring this one\n",
+                __func__, hbNode->ahb_Segment, hbNode->ahb_Bus, busGiven ? "" : " (no bus number given)");
+            FreeVec(hbNode);
+            return AE_OK;
+        }
+        if ((tmp->ahb_Segment < hbNode->ahb_Segment) ||
+            ((tmp->ahb_Segment == hbNode->ahb_Segment) && (tmp->ahb_Bus < hbNode->ahb_Bus)))
+            pred = (struct Node *)&tmp->ahb_Node;
+    }
+
+    if (hbNode->ahb_Segment &&
+        !PCIPC_ECAMAddress(psd, hbNode->ahb_Segment, hbNode->ahb_Bus, 0, 0))
+    {
+        bug("[PCIPC:Driver] %s: no ECAM window for %04x:%02x, the buses of this host bridge are not accessible\n",
+            __func__, hbNode->ahb_Segment, hbNode->ahb_Bus);
+        FreeVec(hbNode);
+        return AE_OK;
+    }
+
+    ACPIRecordNode(psd, handle, hbNode->ahb_Segment, hbNode->ahb_Bus, PCIPC_ACPINODE_HOST, 0);
+    ACPIScanBus(psd, handle, hbNode->ahb_Segment, hbNode->ahb_Bus);
+
+    D(bug("[PCIPC:Driver] %s: Checking routing for bus %04x:%02x\n", __func__,
+        hbNode->ahb_Segment, hbNode->ahb_Bus));
+    FindIRQRouting(psd, hbNode, handle, hbNode->ahb_Bus);
+
+    Insert(bridges, (struct Node *)&hbNode->ahb_Node, pred);
 
     return AE_OK;
 }
@@ -718,9 +713,6 @@ static int PCIPC_InitClass(LIBBASETYPEPTR LIBBASE)
     /* Find ACPI PCI Host Bridges and their routing tables */
     if (ACPICABase)
     {
-        AcpiGetDevices("PNP0A03", ACPIScanHostBridge, _psd, NULL);
-        AcpiGetDevices("PNP0A08", ACPIScanHostBridge, _psd, NULL);
-
         NEWLIST(&acpiHBridges);
         status = AcpiGetDevices("PNP0A03", ACPIHostBridgeCallbackA, _psd, (void **)&acpiHBridges);
         if (ACPI_FAILURE(status)) {
@@ -752,13 +744,17 @@ static int PCIPC_InitClass(LIBBASETYPEPTR LIBBASE)
             struct TagItem ptags[] =
             {
                 { aHidd_PCIDriver_IRQRoutingTable,      0 },
+                { aHidd_PCIDriver_Segment,              0 },
+                { aHidd_PCIDriver_FirstBus,             0 },
                 { TAG_DONE,                             0 }
             };
             msg.instanceTags = ptags;
             ForeachNodeSafe(&acpiHBridges, hbNode, tmpNode)
             {
-                Remove(&hbNode->ahb_Node);
+                Remove((struct Node *)&hbNode->ahb_Node);
                 ptags[0].ti_Data = (IPTR)&hbNode->ahb_irqRoutingTable;
+                ptags[1].ti_Data = hbNode->ahb_Segment;
+                ptags[2].ti_Data = hbNode->ahb_Bus;
                 D(bug("[PCIPC:Driver] %s: Registering ACPI Driver Instance(s) with PCI base class...\n", __func__);)
                 OOP_DoMethod(pci, (OOP_Msg)pmsg);
                 FreeVec(hbNode);

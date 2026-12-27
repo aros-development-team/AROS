@@ -1391,6 +1391,32 @@ WORD cmdFlush(struct IOUsbHWReq *ioreq,
 /* \\\ */
 
 #if defined(PCIUSB_WIP_ISO)
+/*
+ * The controller that holds an isochronous handler. Normally found through
+ * the device's address, but a device taken off its controller (unplugged,
+ * or every device after xhciRecoverController) has lost that mapping by
+ * the time its class driver stops and frees the stream.
+ */
+static struct PCIController *uhwFindRTIsoController(struct PCIUnit *unit, struct IOUsbHWReq *ioreq)
+{
+    struct PCIController *hc = unit->hu_DevControllers[ioreq->iouh_DevAddr];
+    struct RTIsoNode *rtn;
+
+    if(hc)
+        return hc;
+    Disable();
+    ForeachNode(&unit->hu_Controllers, hc) {
+        ForeachNode(&hc->hc_RTIsoHandlers, rtn) {
+            if(rtn->rtn_RTIso == ioreq->iouh_Data) {
+                Enable();
+                return hc;
+            }
+        }
+    }
+    Enable();
+    return NULL;
+}
+
 /* /// "cmdAddIsoHandler()" */
 /*
  *======================================================================
@@ -1452,6 +1478,7 @@ WORD cmdAddIsoHandler(struct IOUsbHWReq *ioreq,
         requested_ptds = 2;
 
     if(rtn->rtn_PTDs && rtn->rtn_PTDCount != requested_ptds) {
+        xhciFreeIsochIO(hc, rtn);
         FreeMem(rtn->rtn_PTDs, rtn->rtn_PTDCount * sizeof(struct PTDNode *));
         rtn->rtn_PTDs = NULL;
         rtn->rtn_PTDCount = 0;
@@ -1467,34 +1494,6 @@ WORD cmdAddIsoHandler(struct IOUsbHWReq *ioreq,
         AddTail((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
         Enable();
         return UHIOERR_OUTOFMEMORY;
-    }
-
-    for(UWORD ptdidx = 0; ptdidx < rtn->rtn_PTDCount; ptdidx++) {
-        struct PTDNode *ptd = rtn->rtn_PTDs[ptdidx];
-
-        if(!ptd) {
-            ptd = AllocMem(sizeof(*ptd), MEMF_CLEAR);
-            if(!ptd) {
-                for(UWORD freectr = 0; freectr < ptdidx; freectr++) {
-                    if(rtn->rtn_PTDs[freectr])
-                        FreeMem(rtn->rtn_PTDs[freectr], sizeof(struct PTDNode));
-                    rtn->rtn_PTDs[freectr] = NULL;
-                }
-                Disable();
-                AddTail((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
-                Enable();
-                return UHIOERR_OUTOFMEMORY;
-            }
-            rtn->rtn_PTDs[ptdidx] = ptd;
-        } else {
-            bzero(ptd, sizeof(*ptd));
-            rtn->rtn_PTDs[ptdidx] = ptd;
-        }
-
-        ptd->ptd_Length = ioreq->iouh_MaxPktSize;
-        ptd->ptd_PktCount = 1;
-        ptd->ptd_PktLength[0] = ioreq->iouh_MaxPktSize;
-        ptd->ptd_Flags = (ioreq->iouh_Flags & UHFF_SPLITTRANS) ? PTDF_SITD : 0;
     }
 
     rtn->rtn_PTDCount = requested_ptds;
@@ -1559,14 +1558,17 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
 {
     struct PCIController *hc;
     struct RTIsoNode *rtn;
+    struct IOUsbHWRTIso *urti;
 
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
 
-    hc = unit->hu_DevControllers[ioreq->iouh_DevAddr];
+    hc = uhwFindRTIsoController(unit, ioreq);
     if(!hc) {
         return(UHIOERR_HOSTERROR);
     }
+
+    ObtainSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     Disable();
     rtn = (struct RTIsoNode *) hc->hc_RTIsoHandlers.mlh_Head;
@@ -1578,15 +1580,19 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
     }
     if(!rtn->rtn_Node.mln_Succ) {
         Enable();
+        ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
         KPRINTF(200, "UHCMD_REMISOHANDLER unable to find RTIso handler\n", ioreq);
         return(UHIOERR_BADPARAMS);
     }
-    Remove((struct Node *) rtn);
 
-    rtn->rtn_RTIso->urti_DriverPrivate1 = NULL;
-    rtn->rtn_RTIso = NULL;
+    Remove((struct Node *) rtn);
+    urti = rtn->rtn_RTIso;
+    if(urti)
+        urti->urti_DriverPrivate1 = NULL;
+    Enable();
 
     xhciFreeIsochIO(hc, rtn);
+    rtn->rtn_RTIso = NULL;
 
     if(rtn->rtn_PTDs) {
         FreeMem(rtn->rtn_PTDs, rtn->rtn_PTDCount * sizeof(struct PTDNode *));
@@ -1594,8 +1600,11 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
         rtn->rtn_PTDCount = 0;
     }
 
+    Disable();
     AddHead((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
     Enable();
+
+    ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     KPRINTF(10, "UHCMD_REMISOHANDLER processed ioreq: 0x%08lx\n", ioreq);
     return(RC_OK);
@@ -1676,7 +1685,7 @@ WORD cmdStopRTIso(struct IOUsbHWReq *ioreq,
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
 
-    hc = unit->hu_DevControllers[ioreq->iouh_DevAddr];
+    hc = uhwFindRTIsoController(unit, ioreq);
     if(!hc) {
         return(UHIOERR_HOSTERROR);
     }
@@ -2014,6 +2023,21 @@ AROS_INTH1(uhwNakTimeoutInt, struct PCIUnit *,  unit)
         causeint = FALSE;
         {
             struct List *TOList;
+            struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+
+            /*
+             * A controller that stopped by itself raises no interrupt (HCE
+             * never does): look for it here as well.
+             */
+            if(xhcic && __atomic_load_n(&xhcic->xhc_Running, __ATOMIC_ACQUIRE)) {
+                volatile struct xhci_hcopr *hcopr = (volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR;
+                ULONG usbcmd = XHCI_RD32(hcopr->usbcmd);
+                ULONG usbsts = XHCI_RD32(hcopr->usbsts);
+
+                if(!(usbcmd & XHCIF_USBCMD_RS) ||
+                        (usbsts & (XHCIF_USBSTS_HSE | XHCIF_USBSTS_HCE | XHCIF_USBSTS_HCH)))
+                    xhciNoteHalt(hc, usbsts);
+            }
             xhciUpdateFrameCounter(hc);
             framecnt = hc->hc_FrameCounter;
 

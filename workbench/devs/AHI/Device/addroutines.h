@@ -66,6 +66,21 @@
 
 typedef LONG(ADDFUNC)(ADDARGS);
 
+/* The difference needs up to 33 signed bits. Widen before subtracting and
+   measure from the nearer endpoint so the product fits in 64 signed bits. */
+static inline LONG
+InterpolateLong(LONG start, LONG end, Fixed64 fraction)
+{
+    Fixed64 delta = (Fixed64) end - start;
+
+    if(fraction >= 0x80000000LL) {
+        start = end;
+        fraction -= 0x100000000LL;
+    }
+
+    return (LONG)(start + ((delta * fraction) >> 32));
+}
+
 LONG AddByteMono(ADDARGS);
 LONG AddByteStereo(ADDARGS);
 LONG AddBytesMono(ADDARGS);

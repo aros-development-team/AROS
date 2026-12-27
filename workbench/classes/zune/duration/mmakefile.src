@@ -1,0 +1,23 @@
+# Copyright (C) 2026, Andy Rexx. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+USER_CFLAGS := $(PARANOIA_CFLAGS)
+USER_LDFLAGS := -static
+
+FILES         := duration
+INCLUDE_FILES := duration.h
+
+#MM- workbench-classes-zune : workbench-classes-zune-duration
+
+#MM  workbench-classes-zune-duration : includes
+
+%build_module \
+    mmake=workbench-classes-zune-duration \
+    modname=Duration modtype=mcc \
+    conffile=duration.conf uselibs=stdc
+
+%copy_includes path=zune
+
+%common
+%include_deps

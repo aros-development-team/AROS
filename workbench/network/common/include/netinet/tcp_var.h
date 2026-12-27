@@ -656,6 +656,7 @@ void	 tcp_pulloutofband __P((struct socket *,
 	    struct tcphdr *, struct mbuf *));
 void	 tcp_quench __P((struct inpcb *, int));
 int	 tcp_reass __P((struct tcpcb *, struct tcphdr *, int, struct mbuf *));
+void	 tcp_reass_flush __P((struct tcpcb *));
 void	 tcp_respond __P((struct tcpcb *, const struct inetfamily *,
 	    const void *, const void *, tcp_ahdr_t *, struct mbuf *,
 	    tcp_seq, tcp_seq, int));

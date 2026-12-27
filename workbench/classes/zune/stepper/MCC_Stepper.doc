@@ -30,9 +30,11 @@ Stepper.mcc/Stepper.mcc
    editing, cursor movement, selection and refresh; Stepper owns the numeric
    range, committed value, button actions and Numeric notifications.
 
-   Press Return to commit typed text. Clicking either step button first commits
-   the current editor value and then changes it by one when the corresponding
-   bound permits it. Mouse-wheel input also changes the committed value by one.
+   Typed text is committed by Return and when the object stops being the
+   active object: the user moves on with Tab or clicks elsewhere in the
+   window. Clicking either step button first commits the current editor value
+   and then changes it by one when the corresponding bound permits it.
+   Mouse-wheel input also changes the committed value by one.
 
    MUIA_Numeric_Reverse exchanges the visible plus and minus actions. The
    editable field always contains plain signed decimal text so it can be edited
@@ -53,8 +55,9 @@ Stepper.mcc/MUIA_Numeric_Value
    mirrors the result into the String editor. A changed value uses ordinary MUI
    notifications for MUIA_Numeric_Value.
 
-   Typing changes the editor first. Return commits the parsed signed decimal
-   value. A step-button or wheel action also commits the editor before stepping.
+   Typing changes the editor first. Return, leaving the field (Tab or a click
+   elsewhere in the window) or a step-button or wheel action commits the
+   parsed signed decimal value.
 
 
 Stepper.mcc/MUIA_Numeric_Min

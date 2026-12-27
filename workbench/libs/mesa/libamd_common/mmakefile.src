@@ -14,6 +14,7 @@ AMD_GENDIR := $(top_builddir)/src/amd/common
 
 # Core AMD common C sources (from meson.build amd_common_files)
 AMD_COMMON_C_SOURCES := \
+    ac_barrier \
     ac_binary \
     ac_cmdbuf \
     ac_cmdbuf_cp \
@@ -28,6 +29,7 @@ AMD_COMMON_C_SOURCES := \
     ac_debug \
     ac_descriptors \
     ac_formats \
+    ac_rdf \
     ac_shadowed_regs \
     ac_spm \
     ac_spm_config \
@@ -57,6 +59,7 @@ AMD_COMMON_NIR_SOURCES := \
     nir/ac_nir_cull \
     nir/ac_nir_create_gs_copy_shader \
     nir/ac_nir_fixup_smem_loads_null_prt \
+    nir/ac_nir_lower_fs_input_loads \
     nir/ac_nir_lower_esgs_io_to_mem \
     nir/ac_nir_lower_global_access \
     nir/ac_nir_lower_image_opcodes_cdna \

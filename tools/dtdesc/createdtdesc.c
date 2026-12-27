@@ -7,6 +7,8 @@
 #include "createdtdesc.h"
 #include "parser.h"
 
+#define DTCD_HUNK_HEADER 1011U
+
 /****i* createdtdesc/main ***************************************************
 *
 *   NAME
@@ -721,18 +723,22 @@ int Work(struct DTDesc *TheDTDesc)
 *   FUNCTION
 *       Requires non-empty Name and BaseName fields, supplies #? when Pattern is
 *       empty, and writes NAME, optional FVER, DTHD, and optional DTCD chunks to
-*       OutputName. DTHD numeric fields and mask words are converted to the file
-*       byte order used by the descriptor.
+*       OutputName. When DTCD input is requested, the complete file is read and
+*       must begin with HUNK_HEADER before OutputName is created. DTHD numeric
+*       fields and mask words are converted to the descriptor file byte order.
 *
 *   INPUTS
 *       TheDTDesc - Parsed descriptor state and output pathname.
 *
 *   RESULT
-*       TRUE when the descriptor is written; FALSE on validation, open, chunk,
-*       or data-write failure.
+*       TRUE when the descriptor is written; FALSE on descriptor validation, DTCD
+*       input, output open, chunk, or data-write failure.
 *
 *   NOTES
 *       The mask words in TheDTDesc are byte-swapped in place when required.
+*       DTCD validation checks the exact buffered payload later embedded; the
+*       AROS segment loader owns complete executable-format validation when the
+*       descriptor is used.
 *       Detected output-write failures remove the invocation-owned OutputName.
 *       NewIFF() owns cleanup if its initial FORM header cannot be written.
 *
@@ -744,6 +750,8 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
 {
  struct IFFHandle *IH;
  struct FileDataTypeHeader FileDTH;
+ void *DTCDdata = NULL;
+ size_t DTCDsize = 0;
  int i;
 
  if(!TheDTDesc)
@@ -775,14 +783,62 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
   TheDTDesc->Pattern[2]='\0';
  }
 
+ if(TheDTDesc->DTCD)
+ {
+  uint32_t HunkHeader;
+  FILE *dtcdInput;
+
+  /*
+   * DTCD names are explicit read-only inputs; following the named path is the
+   * requested operation. Validation is performed on the bytes read here.
+   */
+  dtcdInput=fopen(TheDTDesc->DTCD, "rb"); /* Flawfinder: ignore */
+
+  if(!dtcdInput)
+  {
+   return(FALSE);
+  }
+
+  DTCDsize=FileSize(dtcdInput);
+  if(DTCDsize<sizeof(HunkHeader))
+  {
+   fclose(dtcdInput);
+   return(FALSE);
+  }
+
+  DTCDdata=malloc(DTCDsize);
+  if(!DTCDdata)
+  {
+   fclose(dtcdInput);
+   return(FALSE);
+  }
+
+  if(fread(DTCDdata, 1, DTCDsize, dtcdInput)!=DTCDsize)
+  {
+   free(DTCDdata);
+   fclose(dtcdInput);
+   return(FALSE);
+  }
+  fclose(dtcdInput);
+
+  memcpy(&HunkHeader, DTCDdata, sizeof(HunkHeader));
+  if(Swap32IfLE(HunkHeader)!=DTCD_HUNK_HEADER)
+  {
+   free(DTCDdata);
+   return(FALSE);
+  }
+ }
+
  IH=NewIFF(TheDTDesc->OutputName, MAKE_ID('D','T','Y','P'));
  if(!IH)
  {
+  free(DTCDdata);
   return(FALSE);
  }
 
  if(!NewChunk(IH, MAKE_ID('N','A','M','E')))
  {
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -791,6 +847,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  if(WriteChunkData(IH, TheDTDesc->Name, (strlen(TheDTDesc->Name)+1))<=0)
  {
   EndChunk(IH);
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -802,6 +859,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  {
   if(!NewChunk(IH, MAKE_ID('F','V','E','R')))
   {
+   free(DTCDdata);
    CloseIFF(IH);
    remove(TheDTDesc->OutputName);
    return(FALSE);
@@ -810,6 +868,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
   if(WriteChunkData(IH, TheDTDesc->Version, (strlen(TheDTDesc->Version)+1))<=0)
   {
    EndChunk(IH);
+   free(DTCDdata);
    CloseIFF(IH);
    remove(TheDTDesc->OutputName);
    return(FALSE);
@@ -820,6 +879,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
 
  if(!NewChunk(IH, MAKE_ID('D','T','H','D')))
  {
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -860,6 +920,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  if(WriteChunkData(IH, (char *) &FileDTH, sizeof(struct FileDataTypeHeader))<=0)
  {
   EndChunk(IH);
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -875,6 +936,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
   if(WriteChunkData(IH, (char *) TheDTDesc->DTH.dth_Mask, TheDTDesc->DTH.dth_MaskLen << 1)<=0)
   {
    EndChunk(IH);
+   free(DTCDdata);
    CloseIFF(IH);
    remove(TheDTDesc->OutputName);
    return(FALSE);
@@ -884,6 +946,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  if(WriteChunkData(IH, TheDTDesc->DTH.dth_Name, (strlen(TheDTDesc->DTH.dth_Name) + 1))<=0)
  {
   EndChunk(IH);
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -892,6 +955,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  if(WriteChunkData(IH, TheDTDesc->DTH.dth_BaseName, (strlen(TheDTDesc->DTH.dth_BaseName) + 1))<=0)
  {
   EndChunk(IH);
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -900,6 +964,7 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  if(WriteChunkData(IH, TheDTDesc->DTH.dth_Pattern, (strlen(TheDTDesc->DTH.dth_Pattern) + 1))<=0)
  {
   EndChunk(IH);
+  free(DTCDdata);
   CloseIFF(IH);
   remove(TheDTDesc->OutputName);
   return(FALSE);
@@ -907,44 +972,26 @@ int WriteOutDTD(struct DTDesc *TheDTDesc)
  
  EndChunk(IH);
 
- if(TheDTDesc->DTCD)
+ if(DTCDdata)
  {
-  void *DTCDdata = NULL;
-  int DTCDsize;
-  FILE *dtcdInput=fopen(TheDTDesc->DTCD, "r");
-  if(dtcdInput)
+  if(!NewChunk(IH, MAKE_ID('D','T','C','D')))
   {
-   fseek(dtcdInput, 0, SEEK_END); // seek to end of file
-   DTCDsize = ftell(dtcdInput); // get current file pointer
-   fseek(dtcdInput, 0, SEEK_SET); // seek back to beginning of file
-   DTCDdata=malloc(DTCDsize);
-   if (fread(DTCDdata, DTCDsize, 1, dtcdInput) > 0)
-   {
-    // TODO: validate the data is HUNK
-   }
-   fclose(dtcdInput);
-  }
-
-  if (DTCDdata)
-  {
-   if(!NewChunk(IH, MAKE_ID('D','T','C','D')))
-   {
-    CloseIFF(IH);
-    remove(TheDTDesc->OutputName);
-    return(FALSE);
-   }
-
-   if(WriteChunkData(IH, DTCDdata, DTCDsize)<=0)
-   {
-    free(DTCDdata);
-    EndChunk(IH);
-    CloseIFF(IH);
-    remove(TheDTDesc->OutputName);
-    return(FALSE);
-   }
    free(DTCDdata);
-   EndChunk(IH);
+   CloseIFF(IH);
+   remove(TheDTDesc->OutputName);
+   return(FALSE);
   }
+
+  if(WriteChunkData(IH, DTCDdata, DTCDsize)<=0)
+  {
+   EndChunk(IH);
+   free(DTCDdata);
+   CloseIFF(IH);
+   remove(TheDTDesc->OutputName);
+   return(FALSE);
+  }
+  free(DTCDdata);
+  EndChunk(IH);
  }
  CloseIFF(IH);
 
@@ -1152,7 +1199,7 @@ void Usage(char *ProgName)
  NamePtr = ProgName ? ProgName : DefaultName;
 
  fprintf(stderr, "\n"
-                 "usage: %s [-o <Output-Name>] [-m <DTCD binary>] <Input-Name>\n"
+                 "usage: %s [-o <Output-Name>] [-m <DTCD HUNK binary>] <Input-Name>\n"
                  "\n",
         NamePtr);
 }

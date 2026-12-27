@@ -85,7 +85,8 @@ static BOOL CmdWrite(struct DWMACBase *base, struct IOSana2Req *request)
     BYTE error = 0;
     ULONG wire_error = 0;
 
-    if ((unit->dwu_Flags & IFF_UP) == 0)
+    if ((unit->dwu_Flags & IFF_UP) == 0 ||
+        __atomic_load_n(&unit->dwu_DMAFault, __ATOMIC_ACQUIRE))
     {
         error = S2ERR_OUTOFSERVICE;
         wire_error = S2WERR_UNIT_OFFLINE;
@@ -436,8 +437,13 @@ static BOOL CmdOnline(struct DWMACBase *base, struct IOSana2Req *request)
         return TRUE;
     }
 
-    if ((unit->dwu_Flags & IFF_UP) == 0)
-        DWMAC_GoOnline(base, unit);
+    if (__atomic_load_n(&unit->dwu_DMAFault, __ATOMIC_ACQUIRE))
+        DWMAC_GoOffline(base, unit);
+    if ((unit->dwu_Flags & IFF_UP) == 0 && !DWMAC_GoOnline(base, unit))
+    {
+        request->ios2_Req.io_Error = S2ERR_OUTOFSERVICE;
+        request->ios2_WireError = S2WERR_RCVRBLE_HDW_ERR;
+    }
 
     return TRUE;
 }
@@ -446,8 +452,12 @@ static BOOL CmdOffline(struct DWMACBase *base, struct IOSana2Req *request)
 {
     struct DWMACUnit *unit = (APTR)request->ios2_Req.io_Unit;
 
-    if ((unit->dwu_Flags & IFF_UP) != 0)
-        DWMAC_GoOffline(base, unit);
+    if (((unit->dwu_Flags & IFF_UP) || unit->dwu_DMAStopFailed) &&
+        !DWMAC_GoOffline(base, unit))
+    {
+        request->ios2_Req.io_Error = S2ERR_OUTOFSERVICE;
+        request->ios2_WireError = S2WERR_RCVRBLE_HDW_ERR;
+    }
 
     return TRUE;
 }

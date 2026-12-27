@@ -244,7 +244,10 @@ $(top_libdir)/libgallium_v3d_gca.a : $(top_libdir)/libgallium_v3d.a \
 	$(Q)$(GCA_OBJCOPY) --redefine-syms=$(GCA_GENDIR)/gca_redefs.txt \
 		$(top_libdir)/libgallium_v3d.a $@
 	$(Q)$(GCA_AR) rs $@ $(GCA_GENDIR)/gca_bind.o $(GCA_GENDIR)/gca_glue.o
-	$(Q)cat $(GCA_GENDIR)/gca_private.list | xargs $(GCA_AR) rs $@
+	$(Q)for o in `cat $(GCA_GENDIR)/gca_private.list` ; do \
+	    $(GCA_OBJCOPY) --redefine-syms=$(GCA_GENDIR)/gca_redefs.txt $$o $$o.gca && \
+	    $(GCA_AR) rs $@ $$o.gca ; \
+	done
 
 #MM
 linklibs-gallium_v3d-gca : $(top_libdir)/libgallium_v3d_gca.a

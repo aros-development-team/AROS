@@ -208,16 +208,16 @@ void amdgpu_xcp_drv_release(void)
 
 /* --- what the hidd asks about the device --------------------------------- */
 
-extern struct drm_device *current_drm_device;
+struct drm_device *amdgpu_aros_card_drm(int card);
 
-BOOL amdgpu_aros_has_3d(void)
+BOOL amdgpu_aros_has_3d(int card)
 {
-    return current_drm_device != NULL;
+    return amdgpu_aros_card_drm(card) != NULL;
 }
 
-BOOL amdgpu_aros_has_mob(void)
+BOOL amdgpu_aros_has_mob(int card)
 {
-    return current_drm_device != NULL;
+    return amdgpu_aros_card_drm(card) != NULL;
 }
 
 void amdgpu_aros_reset(void)
@@ -226,10 +226,10 @@ void amdgpu_aros_reset(void)
 
 unsigned long compat_sleep_usecs(unsigned long usecs);
 
-/* Wait for the start of the next vertical blank of a CRTC. */
-int amdgpu_aros_wait_vblank(unsigned int crtc_id)
+/* Wait for the start of the next vertical blank of a card's CRTC. */
+int amdgpu_aros_wait_vblank(int card, unsigned int crtc_id)
 {
-    struct drm_device *dev = current_drm_device;
+    struct drm_device *dev = amdgpu_aros_card_drm(card);
     const struct drm_display_mode *mode;
     struct drm_crtc *crtc;
     unsigned long long line_ns;

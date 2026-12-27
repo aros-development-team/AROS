@@ -110,6 +110,7 @@ typedef char *   STRPTR;
 #define R_68K_32        1
 #define R_68K_PC32      4
 #define R_68K_PC16      5
+#define R_68K_PC8       6
 
 #define R_PPC_NONE      0
 #define R_PPC_ADDR32    1
@@ -599,15 +600,46 @@ static int relocate
                     set_error(EINVAL);
                     return 0;
                 }
-                value += rel->addend - offset;
+                /* LoadSeg() relocates a reference to another hunk against
+                 * the address of the longword, as AmigaOS does; one within
+                 * this hunk gets no HUNK_RELRELOC32 entry and is resolved
+                 * here */
+                value += rel->addend;
+                if (hh[shindex]->hunk == h->hunk)
+                    value -= offset;
                 break;
 
             case R_68K_PC16:
-                bug("[ELF2HUNK] Unsupported relocation type R_68K_PC16,\n");
-                bug("[ELF2HUNK]    for symbol '%s'\n", symname);
-                set_error(EINVAL);
-                return 0;
-                break;
+            case R_68K_PC8:
+                /* No hunk relocation is narrower than 32 bits: only a
+                 * reference within this hunk can be resolved, here */
+                if (shindex == SHN_ABS || hh[shindex]->hunk != h->hunk) {
+                    bug("[ELF2HUNK] %d-bit PC-relative relocation to '%s' in another hunk unsupported\n",
+                        ELF_R_TYPE(rel->info) == R_68K_PC16 ? 16 : 8, symname);
+                    set_error(EINVAL);
+                    return 0;
+                }
+                value += rel->addend - offset;
+                if (ELF_R_TYPE(rel->info) == R_68K_PC16) {
+                    value += (int16_t)ntohs(*(UWORD *)(h->data + offset));
+                    if ((int32_t)value < INT16_MIN || (int32_t)value > INT16_MAX) {
+                        bug("[ELF2HUNK] R_68K_PC16 to '%s' out of range\n", symname);
+                        set_error(EINVAL);
+                        return 0;
+                    }
+                    *(UWORD *)(h->data + offset) = htons(value);
+                } else {
+                    UBYTE *p = (UBYTE *)h->data + offset;
+
+                    value += (int8_t)*p;
+                    if ((int32_t)value < INT8_MIN || (int32_t)value > INT8_MAX) {
+                        bug("[ELF2HUNK] R_68K_PC8 to '%s' out of range\n", symname);
+                        set_error(EINVAL);
+                        return 0;
+                    }
+                    *p = value;
+                }
+                continue;
 
             case R_68k_NONE:
                 shid = ~0;

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: OOP function OOP_GetMethodID
 */
@@ -61,15 +61,22 @@
     
 /* #warning doesn't handle failures. (Should throw exception of some kind)
 */
+    /* The table is changed by other tasks while interfaces come and go */
+    ObtainSemaphoreShared(&GetOBase(OOPBase)->ob_IIDTableLock);
+
     idb = (struct iid_bucket *)iidtable->Lookup(iidtable, (IPTR)interfaceID, GetOBase(OOPBase));
     if (idb)
     {
-        D(bug("Got mid %ld\n", mid));
         /* Should throw exception here if methodbase == -1UL */
         mid = idb->methodbase + methodOffset;
 
+        ReleaseSemaphore(&GetOBase(OOPBase)->ob_IIDTableLock);
+
+        D(bug("Got mid %ld\n", mid));
         ReturnInt ("OOP_GetMethodID", ULONG, mid);
     }
+
+    ReleaseSemaphore(&GetOBase(OOPBase)->ob_IIDTableLock);
     
     /* Should throw exception here */
     

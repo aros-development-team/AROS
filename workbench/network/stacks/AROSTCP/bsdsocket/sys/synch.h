@@ -50,6 +50,9 @@ extern void tsleep_abort_timeout(struct SocketWaiter *, const struct timeval *);
 extern void tsleep_enter(struct SocketWaiter *, caddr_t, const char *);
 extern int  tsleep_main(struct SocketBase *, struct SocketWaiter *, ULONG blockmask);
 extern int  tsleep(struct SocketBase *, caddr_t, const char *,const struct timeval *);
+struct SignalSemaphore;
+extern int  tsleep_sem(struct SocketBase *, caddr_t, const char *, const struct timeval *,
+                       struct SignalSemaphore *);
 extern void wakeup(caddr_t);
 extern void wakeup_waiter(struct SocketWaiter *);
 
@@ -76,6 +79,7 @@ extern BOOL spl_init(void);
 typedef int spl_t;
 
 extern spl_t spl_n(spl_t newlevel);
+extern BOOL spl_attempt(spl_t newlevel, spl_t *old);
 
 #define spl0()          spl_n(SPL0)
 #define splsoftclock()  spl_n(SPLSOFTCLOCK)

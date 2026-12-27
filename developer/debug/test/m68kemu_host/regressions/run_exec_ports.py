@@ -51,23 +51,26 @@ def function(path, name):
     raise ValueError('%s: definition of %s not found' % (path, name))
 
 
-def run(args, output):
-    bridge = args.source_root / 'rom/m68kemu'
-    header, thunks = bridge / 'm68kemu_intern.h', bridge / 'm68kemu_thunks.c'
-    text = thunks.read_text(encoding='latin1')
-    table = re.search(r'const struct M68KThunkEntry m68kemu_thunks_exec\[\]\s*=\s*\{(.*?)\n\};', text, re.S)[1]
-    missing = [lvo for lvo, name in ENTRIES if not re.search(r'\{\s*%s\s*,\s*%s\s*\}' % (lvo, name), table)]
-    if missing:
-        raise ValueError('the exec table has no entry for -%s' % ', -'.join(missing))
-    native = re.search(r'^#define ML_NATIVE\(a\).*$', text, re.M)
-    if not native:
-        raise ValueError('ML_NATIVE not found')
+def check_dispatch(bridge):
     # CopyMem's low-memory rule repeats the two ranges that the CPU's write8 and
     # write16 drop. When those change, m68k_guest_write_guarded() has to follow.
     cpu_rule = 'ctx->low_guard && (addr < 8 || (addr >= 0x100 && addr < 0x1C0))'
     if (bridge / 'm68kemu_moira.cpp').read_text(encoding='latin1').count(cpu_rule) != 2:
         raise ValueError('write8/write16 no longer drop 0-7 and 0x100-0x1BF: review m68k_guest_write_guarded()')
-    output.mkdir(parents=True, exist_ok=True)
+    # -654 exists in both tables. Protect the entry installed for exec and
+    # the dispatch order that lets it win over the generated CreateIORequest.
+    startup = function(bridge / 'm68kemu_run.c', 'setup_and_execute')
+    dispatch = (bridge / 'm68kemu_moira.cpp').read_text(encoding='latin1')
+    manual = dispatch.index('for (ULONG j = 0; j < lib->num_thunks; j++)')
+    fallback = dispatch.index('for (ULONG j = 0; j < lib->num_gen_thunks; j++)', manual)
+    if not re.search(r'm68kemu_thunks_exec,\s*m68kemu_thunks_exec_count,', startup):
+        raise ValueError('exec no longer installs its manual table')
+    if not re.search(r'lib->thunks\[j\]\.lvo == lvo_offset.*?lib->thunks\[j\]\.thunk\(.*?return;',
+                     dispatch[manual:fallback], re.S):
+        raise ValueError('manual dispatch no longer completes before generated fallback')
+
+
+def write_constants(bridge, header, output, text):
     head = header.read_text(encoding='latin1')
     layouts = (bridge / 'm68kemu_shadow_layouts.h').read_text(encoding='latin1')
     constants = []
@@ -82,6 +85,22 @@ def run(args, output):
             raise ValueError('shadow layout type for %s not found' % struct_name)
         constants.append('#define %s %s' % (macro, m[1]))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+
+
+def run(args, output):
+    bridge = args.source_root / 'rom/m68kemu'
+    header, thunks = bridge / 'm68kemu_intern.h', bridge / 'm68kemu_thunks.c'
+    text = thunks.read_text(encoding='latin1')
+    table = re.search(r'const struct M68KThunkEntry m68kemu_thunks_exec\[\]\s*=\s*\{(.*?)\n\};', text, re.S)[1]
+    missing = [lvo for lvo, name in ENTRIES if not re.search(r'\{\s*%s\s*,\s*%s\s*\}' % (lvo, name), table)]
+    if missing:
+        raise ValueError('the exec table has no entry for -%s' % ', -'.join(missing))
+    native = re.search(r'^#define ML_NATIVE\(a\).*$', text, re.M)
+    if not native:
+        raise ValueError('ML_NATIVE not found')
+    check_dispatch(bridge)
+    output.mkdir(parents=True, exist_ok=True)
+    write_constants(bridge, header, output, text)
     (output / 'accessors.inc').write_text(''.join(function(header, n) for n in ACCESSORS))
     (output / 'thunks.inc').write_text(native[0] + '\n' + ''.join(function(thunks, n) for n in THUNKS))
     if args.prepare_only:

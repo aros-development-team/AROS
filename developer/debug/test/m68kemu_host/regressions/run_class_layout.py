@@ -15,6 +15,8 @@ import shlex
 import subprocess  # nosec B404 - this developer test must run a compiler
 import tempfile
 
+from run_guest_objects import write_guest_new_fields, write_previous
+
 
 def extract_function(source, name, filename='m68kemu_boopsi.c'):
     masked = re.sub(
@@ -51,16 +53,35 @@ def run(args, output):
             raise ValueError(f'm68k_MakeClass no longer has: {needle.strip()}')
     intern = (args.source_root / 'rom/m68kemu/m68kemu_intern.h').read_text(encoding='latin-1')
     text = [extract_function(intern, name, 'm68kemu_intern.h') for name in ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16', 'm68k_write32')]
+    tags = (args.source_root / 'compiler/include/utility/tagitem.h').read_text(encoding='latin-1')
+    tags = re.sub(r'/\*.*?\*/', '', tags, flags=re.S)
+    text += [extract_define(tags, name) for name in ('TAG_MORE', 'TAG_SKIP', 'TAG_IGNORE')]
     text += [extract_define(source, name) for name in ('SHADOW_BOBJ', 'O_HEADER', 'O_BODY', 'G_GADGETID')]
     if re.search(r'^static BOOL guest_owned\s*\(', source, re.M):   # when guest-owned BOOPSI helpers are also present
         text += [extract_define(source, name) for name in ('SHADOW_BCLASS', 'CL_ENTRY', 'CL_SIZE')]
         text += [extract_function(source, name) for name in ('gobj_block', 'gobj_slot', 'gobj_room', 'gobj_drop_at', 'guest_owned', 'guest_own', 'guest_disown', 'shadow_typed',
                                                              'guest_class', 'guest_method')]
+        if re.search(r'^static BOOL guest_in_new\s*\(', source, re.M):   # objects still inside OM_NEW
+            text.append(extract_function(source, 'guest_in_new'))
+    if re.search(r'^static void dt_forget\s*\(', source, re.M):   # RDT1: forget_object drops a datatype object's copies too
+        text += [extract_define(source, 'SHADOW_DTBITMAP')]
+        if re.search(r'^static void dt_slot_release\s*\(', source, re.M):   # RDT2: dt_forget lets go of the BitMap slots through it
+            text += [extract_function(source, 'dt_slot_release')]
+        text += [extract_function(source, 'dt_forget')]
+    if re.search(r'^static struct TagItem \*object_tags_in\s*\(', source, re.M):
+        text += [extract_function(source, name) for name in ('reads_attrs', 'object_tags_in')]
     text += [extract_function(source, name) for name in ('native_to_m68k', 'bobj_of', 'mirror_free', 'native_base', 'class_body',
-                                                         'm68k_object_of', 'sync_gadget', 'forget_object', 'm68k_NewObjectA',
+                                                         'm68k_object_of', 'sync_gadget', 'forget_object', 'finish_object_dispose',
+                                                         'm68k_tag_item', 'head_in_ram',
+                                                         'previous_in', 'previous_out',
+                                                         'm68k_NewObjectA',
                                                          'm68k_DisposeObject', 'm68k_SetAttrsA')]
     output.mkdir(parents=True, exist_ok=True)
+    write_previous(args.source_root, output)
+    write_guest_new_fields(intern, output)
     (output / 'functions.inc').write_text('\n'.join(text), encoding='latin-1')
+    if args.prepare_only:
+        return
     command = shlex.split(args.cxx) + [
         '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-g', '-O1', '-I' + str(output),
@@ -84,6 +105,8 @@ def main():
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--prepare-only', action='store_true',
+                        help='extract the sources without running the compiler')
     args = parser.parse_args()
     if args.build_dir:
         run(args, args.build_dir.resolve())

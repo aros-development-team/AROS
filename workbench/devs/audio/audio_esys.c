@@ -1,5 +1,5 @@
 /*
-     Copyright 2010-2020, The AROS Development Team. All rights reserved.
+     Copyright 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -13,11 +13,12 @@
 
 #include "audio_intern.h"
 #include <proto/dos.h>
+#include <resources/task.h>
+#include <proto/task.h>
 
 ETASK *global_eta;
 
 TSYS ematsys0;
-TSYS *ematsys;
 
 ESYS emasys0;
 ESYS *emasys;
@@ -32,10 +33,44 @@ ESYS *emasys;
 
 STRPTR PROCESS_NAME = "audio.device slave";
 
-BOOL InitSLAVE(struct IOAudio *ioaudio)
-{
-    ULONG oldsignals;
+APTR TaskResBase;
+static struct Hook exitHook;
+static BOOL slaveExited;
 
+/* Exec's finaliser calls RemTask on the worker after TaskBody returns to DOS.
+ * A different task can close the device, so it cannot use ChildWait here.
+ */
+AROS_UFH3(static IPTR, SlaveRemoved,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(struct Task *, task, A2),
+    AROS_UFHA(struct TaskNotifyMsg *, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    (void)hook;
+    if (msg->tnm_Action == TNA_REMOVED &&
+        (IPTR)task == __atomic_load_n(&ematsys0.ts_workeraddr, __ATOMIC_ACQUIRE) &&
+        task == FindTask(NULL))
+        __atomic_store_n(&slaveExited, TRUE, __ATOMIC_RELEASE);
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static void WaitSlaveExit(void)
+{
+    while (!__atomic_load_n(&slaveExited, __ATOMIC_ACQUIRE))
+        Delay(1);
+
+    /* task.resource holds its shared lock across the callback. Removing the
+     * hook takes it exclusively, so even the hook has left our code now.
+     */
+    RemTaskNotifyHook(&exitHook);
+    ematsys0.ts_workeraddr = 0;
+}
+
+BOOL InitSLAVE(void)
+{
     struct TagItem NPTags[] =
     {
     { NP_Entry, (IPTR) & TaskBody },
@@ -44,24 +79,25 @@ BOOL InitSLAVE(struct IOAudio *ioaudio)
     { NP_StackSize, PROCESS_STACK },
     { TAG_DONE, 0 } };
 
-    ematsys = &ematsys0; // Here is inited the pointer.
-    ematsys->ts_slavetask = NULL;
-    ematsys->ts_initio = ioaudio; // This is the audioio used to wait the init signal from the slave process.
-    ematsys->ts_opentask = FindTask(NULL);
-    oldsignals = SetSignal(0, STOLEN_SIG);
+    TaskResBase = OpenResource("task.resource");
+    exitHook.h_Entry = (HOOKFUNC)SlaveRemoved;
+    slaveExited = FALSE;
+    if (!TaskResBase || !AddTaskNotifyHook(&exitHook))
+        return KEYO;
 
-    if ((ematsys->ts_slavetask = (struct Task*) CreateNewProc(NPTags)))
+    InitAudioAck(&ematsys0.ts_start);
+    if (!CreateNewProc(NPTags))
     {
-        Wait(STOLEN_SIG);
-        if (ioaudio->ioa_Request.io_Error == IONOERROR)
-        {
-            SetSignal(oldsignals, STOLEN_SIG);
-            return OKEY;
-        }
-
-        ematsys->ts_slavetask = NULL;
+        FreeSignal(ematsys0.ts_start.signal);
+        RemTaskNotifyHook(&exitHook);
+        return KEYO;
     }
-    SetSignal(oldsignals, STOLEN_SIG);
+
+    WaitAudioAck(&ematsys0.ts_start);
+    if (global_eta)
+        return OKEY;
+
+    WaitSlaveExit();
     return KEYO;
 }
 
@@ -73,11 +109,13 @@ BOOL InitSLAVE(struct IOAudio *ioaudio)
  * Frees the slave process.
  */
 
-VOID FreeSLAVE(struct IOAudio *ioaudio)
+VOID FreeSLAVE(void)
 {
-    if (ematsys->ts_slavetask)
+    if (ematsys0.ts_workeraddr)
     {
-        audio_CLOSE(ioaudio, global_eta);
+        audio_CLOSE();
+        WaitSlaveExit();
+        global_eta = NULL;
     }
 }
 

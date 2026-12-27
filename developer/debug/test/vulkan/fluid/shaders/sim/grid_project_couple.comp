@@ -1,0 +1,259 @@
+#version 450
+#define USE_SIM_SET0
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// 10x10x6 halo-padded LDS tiles = 600 * (4 + 2 + 8) = 8,400 B LDS
+shared float     sh_p[600];
+shared float16_t sh_ir[600];
+shared f16vec4   sh_mac[600];
+
+uint shIdx(ivec3 lc) {
+    return uint(lc.x + 10 * (lc.y + 10 * lc.z));
+}
+
+ivec3 axialHaloCoord(uint lid) {
+    if (lid < 64u) {
+        int side = int(lid >> 5u);
+        int ly   = int((lid >> 2u) & 7u) + 1;
+        int lz   = int(lid & 3u) + 1;
+        return ivec3(side * 9, ly, lz);
+    } else if (lid < 128u) {
+        uint k   = lid - 64u;
+        int side = int(k >> 5u);
+        int lx   = int((k >> 2u) & 7u) + 1;
+        int lz   = int(k & 3u) + 1;
+        return ivec3(lx, side * 9, lz);
+    } else {
+        uint k   = lid - 128u;
+        int side = int(k >> 6u);
+        int ly   = int((k >> 3u) & 7u) + 1;
+        int lx   = int(k & 7u) + 1;
+        return ivec3(lx, ly, side * 5);
+    }
+}
+
+// Project a single MAC face connecting LDS slots sa (minus) and sb (plus)
+float projectFaceLDS(uint sa, uint sb, float u_old, bool for_air_cell, float coup, out bool is_open) {
+    is_open = false;
+    float ira     = float(sh_ir[sa]);
+    float irb     = float(sh_ir[sb]);
+    float ira_abs = abs(ira);
+    float irb_abs = abs(irb);
+    if (ira_abs <= 0.0 || irb_abs <= 0.0) return 0.0; // solid / OOB no-penetration
+
+    is_open = true;
+    float ir_f = (2.0 * ira_abs * irb_abs) / (ira_abs + irb_abs);
+    float pa   = (ira < 0.0) ? 0.0 : sh_p[sa];
+    float pb   = (irb < 0.0) ? 0.0 : sh_p[sb];
+
+    bool a_air = (ira_abs > 10.0);
+    bool b_air = (irb_abs > 10.0);
+    if (a_air != b_air) {
+        if (for_air_cell) {
+            if (!a_air && b_air) pa *= coup;
+            if (a_air && !b_air) pb *= coup;
+        } else {
+            if (!a_air && b_air) pb *= coup;
+            if (a_air && !b_air) pa *= coup;
+        }
+    }
+
+    float u_new = u_old - (sim.dt * INV_CELL_SIZE * ir_f) * (pb - pa);
+    return clamp(u_new, -MAX_PARTICLE_SPEED, MAX_PARTICLE_SPEED);
+}
+
+float openFaceDelta(float dv_m, bool open_m, float dv_p, bool open_p) {
+    if (open_m && open_p) return 0.5 * (dv_m + dv_p);
+    if (open_m) return dv_m;
+    if (open_p) return dv_p;
+    return 0.0;
+}
+
+void main() {
+    ivec3 base = ivec3(gl_WorkGroupID) * ivec3(8, 8, 4);
+
+    // 1. Exact 2-load-per-thread LDS staging: 256 interior + 256 axial halo faces (zero loops/divs!)
+    ivec3 lt  = ivec3(gl_LocalInvocationID);
+    ivec3 c   = base + lt;
+    uint  si  = shIdx(lt + ivec3(1));
+    uint  lid = gl_LocalInvocationIndex;
+
+    if (inGrid(c)) {
+        uint gi = gridIdx(c);
+        sh_p[si]   = grid_pressure[gi];
+        sh_ir[si]  = grid_pressure_rhs[gi].y;
+        sh_mac[si] = grid_mac_old[gi];
+    } else {
+        sh_p[si]   = 0.0;
+        sh_ir[si]  = float16_t(0.0);
+        sh_mac[si] = f16vec4(0.0);
+    }
+
+    ivec3 hlc = axialHaloCoord(lid);
+    ivec3 hgc = base + hlc - ivec3(1);
+    uint  hsi = shIdx(hlc);
+    if (inGrid(hgc)) {
+        uint gi = gridIdx(hgc);
+        sh_p[hsi]   = grid_pressure[gi];
+        sh_ir[hsi]  = grid_pressure_rhs[gi].y;
+        sh_mac[hsi] = grid_mac_old[gi];
+    } else {
+        sh_p[hsi]   = 0.0;
+        sh_ir[hsi]  = float16_t(0.0);
+        sh_mac[hsi] = f16vec4(0.0);
+    }
+    barrier();
+
+    if (!inGrid(c)) return;
+
+    uint  idx         = gridIdx(c);
+    float inv_rho     = float(sh_ir[si]);
+    float inv_rho_abs = abs(inv_rho);
+
+    if (inv_rho_abs <= 0.0) {
+        grid_mac_new[idx]   = f16vec4(0.0);
+        grid_fluid_vel[idx] = f16vec4(0.0);
+        grid_air_curr[idx]  = f16vec4(0.0);
+        return;
+    }
+
+    bool  self_air = (inv_rho_abs > 10.0);
+    bool  vented   = (inv_rho < 0.0);
+    float coup     = clamp(sim.air_coupling_strength, 0.0, 2.0);
+
+    float raw_phi = float(grid_fluid_vel[idx].w);
+    float phi     = clamp(raw_phi, 0.0, 1.0);
+
+    // 2. Project minus & plus MAC faces purely from LDS
+    vec3 u_minus_old = vec3(sh_mac[si].xyz);
+    bool open_xm, open_ym, open_zm;
+    vec3 u_minus_proj = vec3(
+        projectFaceLDS(si - 1u,   si, u_minus_old.x, self_air, coup, open_xm),
+        projectFaceLDS(si - 10u,  si, u_minus_old.y, self_air, coup, open_ym),
+        projectFaceLDS(si - 100u, si, u_minus_old.z, self_air, coup, open_zm)
+    );
+
+    vec3 u_plus_old = vec3(
+        float(sh_mac[si + 1u].x),
+        float(sh_mac[si + 10u].y),
+        float(sh_mac[si + 100u].z)
+    );
+    bool open_xp, open_yp, open_zp;
+    vec3 u_plus_proj = vec3(
+        projectFaceLDS(si, si + 1u,   u_plus_old.x, self_air, coup, open_xp),
+        projectFaceLDS(si, si + 10u,  u_plus_old.y, self_air, coup, open_yp),
+        projectFaceLDS(si, si + 100u, u_plus_old.z, self_air, coup, open_zp)
+    );
+
+    vec3 u_center_new = 0.5 * (u_minus_proj + u_plus_proj);
+
+    vec3 dv_m = u_minus_proj - u_minus_old;
+    vec3 dv_p = u_plus_proj  - u_plus_old;
+    vec3 dv_center = vec3(
+        openFaceDelta(dv_m.x, open_xm, dv_p.x, open_xp),
+        openFaceDelta(dv_m.y, open_ym, dv_p.y, open_yp),
+        openFaceDelta(dv_m.z, open_zm, dv_p.z, open_zp)
+    );
+
+    // 3. Semi-implicit strictly dissipative interfacial aerodynamic drag (purely from LDS!)
+    if (!self_air && coup > 1e-4) {
+        vec3  air_vel_sum = vec3(0.0);
+        float air_cnt     = 0.0;
+        #define ACCUM_AIR_NB(NS) \
+            if (float(sh_ir[(NS)]) > 10.0) { \
+                air_vel_sum += clampSpeed(vec3(sh_mac[(NS)].xyz), MAX_AIR_SPEED); \
+                air_cnt += 1.0; \
+            }
+        ACCUM_AIR_NB(si - 1u);
+        ACCUM_AIR_NB(si + 1u);
+        ACCUM_AIR_NB(si - 10u);
+        ACCUM_AIR_NB(si + 10u);
+        ACCUM_AIR_NB(si - 100u);
+        ACCUM_AIR_NB(si + 100u);
+        #undef ACCUM_AIR_NB
+
+        if (air_cnt > 0.0) {
+            vec3  u_air_nb = air_vel_sum / air_cnt;
+            vec3  du       = u_air_nb - u_center_new;
+            float k_drag   = clamp(0.075 * coup * min(length(du), 30.0) * sim.dt, 0.0, 0.22);
+            vec3  dv_drag  = clampSpeed(k_drag * du, 3.0);
+            if (dv_drag.x < 0.0 && !open_xm) dv_drag.x = 0.0;
+            if (dv_drag.x > 0.0 && !open_xp) dv_drag.x = 0.0;
+            if (dv_drag.y < 0.0 && !open_ym) dv_drag.y = 0.0;
+            if (dv_drag.y > 0.0 && !open_yp) dv_drag.y = 0.0;
+            if (dv_drag.z < 0.0 && !open_zm) dv_drag.z = 0.0;
+            if (dv_drag.z > 0.0 && !open_zp) dv_drag.z = 0.0;
+            u_center_new += dv_drag;
+            dv_center    += dv_drag;
+        }
+    } else if (self_air && !vented && coup > 1e-4) {
+        vec3  fl_vel_sum = vec3(0.0);
+        float fl_cnt     = 0.0;
+        float nir;
+        #define ACCUM_FL_NB(NS) \
+            nir = float(sh_ir[(NS)]); \
+            if (nir > 0.0 && nir <= 10.0) { \
+                fl_vel_sum += vec3(sh_mac[(NS)].xyz); \
+                fl_cnt += 1.0; \
+            }
+        ACCUM_FL_NB(si - 1u);
+        ACCUM_FL_NB(si + 1u);
+        ACCUM_FL_NB(si - 10u);
+        ACCUM_FL_NB(si + 10u);
+        ACCUM_FL_NB(si - 100u);
+        ACCUM_FL_NB(si + 100u);
+        #undef ACCUM_FL_NB
+
+        if (fl_cnt > 0.0) {
+            vec3 u_fl_nb = fl_vel_sum / fl_cnt;
+            u_center_new = mix(u_center_new, u_fl_nb, clamp(0.18 * coup, 0.0, 0.30));
+        }
+    }
+
+    u_center_new = clampSpeed(u_center_new, self_air ? MAX_AIR_SPEED : MAX_PARTICLE_SPEED);
+    dv_center    = clampSpeed(dv_center, MAX_PARTICLE_SPEED);
+
+    float p_self = vented ? 0.0 : clamp(sh_p[si], -MAX_PRESSURE, MAX_PRESSURE);
+    float air_dp_out = self_air ? p_self : 0.0;
+
+    // v11.5 Submerged AIR BLOWER: preserve positive bubble pressure in transitional frothy cells
+    // (0.08 < phi < 0.65) around the diffuser & rising plume for crisp underwater air rendering!
+    // Uniform-guarded -> 0.000 ms overhead when AIR BLOWER is inactive.
+    if (!self_air && phi < 0.65 && sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4 &&
+        effectiveToolMode(sim.tool_params.x, sim.tool_params.z) == TOOL_AIRJET) {
+        vec3  pos_c = cellCenter(c);
+        float R_b   = max(sim.tool_pos_radius.w, 0.20);
+        vec3  jdir  = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+        vec3  mrel  = pos_c - (sim.tool_pos_radius.xyz + jdir * (0.22 * R_b));
+        float r_b   = R_b * 1.45;
+        float mr2   = dot(mrel, mrel);
+        float str   = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+        float w_bub = 0.0;
+        if (mr2 < r_b * r_b) {
+            w_bub = smoothstep(r_b, 0.0, sqrt(mr2));
+        }
+        if (mrel.y > -0.15 * R_b && mrel.y < 2.6 * R_b) {
+            float r_xz = length(mrel.xz);
+            float rp   = R_b * (0.72 + 0.25 * max(mrel.y / R_b, 0.0));
+            if (r_xz < rp) {
+                float wp = smoothstep(rp, 0.0, r_xz) * smoothstep(2.6 * R_b, 0.4 * R_b, mrel.y);
+                w_bub = max(w_bub, wp * 0.85);
+            }
+        }
+        if (w_bub > 0.01) {
+            float bub_frac = clamp(1.0 - phi / 0.65, 0.0, 1.0);
+            air_dp_out = clamp(max(p_self, 7.5 * str * w_bub) * bub_frac, 0.0, 26.0);
+        }
+    }
+
+    if (!self_air) {
+        grid_mac_new[idx] = f16vec4(u_center_new, p_self);
+    }
+    grid_fluid_vel[idx] = f16vec4(dv_center, phi);
+    grid_air_curr[idx]  = f16vec4(
+        clampSpeed(u_center_new, MAX_AIR_SPEED),
+        air_dp_out
+    );
+}

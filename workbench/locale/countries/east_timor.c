@@ -2,7 +2,6 @@
     Copyright (C) 1995-2019, The AROS Development Team. All rights reserved.
 
     Desc: Country data for Timor-Leste (East Timor)
-    Author: João Ralha
 */
 
 #include "country_locale.h"

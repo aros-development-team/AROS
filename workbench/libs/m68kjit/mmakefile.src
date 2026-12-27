@@ -10,10 +10,19 @@
 
 include $(SRCDIR)/config/aros.cfg
 
+#MM- workbench-libs-complete : workbench-libs-m68kjit-build-$(AROS_TARGET_CPU)
 #MM- workbench-libs : workbench-libs-m68kjit-build-$(AROS_TARGET_CPU)
 #MM- workbench-libs-m68kjit-build-aarch64 : workbench-libs-m68kjit
 #MM- workbench-libs-m68kjit-build-x86_64 : workbench-libs-m68kjit
 #MM- workbench-libs-m68kjit-build-riscv64 : workbench-libs-m68kjit
+
+# Generate ENVARC:M68KEMU_CPU=auto only when m68kjit.library is installed
+# on a standalone target whose CPU has a code generator (m68kjit executes
+# translated code only in the standalone flavour).
+#MM- workbench-libs-m68kjit : workbench-libs-m68kjit-envarc-$(FLAVOUR)-$(AROS_TARGET_CPU)
+#MM- workbench-libs-m68kjit-envarc-standalone-aarch64 : workbench-libs-m68kjit-envarc
+#MM- workbench-libs-m68kjit-envarc-standalone-riscv64 : workbench-libs-m68kjit-envarc
+#MM- workbench-libs-m68kjit-envarc-standalone-x86_64 : workbench-libs-m68kjit-envarc
 
 FILES := m68kjit_library m68kjit_engine m68kjit_translate m68kjit_backend m68kjit_platform
 
@@ -24,5 +33,12 @@ USER_LDFLAGS := -static
 %build_module mmake=workbench-libs-m68kjit \
     modname=m68kjit modtype=library \
     files="$(FILES)"
+
+$(AROS_ENVARC):
+	%mkdir_q dir=$@
+
+#MM
+workbench-libs-m68kjit-envarc : | $(AROS_ENVARC)
+	@$(ECHO) "auto" > $(AROS_ENVARC)/M68KEMU_CPU
 
 %common

@@ -1,0 +1,14 @@
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_PARTITION_TABLE_OFFSET=0x20000
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_BOOTLOADER_LOG_LEVEL_INFO=y
+# Build for the board's pre-v3 silicon (minimum revision 1.0).
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
+# Required when paired-slot confirmation/rollback is integrated.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_BOOTLOADER_WDT_ENABLE=y
+CONFIG_BOOTLOADER_WDT_DISABLE_IN_USER_CODE=y
+CONFIG_BOOTLOADER_WDT_TIME_MS=120000
+# AROS image rules of esp-idf-6.1.1-ab-image.diff (project/bootloader_components/aros_ab_image).
+CONFIG_AROS_AB_IMAGE=y

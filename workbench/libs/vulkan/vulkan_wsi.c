@@ -92,17 +92,35 @@ static VkResult vkl_surface_create(struct vkl_instance *inst, struct Window *win
     LONG left, LONG top, LONG width, LONG height, VkSurfaceKHR *pSurface)
 {
     struct vkl_surface *s;
+    struct vkl_icd_instance *ii = NULL;
+    struct vkl_icd *icd;
 
     if (!inst || inst->magic != VKL_INSTANCE_MAGIC || !window || !window->RPort)
         return VK_ERROR_INITIALIZATION_FAILED;
     if (subrect && (width <= 0 || height <= 0))
         return VK_ERROR_INITIALIZATION_FAILED;
 
+    /*
+     * The surface's driver is the one of the display its window is on, and
+     * the software driver when that display has none, or its driver makes
+     * no instance. The driver joins the instance now if it is not in it.
+     */
+    icd = vkl_icd_for_bitmap(window->WScreen ? window->WScreen->RastPort.BitMap : NULL);
+    if (icd)
+        ii = vkl_instance_icd(inst, icd);
+    if (!ii && (!icd || !icd->software) && (icd = vkl_icd_software()))
+        ii = vkl_instance_icd(inst, icd);
+    if (!ii)
+        return VK_ERROR_INITIALIZATION_FAILED;
+
     s = vkl_alloc(sizeof(*s));
     if (!s)
         return VK_ERROR_OUT_OF_HOST_MEMORY;
+    /* from now on the instance has this driver's physical devices */
+    ii->presents = TRUE;
     s->magic = VKL_SURFACE_MAGIC;
     s->instance = inst;
+    s->icd = ii;
     s->window = window;
     s->subrect = subrect;
     s->left = left;
@@ -213,11 +231,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkl_GetPhysicalDeviceSurfaceSupportKHR(VkP
     uint32_t queueFamilyIndex, VkSurfaceKHR surface, VkBool32 *pSupported)
 {
     struct vkl_icd_instance *ii = VKL_PHYSDEV_ICD(physicalDevice);
+    struct vkl_surface *s = VKL_SURFACE(surface);
     VkQueueFamilyProperties props[32];
     uint32_t count = 32;
 
-    /* presenting is a copy out of the image: any queue that can transfer */
     *pSupported = VK_FALSE;
+    if (!s || s->magic != VKL_SURFACE_MAGIC || s->lost)
+        return VK_ERROR_SURFACE_LOST_KHR;
+
+    /* only the surface's own driver presents to it */
+    if (ii != s->icd)
+        return VK_SUCCESS;
+
+    /* presenting is a copy out of the image: any queue that can transfer */
     ii->disp.GetPhysicalDeviceQueueFamilyProperties(physicalDevice, &count, props);
     if (queueFamilyIndex < count &&
         (props[queueFamilyIndex].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT)))

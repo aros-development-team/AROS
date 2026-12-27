@@ -132,6 +132,7 @@ AROS_LH1(void, BeginIO,
 
     static const UWORD NSDSupported[] = {
         CMD_READ, CMD_WRITE, CMD_UPDATE, CMD_CLEAR,
+        TD_CHANGENUM,
         TD_CHANGESTATE, TD_SEEK, TD_FORMAT, TD_GETGEOMETRY, TD_MOTOR,
         TD_PROTSTATUS, TD_READ64, TD_WRITE64, TD_SEEK64, TD_FORMAT64,
         NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_WRITE64,
@@ -196,6 +197,12 @@ AROS_LH1(void, BeginIO,
 
     case TD_PROTSTATUS:
         IOStdReq(io)->io_Actual = unit->au_Bus->ab_Dev->dev_ReadOnly ? -1 : 0;
+        done = TRUE;
+        break;
+
+    case TD_CHANGENUM:
+        /* A fixed unit has no media changes during its lifetime. */
+        IOStdReq(io)->io_Actual = 0;
         done = TRUE;
         break;
 

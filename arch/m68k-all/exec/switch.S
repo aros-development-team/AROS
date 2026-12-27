@@ -61,6 +61,19 @@ m68k_VoluntarySwitch:
          * enabled.  Only the signal recheck and scheduler-list commit below
          * form the critical section.
          */
+        /*
+         * Save the FPU and AMMX registers of the waiting task, as Switch()
+         * does through m68k_SwitchTail. m68k_DispatchFrame restores them for
+         * every task it starts on an FPU machine, so without this a task
+         * got them back as they were at its last preemption (or zero)
+         * whenever Wait() switched. Like the frame save above this runs
+         * before the critical section: nothing preempts supervisor code
+         * (ExitIntr returns straight to it) and interrupt code does not use
+         * the FPU. If a signal arrived meanwhile (1: below), the saved
+         * context is simply not used. The C helper keeps d2-d7/a2-a6 and
+         * clobbers only d0-d1/a0-a1.
+         */
+        jsr     m68k_SaveExtraContext
         move.w  #0x4000,0xdff09a
         move.l  ThisTask(%a6),%a0
         move.b  %d3,%d1

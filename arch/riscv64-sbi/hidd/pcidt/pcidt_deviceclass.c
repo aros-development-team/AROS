@@ -189,15 +189,17 @@ VOID PCIDTDev__Hidd_PCIDevice__GetVectorAttribs(OOP_Class *cl, OOP_Object *o,
         switch (tag->ti_Tag)
         {
         case tHidd_PCIVector_Native:
-            tag->ti_Data = (data->msiVector >= 0) ? data->msiVector : -1;
+            tag->ti_Data = (data->msiVector >= 0) ? (IPTR)data->msiVector : (IPTR)-1;
             break;
 
         case tHidd_PCIVector_Int:
+            /* (IPTR)-1 in full: msiIrqBase is a ULONG, and without the
+               casts "no vector" came back as 0xFFFFFFFF */
             tag->ti_Data = (data->msiVector >= 0 &&
                             data->bridge < psd->bridgeCount)
-                           ? (psd->bridges[data->bridge].msiIrqBase +
-                              data->msiVector)
-                           : -1;
+                           ? (IPTR)(psd->bridges[data->bridge].msiIrqBase +
+                                    data->msiVector)
+                           : (IPTR)-1;
             break;
         }
     }

@@ -30,6 +30,32 @@
 #include "debug.h"
 
 /*
+ * Packets that change the medium. FINDOUTPUT creates or truncates and
+ * FINDUPDATE may create; FINDINPUT stays allowed, and a write through such
+ * a handle is refused as ACTION_WRITE.
+ */
+static BOOL PacketWouldMutate(LONG type)
+{
+    switch (type)
+    {
+    case ACTION_WRITE:
+    case ACTION_SET_FILE_SIZE:
+    case ACTION_DELETE_OBJECT:
+    case ACTION_RENAME_OBJECT:
+    case ACTION_CREATE_DIR:
+    case ACTION_SET_PROTECT:
+    case ACTION_SET_DATE:
+    case ACTION_RENAME_DISK:
+    case ACTION_FORMAT:
+    case ACTION_FINDOUTPUT:
+    case ACTION_FINDUPDATE:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+/*
  * A lock the client already freed (a second UnLock() or Close()): FreeLock()
  * clears the magic, so refuse it instead of freeing it again, and name the
  * sender so the bug can be found.
@@ -60,7 +86,22 @@ void ProcessPackets(struct Globals *glob)
 
         pkt = (struct DosPacket *)msg->mn_Node.ln_Name;
 
-        switch (pkt->dp_Type)
+        /*
+         * Refuse a change to a write protected medium before the packet
+         * is looked at, so that nothing is allocated or made dirty.
+         */
+        if (glob->disk_writeprotected && PacketWouldMutate(pkt->dp_Type))
+        {
+            D(bug("[fat] refusing packet type %ld:"
+                " the medium is write protected\n", pkt->dp_Type));
+            err = ERROR_DISK_WRITE_PROTECTED;
+            /* These two report failure as -1; 0 would read as a short
+             * write or a truncation to zero. */
+            if (pkt->dp_Type == ACTION_WRITE
+                || pkt->dp_Type == ACTION_SET_FILE_SIZE)
+                res = -1;
+        }
+        else switch (pkt->dp_Type)
         {
         case ACTION_LOCATE_OBJECT:
             {
@@ -122,7 +163,17 @@ void ProcessPackets(struct Globals *glob)
                 if ((err = TestLock(fl, glob)))
                     break;
 
-                if ((err = OpCopyLock(fl, &lock, glob)) == 0)
+                /* A FAT update handle already permits shared readers. Give
+                 * its owner the same shared lock by directory entry, without
+                 * resolving a name or changing the writer's access mode. */
+                if (pkt->dp_Type == ACTION_COPY_DIR_FH && fl != NULL &&
+                    fl->fl_Access == EXCLUSIVE_LOCK)
+                    err = LockFile(fl->gl->dir_cluster, fl->gl->dir_entry,
+                        SHARED_LOCK, &lock, glob);
+                else
+                    err = OpCopyLock(fl, &lock, glob);
+
+                if (err == 0)
                     res = (IPTR) MKBADDR(lock);
 
                 break;
@@ -190,7 +241,7 @@ void ProcessPackets(struct Globals *glob)
 
         case ACTION_EXAMINE_NEXT:
             {
-                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1), *lock;
+                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
                 struct FileInfoBlock *fib = BADDR(pkt->dp_Arg2);
                 struct DirHandle dh;
                 struct DirEntry de;
@@ -216,20 +267,12 @@ void ProcessPackets(struct Globals *glob)
                     break;
                 }
 
-                if ((err = LockFile(fl->ioh.first_cluster, dh.cur_index,
-                    SHARED_LOCK, &lock, glob)) != 0)
-                {
-                    ReleaseDirHandle(&dh, glob);
-                    break;
-                }
-
-                if (!(err = FillFIB(lock, fib, glob)))
+                if (!(err = FillFIBFromDirEntry(&de, fib, glob)))
                 {
                     fib->fib_DiskKey = dh.cur_index;
                     res = DOSTRUE;
                 }
 
-                FreeLock(lock, glob);
                 ReleaseDirHandle(&dh, glob);
 
                 break;

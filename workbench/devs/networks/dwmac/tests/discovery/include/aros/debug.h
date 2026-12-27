@@ -1,0 +1,4 @@
+#ifndef DWMAC_DISCOVERY_TEST_DEBUG_H
+#define DWMAC_DISCOVERY_TEST_DEBUG_H
+#define D(x)
+#endif

@@ -102,10 +102,30 @@ labels(const uint8_t *name, size_t len, const uint8_t **first, const uint8_t **l
 }
 
 int
+dnssd_reg_addresses_ok(const struct dnssd_model_wire_address *addresses, uint32_t count)
+{
+    uint32_t i;
+
+    if (count > DNSSD_REG_ADDRESSES || (count != 0 && addresses == NULL))
+        return 0;
+    for (i = 0; i < count; i++) {
+        const struct dnssd_model_wire_address *a = &addresses[i];
+
+        if (!((a->family == DNSSD_MODEL_ADDR_IPV4 && a->length == 4) ||
+              (a->family == DNSSD_MODEL_ADDR_IPV6 && a->length == 16)))
+            return 0;
+        if (a->family == DNSSD_MODEL_ADDR_IPV6 && a->bytes[0] == 0xfe &&
+            (a->bytes[1] & 0xc0) == 0x80 && a->interface_index == 0)
+            return 0;                   /* fe80::/10 needs its link */
+    }
+    return 1;
+}
+
+int
 dnssd_reg_init(struct dnssd_reg *reg, const struct dnssd_reg_parts *p)
 {
     const uint8_t *first, *last;
-    uint32_t at, i, j;
+    uint32_t at, j;
 
     if (reg == NULL || p == NULL)
         return DNSSD_REG_BAD_ARGUMENT;
@@ -159,16 +179,8 @@ dnssd_reg_init(struct dnssd_reg *reg, const struct dnssd_reg_parts *p)
         if (p->host == NULL || p->host_len > DNSSD_REG_LABEL_MAX ||
             !utf8_ok(p->host, p->host_len) || memchr(p->host, '.', p->host_len) != NULL)
             return DNSSD_REG_BAD_NAME;
-        for (i = 0; i < p->address_count; i++) {
-            const struct dnssd_model_wire_address *a = &p->addresses[i];
-
-            if (!((a->family == DNSSD_MODEL_ADDR_IPV4 && a->length == 4) ||
-                  (a->family == DNSSD_MODEL_ADDR_IPV6 && a->length == 16)))
-                return DNSSD_REG_BAD_ARGUMENT;
-            if (a->family == DNSSD_MODEL_ADDR_IPV6 && a->bytes[0] == 0xfe &&
-                (a->bytes[1] & 0xc0) == 0x80 && a->interface_index == 0)
-                return DNSSD_REG_BAD_ARGUMENT;  /* fe80::/10 needs its link */
-        }
+        if (!dnssd_reg_addresses_ok(p->addresses, p->address_count))
+            return DNSSD_REG_BAD_ARGUMENT;
         memcpy(reg->host, p->host, p->host_len);
         reg->host_len = (uint8_t)p->host_len;
         memcpy(reg->addresses, p->addresses, p->address_count * sizeof(p->addresses[0]));
@@ -180,6 +192,7 @@ dnssd_reg_init(struct dnssd_reg *reg, const struct dnssd_reg_parts *p)
 
     /* every name it will make fits */
     {
+        uint32_t i;
         uint8_t name[DNSSD_REG_NAME_MAX];
 
         if (dnssd_reg_service_name(reg, name) == 0 || dnssd_reg_type_name(reg, name) == 0 ||

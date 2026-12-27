@@ -15,7 +15,7 @@ c = ['@aros_target_cc@', '--sysroot=@AROS_BUILDDIR@/bin/@aros_target_arch@-@aros
 cpp = ['@aros_target_cxx@', '--sysroot=@AROS_BUILDDIR@/bin/@aros_target_arch@-@aros_target_cpu@@aros_target_suffix@/AROS/Developer']
 ar = '@aros_plain_ar@'
 strip = '@aros_target_strip@'
-pkg-config = 'pkg-config'
+pkg-config = '@AROS_BUILDDIR@/@aros_tools_dir@/@aros_target_cpu@-aros-pkg-config'
 
 [host_machine]
 system = 'aros'

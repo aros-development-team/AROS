@@ -301,14 +301,65 @@ VOID PCIBcm2711__Hidd_PCIDriver__FreePCIMem(OOP_Class *cl, OOP_Object *o,
     FreeMem(raw, mapped + PCIMEM_PAGE);
 }
 
+/* Once this returns, no other CPU is still running the old handler */
+static void SetMSIHandler(OOP_Class *cl, ULONG v, struct Interrupt *is)
+{
+    struct pci_staticdata *psd = PSD(cl);
+
+    Disable();
+    KrnSpinLock(&psd->msi_lock, NULL, SPINLOCK_MODE_WRITE);
+    psd->msi_int[v] = is;
+    KrnSpinUnLock(&psd->msi_lock);
+    Enable();
+}
+
+/*
+ * A device signalling by message is not given a handler of its own on the
+ * shared INTID: PCIeMSIHandler() calls it, after acknowledging its vector.
+ */
+BOOL PCIBcm2711__Hidd_PCIDriver__AddInterrupt(OOP_Class *cl, OOP_Object *o,
+    struct pHidd_PCIDriver_AddInterrupt *msg)
+{
+    struct pci_staticdata *psd = PSD(cl);
+    struct PCIBcm2711DevData *data = OOP_INST_DATA(psd->deviceClass, msg->device);
+    ULONG vector = data->msiVector;
+
+    if (!vector)
+        return (BOOL)OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
+
+    if (psd->msi_int[vector - 1])
+        return FALSE;
+
+    msg->interrupt->is_Node.ln_Succ = NULL;
+    SetMSIHandler(cl, vector - 1, msg->interrupt);
+
+    return TRUE;
+}
+
+VOID PCIBcm2711__Hidd_PCIDriver__RemoveInterrupt(OOP_Class *cl, OOP_Object *o,
+    struct pHidd_PCIDriver_RemoveInterrupt *msg)
+{
+    struct pci_staticdata *psd = PSD(cl);
+    ULONG v;
+
+    for (v = 0; v < BCM2711_MSI_VECTORS; v++)
+    {
+        if (psd->msi_int[v] == msg->interrupt)
+        {
+            SetMSIHandler(cl, v, NULL);
+            return;
+        }
+    }
+    OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
+}
+
 /*
  * Message signalled interrupts for a device on this bus.
  *
  * The bridge funnels every vector into one interrupt output and records
  * which vector arrived in INTR2_INT_STATUS, so the "interrupt" a driver
- * is handed is that single output. Drivers sharing it tell themselves
- * apart by looking at their own hardware, exactly as they would on a
- * shared pin.
+ * is handed is that single output. Its handler is called for its own
+ * vector only (see AddInterrupt above).
  */
 BOOL PCIBcm2711Dev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
     struct pHidd_PCIDevice_ObtainVectors *msg)
@@ -413,6 +464,7 @@ VOID PCIBcm2711Dev__Hidd_PCIDevice__ReleaseVectors(OOP_Class *cl, OOP_Object *o,
     WriteConfigLong(psd, bus, dev, sub, data->msiCap,
                     head & ~((ULONG)PCIMSIF_ENABLE << 16));
 
+    SetMSIHandler(cl, data->msiVector - 1, NULL);
     psd->msi_used &= ~(1UL << (data->msiVector - 1));
     data->msiVector = 0;
 }

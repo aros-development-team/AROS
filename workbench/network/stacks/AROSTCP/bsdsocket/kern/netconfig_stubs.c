@@ -60,7 +60,7 @@
 #include <kern/amiga_netdb.h>
 #include <kern/netconfig_ops.h>
 
-extern struct SignalSemaphore syscall_semaphore;    /* the fence (api/amiga_api.c) */
+#include <kern/syscall_fence.h>                     /* the fence (api/amiga_api.c) */
 extern struct Task *AROSTCP_Task;                   /* the stack's own (kern/amiga_main.c) */
 
 UBYTE ERR_NOCONFIG[] = "Configuration reader not available";
@@ -118,10 +118,10 @@ netconfig_acquire(void)
     }
 
     /* only this task starts, stops, loads and unloads: nm stays valid without the fence */
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
     if((nm = netmodule_known(NETCONFIG_MODULE)) != NULL)
         error = netmodule_use(nm);
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
 
     if(nm == NULL) {
         if(!netmodule_libname(NETCONFIG_MODULE, sizeof(NETCONFIG_MODULE) - 1, NETMODULE_KIND_ATCP,
@@ -188,7 +188,7 @@ netconfig_release(void)
               NETCONFIG_MODULE, (long)pending);
         return;
     }
-    ObtainSemaphore(&syscall_semaphore);
+    syscall_fence_obtain();
     /* by its name, in any state; else its library file in the loader's list */
     if((nm = netmodule_known(NETCONFIG_MODULE)) == NULL &&
             netmodule_libname(NETCONFIG_MODULE, sizeof(NETCONFIG_MODULE) - 1, NETMODULE_KIND_ATCP,
@@ -196,7 +196,7 @@ netconfig_release(void)
         nm = netmodule_loaded_file(FilePart(lib));
     if(nm != NULL && nm->nm_library == NULL && (nm->nm_flags & NMF_STARTED))
         error = netmodule_unregister(nm);   /* part of the program: stopped */
-    ReleaseSemaphore(&syscall_semaphore);
+    syscall_fence_release();
     if(nm != NULL && nm->nm_library != NULL)
         error = netmodule_unload(nm);
     if(error == EBUSY)
@@ -262,7 +262,7 @@ netconfig_drop_later(void)
     }
 
     /* another task is inside: it asks when it leaves */
-    if(netconfig_demand.nd_busy != 0 || syscall_semaphore.ss_Owner == me)
+    if(netconfig_demand.nd_busy != 0 || syscall_fence_inside(me))
         return;
     netconfig_drop_msg(&mm, &reply);
     bzero(&reply, sizeof(reply));

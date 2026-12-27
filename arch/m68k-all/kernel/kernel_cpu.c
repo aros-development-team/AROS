@@ -30,11 +30,20 @@ asm (
         "       rts\n"
 );
 
-void m68k_SwitchTail(APTR frame)
+/*
+ * Save the FPU and AMMX registers of the running task into its context.
+ * Both the preemption (m68k_SwitchTail) and the voluntary switch of Wait()
+ * (m68k_VoluntarySwitch) call it before the dispatcher, which restores
+ * them for every task it starts (m68k_DispatchFrame).
+ */
+void m68k_SaveExtraContext(void)
 {
     struct Task *task = SysBase->ThisTask;
-    struct AROSCPUContext *ctx = task->tc_UnionETask.tc_ETask->et_RegFrame;
+    struct ETask *et = task ? task->tc_UnionETask.tc_ETask : NULL;
+    struct AROSCPUContext *ctx = et ? et->et_RegFrame : NULL;
 
+    if (!ctx)
+        return;     /* early in boot: no register frame yet */
     if (SysBase->AttnFlags & AFF_FPU)
         AROS_UFC2NR(void, FpuSaveContext,
             AROS_UFCA(struct FpuContext *, &ctx->fpu, A0),
@@ -43,7 +52,13 @@ void m68k_SwitchTail(APTR frame)
     if (SysBase->AttnFlags & AFF_68080)
         AROS_UFC1NR(void, AMMXSaveContext,
             AROS_UFCA(struct AMMXContext *, &ctx->ammx, A0));
+}
 
+void m68k_SwitchTail(APTR frame)
+{
+    struct Task *task = SysBase->ThisTask;
+
+    m68k_SaveExtraContext();
     task->tc_SPReg = frame;
     core_Switch();
 }

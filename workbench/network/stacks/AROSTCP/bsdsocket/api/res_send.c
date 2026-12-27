@@ -77,6 +77,58 @@ static int res_sock = -1;	/* socket used for communications */
 extern const char *const __sys_errlist[];
 #define Perror(string) Printf("%s: %s\n", string, __sys_errlist[readErrnoValue(libPtr)])
 
+/*
+ * The name at p, of labels and not compressed, against the one at q, whatever
+ * the case of its letters (RFC 1035 section 2.3.3; some servers give them
+ * back as asked, some not). The length of both, 0 if they differ or run
+ * beyond an end.
+ */
+static int
+res_nameeq(const u_char *p, const u_char *pe, const u_char *q, const u_char *qe)
+{
+    const u_char *start = p;
+    int l, c, d;
+
+    do {
+        if(p >= pe || q >= qe || *p != *q || (*p & INDIR_MASK) != 0)
+            return 0;
+        l = *p;
+        if(l >= pe - p || l >= qe - q)
+            return 0;
+        p++, q++;
+        for(c = l; c > 0; c--, p++, q++) {
+            d = *p ^ *q;
+            if(d != 0 && (d != 0x20 || (*p | 0x20) < 'a' || (*p | 0x20) > 'z'))
+                return 0;
+        }
+    } while(l != 0);
+    return p - start;
+}
+
+/*
+ * Whether answer is one to query: RFC 5452 section 9.1 wants the ID, and the
+ * name, the class and the type asked for (the addresses and ports are the
+ * connected socket's to match). A datagram that is none is not a reply of any
+ * kind, whatever it says.
+ */
+static int
+res_isanswer(const char *query, int qlen, const char *answer, int alen)
+{
+    const HEADER *qh = (const HEADER *)query, *ah = (const HEADER *)answer;
+    const u_char *q = (const u_char *)query, *a = (const u_char *)answer;
+    int n;
+
+    if(alen < (int)sizeof(HEADER) || ah->id != qh->id || !ah->qr ||
+            ah->opcode != qh->opcode || ah->qdcount != qh->qdcount)
+        return 0;
+    if(ntohs(qh->qdcount) != 1)                 /* nothing asked by name */
+        return 1;
+    n = res_nameeq(q + sizeof(HEADER), q + qlen, a + sizeof(HEADER), a + alen);
+    return n > 0 && qlen - (int)sizeof(HEADER) >= n + QFIXEDSZ &&
+           alen - (int)sizeof(HEADER) >= n + QFIXEDSZ &&
+           bcmp(q + sizeof(HEADER) + n, a + sizeof(HEADER) + n, QFIXEDSZ) == 0;
+}
+
 int
 res_send(struct SocketBase 	*libPtr,
          const char 		*buf,
@@ -88,14 +140,13 @@ res_send(struct SocketBase 	*libPtr,
     int try, v_circuit, resplen, nscount;
     int gotsomewhere = 0, connected = 0;
     int connreset = 0;
-    u_short id, len;
+    u_short len;
     char *cp;
     fd_set dsmask;
     struct timeval timeout;
     struct sockaddr_storage *ns;   /* current nameserver (AF_INET or AF_INET6) */
     socklen_t hlen;                /* length of the sockaddr ns points at */
     int sock_af = AF_UNSPEC;       /* family res_sock was opened for */
-    HEADER *hp = (HEADER *) buf;
     HEADER *anhp = (HEADER *) answer;
     u_char terrno = ETIMEDOUT;
 #define JUNK_SIZE 512
@@ -112,7 +163,6 @@ res_send(struct SocketBase 	*libPtr,
 #endif /* RES_DEBUG */
 
     v_circuit = (_res.options & RES_USEVC) || buflen > PACKETSZ;
-    id = hp->id;
     /*
      * Send request, RETRY times, or until successful
      */
@@ -290,6 +340,12 @@ usevc:
                                         break;
                                 }
                             }
+                            if(!res_isanswer(buf, buflen, answer,
+                                             truncated ? anslen : resplen)) {
+                                (void) __CloseSocket(res_sock, libPtr);
+                                res_sock = -1;
+                                continue;
+                            }
                         } else {
 #if defined(__AROS__)
                             D(bug("[AROSTCP](res_send.c) res_send: Using datagrams\n"));
@@ -435,9 +491,10 @@ wait:
                                 continue;
                             }
                             gotsomewhere = 1;
-                            if(id != anhp->id) {
+                            if(!res_isanswer(buf, buflen, answer, resplen)) {
                                 /*
-                                 * response from old query, ignore it
+                                 * response from old query, or one forged:
+                                 * ignore it
                                  */
 #ifdef RES_DEBUG
                                 Printf("old answer:\n");

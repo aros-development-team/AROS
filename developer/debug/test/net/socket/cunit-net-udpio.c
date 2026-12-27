@@ -4,8 +4,8 @@
     CUnit tests for what a UDP application relies on (QUIC, Network MIDI,
     mDNS), over 127.0.0.1 and ::1:
     - datagrams of 1200 to 9000 bytes arrive whole and unchanged (above
-      the loopback MTU, 1536, they are fragmented and reassembled on the
-      way); one larger than the send buffer (9216 bytes by default) is
+      the loopback MTU, 1500 for this test, they are fragmented and
+      reassembled on the way); one larger than the send buffer (9216 bytes by default) is
       refused with EMSGSIZE - a configured limit, raised with SO_SNDBUF;
     - a datagram read into a shorter buffer is cut, with MSG_TRUNC in
       msg_flags, and the rest is gone;
@@ -54,15 +54,18 @@ int clean_suite(void)
     return 0;
 }
 
-/* Sizes up to 9000 bytes, whole and unchanged. */
+/* Sizes up to 9000 bytes, whole and unchanged; the larger ones in
+ * fragments, over a loopback MTU of 1500. */
 static void sizes(int family)
 {
     static const int len[] = { 1200, 1452, 1472, 1500, 4000, 8192, 9000 };
     struct sockaddr_storage dst;
     socklen_t dlen;
     int r, s, i;
+    int lomtu;
 
     CU_ASSERT_EQUAL_FATAL(pair(family, &r, &s, &dst, &dlen), 0);
+    lomtu = st_lo_mtu(1500);
     for (i = 0; i < (int)(sizeof(len) / sizeof(len[0])); i++) {
         fill(len[i], i);
         CU_ASSERT_EQUAL(sendto(s, sbuf, len[i], 0, (struct sockaddr *)&dst, dlen), len[i]);
@@ -72,6 +75,8 @@ static void sizes(int family)
     }
     CloseSocket(s);
     CloseSocket(r);
+    if (lomtu > 0)
+        st_lo_mtu(lomtu);
 }
 
 void testUDPIO_SIZES4(void) { sizes(AF_INET); }

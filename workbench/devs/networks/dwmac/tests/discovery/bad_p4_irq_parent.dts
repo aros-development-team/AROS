@@ -1,0 +1,15 @@
+/dts-v1/;
+/include/ "p4_base.dtsi"
+
+/ {
+    wrongintc: interrupt-controller {
+        compatible = "example,intc";
+        interrupt-controller;
+        #interrupt-cells = <1>;
+        phandle = <3>;
+    };
+
+    ethernet@50098000 {
+        interrupt-parent = <&wrongintc>;
+    };
+};

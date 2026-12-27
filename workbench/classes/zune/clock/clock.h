@@ -22,6 +22,10 @@
 #define MUIA_Clock_Ticked   	        (MUIB_Clock | 0x00000004) /* ---  BOOL               */
 #define MUIA_Clock_Frozen  	        (MUIB_Clock | 0x00000005) /* ISG  BOOL               */
 #define MUIA_Clock_EditHand	        (MUIB_Clock | 0x00000006) /* ISG  WORD               */
+#define MUIA_Clock_Digital              (MUIB_Clock | 0x00000007) /* ISG  BOOL               */
+#define MUIA_Clock_24Hour               (MUIB_Clock | 0x00000008) /* ISG  BOOL               */
+#define MUIA_Clock_ShowSeconds          (MUIB_Clock | 0x00000009) /* ISG  BOOL               */
+#define MUIA_Clock_ShowDate             (MUIB_Clock | 0x0000000a) /* ISG  BOOL               */
 
 #define MUIV_Clock_EditHand_Hour        (0)
 #define MUIV_Clock_EditHand_Minute      (1)

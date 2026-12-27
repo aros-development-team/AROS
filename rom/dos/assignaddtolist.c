@@ -1,7 +1,7 @@
 /*
-    Copyright (C) 2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 2020-2026, The AROS Development Team. All rights reserved.
 
-    Desc:
+    Desc: Insert a directory into a multi-directory assign.
 */
 
 #include <aros/debug.h>
@@ -32,103 +32,151 @@
         struct DosLibrary *, DOSBase, 226, Dos)
 
 /*  FUNCTION
+        Insert a directory lock into an existing assign. Position zero makes
+        the new lock the primary target and moves the previous primary to the
+        front of the secondary list. Other positions leave the primary target
+        in place. Resolve an unresolved deferred target before inserting.
 
     INPUTS
+        name     - NUL-terminated assign name without a trailing colon.
+        lock     - Nonzero lock to add. Ownership transfers on success only.
+        position - Zero-based target index. Zero inserts before the primary
+                   target; a position beyond the last target appends.
 
     RESULT
+        Nonzero on success, zero on failure. The caller retains lock on
+        failure. IoErr() reports an invalid assign type, allocation failure,
+        or failure to resolve the deferred target. If the assign changes
+        during resolution, IoErr() may be ERROR_OBJECT_IN_USE.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        Non-binding assigns are not supported. They resolve a path on each
+        access rather than searching a list of directory locks.
 
     SEE ALSO
-
-    INTERNALS
+        AssignAdd(), AssignLate(), AssignLock(), AssignPath(), RemAssignList()
 
 *****************************************************************************/
 {
     AROS_LIBFUNC_INIT
-    struct DosList     *dl;
-    struct AssignList **al, *newal;
-    int cnt = 0;
-    BOOL retval = DOSTRUE;
+
+    struct DosList *dl;
+    struct AssignList **al, *newal = NULL;
+    BPTR lateLock = BNULL;
+    STRPTR lateName = NULL;
+    LONG error = 0;
+    ULONG cnt;
+    BOOL success = DOSFALSE;
 
     D(bug("[DOS] %s('%s', 0x%p, %d)\n", __func__, name, lock, position);)
 
-    if(lock == BNULL)
+    if (lock == BNULL)
         return DOSFALSE;
 
     dl = LockDosList(LDF_ASSIGNS | LDF_WRITE);
     dl = FindDosEntry(dl, name, LDF_ASSIGNS);
-
-    if (dl != NULL)
+    if (dl == NULL ||
+        (dl->dol_Type != DLT_DIRECTORY && dl->dol_Type != DLT_LATE))
     {
-        D(bug("[DOS] %s: dl = 0x%p, type = %08x\n", __func__, dl, dl->dol_Type);)
-        if  (!(dl->dol_Type == DLT_VOLUME || dl->dol_Type == DLT_DEVICE))
+        error = ERROR_OBJECT_WRONG_TYPE;
+        goto unlock;
+    }
+
+    newal = AllocVec(sizeof(struct AssignList), MEMF_PUBLIC | MEMF_CLEAR);
+    if (newal == NULL)
+    {
+        error = ERROR_NO_FREE_STORE;
+        goto unlock;
+    }
+
+    if (dl->dol_Type == DLT_LATE && dl->dol_Lock == BNULL)
+    {
+        ULONG len;
+
+        if (dl->dol_misc.dol_assign.dol_AssignName == NULL)
         {
-            newal = AllocVec(sizeof(struct AssignList), MEMF_PUBLIC | MEMF_CLEAR);
-            if(newal != NULL)
-            {
-                for(al = &dl->dol_misc.dol_assign.dol_List; *al && (cnt < position + 1); al = &((*al)->al_Next), cnt++);
-                if (cnt == 0)
-                {
-                    char lnTmp[128];
-
-                    D(bug("[DOS] %s: replacing top level lock 0x%p\n", __func__, dl->dol_Lock);)
-                    if ((newal->al_Lock = dl->dol_Lock) == BNULL)
-                    {
-                        newal->al_Lock = Lock(dl->dol_misc.dol_assign.dol_AssignName, SHARED_LOCK);
-                    }
-                    dl->dol_Lock = lock;
-                    if (NameFromLock(lock, lnTmp, sizeof(lnTmp)))
-                    {
-                        STRPTR s2, oldin = dl->dol_misc.dol_assign.dol_AssignName;
-
-                        s2 = (STRPTR)AllocVec(strlen(lnTmp) + 1, MEMF_PUBLIC | MEMF_CLEAR);
-                        if (s2 != NULL)
-                        {
-                            Strlcpy(s2, lnTmp, strlen(lnTmp) + 1);
-                            dl->dol_misc.dol_assign.dol_AssignName = s2;
-                            FreeVec(oldin);
-                        }
-                        else
-                        {
-                            SetIoErr(ERROR_NO_FREE_STORE);
-                        }
-                    }
-                }
-                else
-                {
-                    D(bug("[DOS] %s: inseting @ %d\n", __func__, cnt);)
-                    newal->al_Lock = lock;
-                }
-
-                if (*al)
-                    newal->al_Next = *al;
-                *al = newal;
-            }
-            else
-            {
-                SetIoErr(ERROR_NO_FREE_STORE);
-                retval = DOSFALSE;
-            }
+            error = ERROR_OBJECT_WRONG_TYPE;
+            goto unlock;
         }
-        else
+
+        /* AssignLate() stores a terminated path; the write lock keeps it valid. */
+        len = strlen((const char *)dl->dol_misc.dol_assign.dol_AssignName) + 1;
+        lateName = AllocVec(len, MEMF_PUBLIC);
+        if (lateName == NULL)
         {
-            SetIoErr(ERROR_OBJECT_WRONG_TYPE);
-            retval = DOSFALSE;
+            error = ERROR_NO_FREE_STORE;
+            goto unlock;
         }
+        CopyMem(dl->dol_misc.dol_assign.dol_AssignName, lateName, len);
+
+        /* Resolving a path can wait on a handler that needs the DosList. */
+        UnLockDosList(LDF_ASSIGNS | LDF_WRITE);
+        lateLock = Lock(lateName, SHARED_LOCK);
+        if (lateLock == BNULL)
+        {
+            error = IoErr();
+            goto cleanup;
+        }
+
+        dl = LockDosList(LDF_ASSIGNS | LDF_WRITE);
+        dl = FindDosEntry(dl, name, LDF_ASSIGNS);
+        if (dl == NULL ||
+            (dl->dol_Type != DLT_DIRECTORY && dl->dol_Type != DLT_LATE) ||
+            dl->dol_misc.dol_assign.dol_AssignName == NULL ||
+            strcmp((const char *)lateName,
+                   (const char *)dl->dol_misc.dol_assign.dol_AssignName) != 0)
+        {
+            error = ERROR_OBJECT_IN_USE;
+            goto unlock;
+        }
+
+    }
+
+    /* Resolve the previous primary before inserting any secondary lock. */
+    if (dl->dol_Lock == BNULL)
+    {
+        if (dl->dol_Type != DLT_LATE || lateLock == BNULL)
+        {
+            error = ERROR_OBJECT_WRONG_TYPE;
+            goto unlock;
+        }
+        dl->dol_Lock = lateLock;
+        dl->dol_Task = ((struct FileLock *)BADDR(lateLock))->fl_Task;
+        dl->dol_Type = DLT_DIRECTORY;
+        lateLock = BNULL;
+    }
+
+    /* The primary occupies index zero; the list starts at index one. */
+    al = &dl->dol_misc.dol_assign.dol_List;
+    if (position == 0)
+    {
+        newal->al_Lock = dl->dol_Lock;
+        dl->dol_Lock = lock;
+        dl->dol_Task = ((struct FileLock *)BADDR(lock))->fl_Task;
+        dl->dol_Type = DLT_DIRECTORY;
     }
     else
     {
-        SetIoErr(ERROR_OBJECT_WRONG_TYPE);
-        retval = DOSFALSE;
+        for (cnt = 1; *al && cnt < position; cnt++)
+            al = &(*al)->al_Next;
+        newal->al_Lock = lock;
     }
-    UnLockDosList(LDF_ASSIGNS | LDF_WRITE);
 
-    return retval;
+    newal->al_Next = *al;
+    *al = newal;
+    newal = NULL;
+    success = DOSTRUE;
+
+unlock:
+    UnLockDosList(LDF_ASSIGNS | LDF_WRITE);
+cleanup:
+    if (lateLock != BNULL)
+        UnLock(lateLock);
+    FreeVec(lateName);
+    FreeVec(newal);
+    if (!success && error != 0)
+        SetIoErr(error);
+    return success;
 
     AROS_LIBFUNC_EXIT
 } /* AssignAddToList */

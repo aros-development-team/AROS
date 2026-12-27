@@ -37,8 +37,8 @@ MA 02111-1307, USA.
 
 #define DEVICE_NAME "prism2.device"
 #define VERSION 2
-#define REVISION 6
-#define DATE "9.5.2017"
+#define REVISION 7
+#define DATE "11.12.2026"
 
 #define UTILITY_VERSION 39
 #define PROMETHEUS_VERSION 2

@@ -86,10 +86,11 @@
         The path starts with the name of the namespace the hardware is
         enumerated in, followed by a slash and the address inside it:
 
-            pci/0000:00:02.0        PCI segment:bus:device.function (hex). The
-                                    segment is the number of the host bridge
-                                    driver, in the order they were created.
-            pci/0000                The host bridge driver of that segment
+            pci/0000:00:02.0        PCI segment:bus:device.function (hex).
+                                    Host bridges the hardware gives no
+                                    segment each have one of their own.
+            pci/0000:00             The host bridge driver of the buses
+                                    that start at this segment:bus
             acpi/\_SB_.PCI0.GFX0    Full ACPI namespace path, as returned by
                                     AcpiGetName()
             usb/1-2.3               USB bus, then the chain of ports

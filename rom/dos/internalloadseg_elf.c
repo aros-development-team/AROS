@@ -30,7 +30,8 @@
 
 #define DATTR(x)
 
-#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || \
+    (defined(__riscv) && (__riscv_xlen == 64))
 #define ELF_MODULE_ARENA 1
 #endif
 
@@ -788,8 +789,22 @@ static int relocate
                 break;
 
             case R_PPC_REL24:
-                *p &= ~0x3fffffc;
-                *p |= (s + rel->addend - (ULONG) p) & 0x3fffffc;
+                {
+                    LONG temp = (s + rel->addend - (ULONG) p);
+                    LONG imm24 = temp >> 2;
+
+                    // temp must be 4-byte aligned, lowest 2 bits 0
+                    // range check for signed 24-bit immediate value: [-2^23, 2^23 - 1]
+                    if (temp & 3 || imm24 < -(1 << 23) || imm24 > ((1 << 23) - 1)) {
+                        kprintf("[ELF Loader] R_PPC_REL24 target misaligned or out of range\n");
+                        SetIoErr(ERROR_BAD_HUNK);
+                        return 0;
+                    }
+
+                    // insert the un-shifted immediate value at the correct position
+                    *p &= ~0x3fffffc;
+                    *p |= temp & 0x3fffffc;
+                }
                 break;
 
             case R_PPC_REL32:
@@ -1306,7 +1321,12 @@ static int relocate
                  * bad fixup is caught here rather than as a wild jump
                  * later (an IPrefs boot crash jumped 2.4MB below
                  * .text through one of these). Silent when correct.
+                 * An undefined weak symbol is skipped: it is address 0,
+                 * out of a call's reach from RAM above 2 GB, and the
+                 * code tests the address before it ever calls it (C++
+                 * thread_local init functions give hundreds of these).
                  * Temporary - not for staging. */
+                if (sym->shindex != SHN_UNDEF)
                 {
                     SIPTR dec = (SIPTR)(LONG)(*(ULONG *)p & 0xFFFFF000) +
                                 ((SIPTR)(LONG)(*((ULONG *)p + 1) & 0xFFF00000) >> 20);

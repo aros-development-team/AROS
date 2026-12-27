@@ -166,6 +166,14 @@ here. If the driver only works with an indirect access bus, it must set the
 aHidd_PCIDriver_DirectBus to FALSE (otherwise it will be set to TRUE by
 the superclass).
 
+A driver for a host bridge that shares its PCI segment with other host
+bridges sets aHidd_PCIDriver_Segment to the number of that segment, and
+aHidd_PCIDriver_FirstBus to the number of the first bus behind its bridge.
+The bus scan starts at that bus and carries on with the buses behind the
+PCI-PCI bridges it finds. Without aHidd_PCIDriver_Segment the driver has a
+bus numbering of its own and the superclass picks a segment number which is
+not in use. aHidd_PCIDriver_FirstBus defaults to 0.
+
 Please note that in worst case (author doesn't want to provide aHidd_Name and
 aHidd_HardwareName), the implementation of ::New can be skipped.
 

@@ -41,6 +41,10 @@
     (MUIB_MUI | 0x0042179c)      /* V4  isg STRPTR        */
 #define MUIA_String_Secret \
     (MUIB_MUI | 0x00428769)      /* V4  i.g BOOL          */
+#define MUIA_String_InactiveContents \
+    (MUIB_MUI | 0x00427ecf)      /* V20 isg CONST_STRPTR  */
+#define MUIA_String_Placeholder \
+    (MUIB_MUI | 0x0042ae65)      /* V21 isg CONST_STRPTR  */
 
 enum
 {

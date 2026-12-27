@@ -98,6 +98,8 @@ BOOL HostGLStandardInit(struct hostgl_context * ctx, struct TagItem *tagList)
     D(bug("[HOSTGL] %s: Using RastPort @ 0x%p\n", __func__, ctx->visible_rp));
 
     ctx->visible_rp = CloneRastPort(ctx->visible_rp);
+    if (!ctx->visible_rp)
+        return FALSE;
 
     D(bug("[HOSTGL] %s: Cloned RastPort @ 0x%p\n", __func__, ctx->visible_rp));
 

@@ -287,6 +287,36 @@ push_event(struct DNSSDServer *sv, struct ServerOperation *op,
     }
 }
 
+/*
+ * What a browse found in the cache before it began is told in parts, half
+ * a session's queue at a time, as the session reads (B81): told at once,
+ * more instances than the queue holds would overflow it, the session would
+ * read LOST, begin its browse again and overflow it again, round and round.
+ * What comes after the browse began is told as it comes.
+ */
+static void
+replay(struct DNSSDServer *sv, struct MDNSDaemon *md, UWORD sslot)
+{
+    struct ServerSession *ss = &sv->sv_Sessions[sslot];
+    ULONG i;
+
+    for (i = 0; i < sv->sv_OperationLimit; i++) {
+        struct ServerOperation *op = sv->sv_Operations[i];
+        ULONG budget;
+
+        if (op == NULL || op->so_Session != sslot || op->so_Kind != OP_BROWSE ||
+            op->so_Watch[0] == NULL) {
+            continue;
+        }
+        if (ss->ss_Queued >= SESSION_EVENTS / 2 ||
+            ss->ss_QueuedBytes >= sv->sv_EventBytes / 2) {
+            return;                     /* at the next read */
+        }
+        budget = SESSION_EVENTS / 2 - ss->ss_Queued;
+        mdnsCacheReplay(md, op->so_Watch[0], budget);
+    }
+}
+
 static void
 end_operation(struct DNSSDServer *sv, struct ServerOperation *op)
 {
@@ -666,7 +696,6 @@ start_register(struct MDNSDaemon *md, struct ServerOperation *op,
     const struct dnssd_ipc_request *r)
 {
     struct dnssd_model_wire_address addresses[DNSSD_IPC_MAX_ADDRESSES];
-    struct dnssd_reg reg;
     struct dnssd_reg_parts p;
     UBYTE type[256];
     const UBYTE *name = op->so_Name;
@@ -698,18 +727,11 @@ start_register(struct MDNSDaemon *md, struct ServerOperation *op,
     }
     p.port = r->port;
     p.interface_index = r->interface_index;    /* 0: every link */
-    switch (dnssd_reg_init(&reg, &p)) {
-    case DNSSD_REG_OK:
-        break;
-    case DNSSD_REG_BAD_ARGUMENT:
-        return DNSSD_ERR_BADPARAM;
-    default:
-        return DNSSD_ERR_BADNAME;
-    }
-    rc = mdnsRegAddCanonical(md, &reg, dnssd_ipc_data(r, &r->txt),
+    rc = mdnsRegAdd(md, &p, dnssd_ipc_data(r, &r->txt),
         (UWORD)r->txt.size, r->ttl, register_notify, op, &op->so_Service);
     return rc == MDNSD_OK ? DNSSD_OK : rc == MDNSD_ERR_DUPLICATE ? DNSSD_ERR_EXISTS :
-        rc == MDNSD_ERR_NOMEM ? DNSSD_ERR_NOMEM : DNSSD_ERR_BADPARAM;
+        rc == MDNSD_ERR_NOMEM ? DNSSD_ERR_NOMEM : rc == MDNSD_ERR_BADNAME ?
+        DNSSD_ERR_BADNAME : DNSSD_ERR_BADPARAM;
 }
 
 /* Does a label of name (size bytes) start at offset? */
@@ -889,8 +911,9 @@ start_operation(struct MDNSDaemon *md, struct ServerSession *ss, LONG sslot,
     }
         /* fall through: a subtype's PTRs name instances of the base type: the base is
          * what follows "<subtype>._sub" (RFC 6763 section 7.1) */
-        op->so_Watch[0] = mdnsCacheWatch(md, op->so_Name, DNS_TYPE_PTR,
+        op->so_Watch[0] = mdnsCacheWatchPaced(md, op->so_Name, DNS_TYPE_PTR,
             op->so_Interface, browse_notify, op);
+        replay(sv, md, (UWORD)sslot);
         break;
     default:
         op->so_Watch[0] = mdnsCacheWatch(md, op->so_Name, DNS_TYPE_SRV,
@@ -1096,6 +1119,7 @@ dnssdServerMessage(struct MDNSDaemon *md, struct DNSSDIPCMsg *msg)
         r->result = DNSSD_OK;
         break;
     case DNSSD_IPC_READ:
+        replay(sv, md, (UWORD)slot);    /* the browses' cache, as they read */
         r->result = read_event(ss, msg, md->md_DaemonID);
         break;
     case DNSSD_IPC_UPDATE: {

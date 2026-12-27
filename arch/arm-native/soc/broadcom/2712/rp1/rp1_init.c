@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     RP1 Southbridge driver for Raspberry Pi 5
 */
@@ -39,12 +38,6 @@
 struct Library *OOPBase;
 static OOP_AttrBase HiddPCIDeviceAttrBase;
 
-/* RP1 interrupt-to-message block in BAR1; REG_SET is an atomic set alias.
-   Datasheet 6.2, register layout from edk2-platforms Rp1BusDxe. */
-#define RP1_PCIE_BASE           0x00108000
-#define RP1_PCIE_REG_SET        (RP1_PCIE_BASE + 0x800)
-#define RP1_PCIE_MSIX_CFG(irq)  (0x008 + ((irq) * 4))
-#define  RP1_MSIX_CFG_ENABLE    (1 << 0)
 #define RP1_INT_ETH             6
 #define RP1_INT_USBHOST0_0      31
 #define RP1_INT_USBHOST1_0      36
@@ -127,7 +120,7 @@ static void setup_msi(OOP_Object *dev, IPTR win, LIBBASETYPEPTR LIBBASE)
         .mID          = OOP_GetMethodID(IID_Hidd_PCIDevice, moHidd_PCIDevice_ObtainVectors),
         .requirements = req,
     };
-    volatile uint32_t *set0, *set1, *seteth;
+    volatile uint32_t *set0, *set1, *seteth, *setgpio;
 
     if (!OOP_DoMethod(dev, (OOP_Msg)&msg))
     {
@@ -138,17 +131,21 @@ static void setup_msi(OOP_Object *dev, IPTR win, LIBBASETYPEPTR LIBBASE)
     LIBBASE->rp1_USBIrq0 = vector_intid(dev, RP1_INT_USBHOST0_0);
     LIBBASE->rp1_USBIrq1 = vector_intid(dev, RP1_INT_USBHOST1_0);
     LIBBASE->rp1_EthIrq  = vector_intid(dev, RP1_INT_ETH);
+    LIBBASE->rp1_GPIOIrq0 = vector_intid(dev, RP1_INT_IO_BANK0);
 
     set0 = (volatile uint32_t *)(win + RP1_PCIE_REG_SET + RP1_PCIE_MSIX_CFG(RP1_INT_USBHOST0_0));
     set1 = (volatile uint32_t *)(win + RP1_PCIE_REG_SET + RP1_PCIE_MSIX_CFG(RP1_INT_USBHOST1_0));
     seteth = (volatile uint32_t *)(win + RP1_PCIE_REG_SET + RP1_PCIE_MSIX_CFG(RP1_INT_ETH));
+    setgpio = (volatile uint32_t *)(win + RP1_PCIE_REG_SET + RP1_PCIE_MSIX_CFG(RP1_INT_IO_BANK0));
     *set0 = RP1_MSIX_CFG_ENABLE;
     *set1 = RP1_MSIX_CFG_ENABLE;
     *seteth = RP1_MSIX_CFG_ENABLE;
+    /* The bank interrupt is a level; gpio.resource IACKs it per service. */
+    *setgpio = RP1_MSIX_CFG_ENABLE | RP1_MSIX_CFG_IACK_EN;
 
-    D(bug("[RP1MSI] usb irqs: host0 INTID %u, host1 INTID %u; eth INTID %u\n",
+    D(bug("[RP1MSI] usb irqs: host0 INTID %u, host1 INTID %u; eth INTID %u; gpio INTID %u\n",
           (unsigned)LIBBASE->rp1_USBIrq0, (unsigned)LIBBASE->rp1_USBIrq1,
-          (unsigned)LIBBASE->rp1_EthIrq));
+          (unsigned)LIBBASE->rp1_EthIrq, (unsigned)LIBBASE->rp1_GPIOIrq0));
 
     /* MSIX_CFG.TEST is avoided: it latches through the set alias and
        leaves no rising edge for real interrupts. */

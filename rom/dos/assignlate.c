@@ -132,7 +132,7 @@ BOOL assign_path(CONST_STRPTR name, CONST_STRPTR path, LONG type, struct DosLibr
     while(*s2++)
         ;
 
-    namelen = s2 - path + 1;
+    namelen = s2 - path;
     pathcopy = AllocVec(namelen, MEMF_PUBLIC | MEMF_CLEAR);
 
     if(pathcopy == NULL)

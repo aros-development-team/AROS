@@ -10,6 +10,9 @@ import shlex
 import subprocess  # nosec B404 - developer selects compiler
 import tempfile
 
+from run_guest_objects import extract_struct
+from run_guest_objects import write_guest_new_fields, write_previous
+
 
 def _mask_c(source):
     return re.sub(
@@ -87,6 +90,8 @@ def prepare(args, output):
     intern_parts = [extract_function(intern, n, 'm68kemu_intern.h')
                     for n in ('m68k_in_mem', 'm68k_read32', 'm68k_write_allowed', 'm68k_write32')]
     (output / 'intern.inc').write_text('\n'.join(intern_parts), encoding='latin-1')
+    write_previous(args.source_root, output)
+    write_guest_new_fields(intern, output)
 
     boopsi_defs = ['SHADOW_BOBJ', 'SHADOW_BCLASS', 'O_HEADER', 'CL_ENTRY', 'CL_SIZE']
     boopsi_fns = ['mirror_free']
@@ -100,7 +105,16 @@ def prepare(args, output):
         'm68k_SetAttrsA', 'm68k_GetAttr', 'm68k_boopsi_cleanup', 'tags_out',
     ]
     boopsi_parts = [extract_define(boopsi, n, 'm68kemu_boopsi.c') for n in boopsi_defs]
+    dispatch = boopsi_fns.index('thunk_boopsi_dispatch')
+    boopsi_fns[dispatch:dispatch] = [
+        name for name in ('native_to_m68k', 'finish_object_dispose', 'object_dispose_active',
+                         'guest_in_new', 'object_tags_in')
+        if re.search(r'^static [^\n]*\b' + name + r'\s*\(', boopsi, re.M)
+    ]
+    dispatch = boopsi_fns.index('thunk_boopsi_dispatch')
+    boopsi_fns[dispatch:dispatch] = ['m68k_tag_item', 'head_in_ram', 'previous_in', 'previous_out']
     boopsi_parts += [extract_function(boopsi, n, 'm68kemu_boopsi.c') for n in boopsi_fns]
+    boopsi_parts.append(extract_struct(boopsi, 'MethodShadows', 'm68kemu_boopsi.c'))
     boopsi_parts.append(extract_hook(boopsi, 'm68k_class_hook', 'm68kemu_boopsi.c'))
     boopsi_parts.append(extract_function(boopsi, 'm68k_NextObject', 'm68kemu_boopsi.c'))
     (output / 'boopsi.inc').write_text('\n'.join(boopsi_parts), encoding='latin-1')

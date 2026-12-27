@@ -209,9 +209,7 @@ static void test_relocation(ULONG kind, ULONG fragment)
           segment_layout(third, 8), "native-aligned links, prefixes and allocation bases");
     check((IPTR)(code + 2) % sizeof(ULONG) == 2, "relocated LONG really has word alignment");
     want = (ULONG)((IPTR)data + 4);
-    if (kind == HUNK_RELRELOC32)
-        want -= (ULONG)(IPTR)code;
-    else if (kind == HUNK_ABSRELOC16)
+    if (kind == HUNK_RELRELOC32 || kind == HUNK_ABSRELOC16)
         want -= (ULONG)((IPTR)code + 2);
     check(get32(code + 2) == want, "word-offset relocation value");
     check(code[0] == 0xa5 && code[1] == 0x5a && code[6] == 0x3c &&

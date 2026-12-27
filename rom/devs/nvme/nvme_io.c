@@ -132,6 +132,7 @@ static BOOL nvme_sector_rw(struct IORequest *io, UQUAD off64, BOOL is_write)
     ioehandle.ceh_Task = nvmeq->q_IOTask;
     ioehandle.ceh_SigSet = SIGF_SINGLE;
     ioehandle.ceh_Msg = io;
+    ioehandle.ceh_LBA = lba;
 
     if (is_write) {
         cmdio.rw.op.opcode = nvme_cmd_write;
@@ -261,6 +262,7 @@ AROS_LH1(void, BeginIO,
         CMD_WRITE,
         CMD_UPDATE,
         CMD_CLEAR,
+        TD_CHANGENUM,
         TD_CHANGESTATE,
         TD_SEEK,
         TD_FORMAT,
@@ -347,6 +349,12 @@ AROS_LH1(void, BeginIO,
     case TD_SEEK64:
     case NSCMD_TD_SEEK64:
         D(bug("[NVME%02ld] TD_SEEK64\n", unit->au_UnitNum);)
+        IOStdReq(io)->io_Actual = 0;
+        done = TRUE;
+        break;
+
+    case TD_CHANGENUM:
+        /* A fixed unit has no media changes during its lifetime. */
         IOStdReq(io)->io_Actual = 0;
         done = TRUE;
         break;
@@ -453,7 +461,9 @@ AROS_LH1(void, BeginIO,
         break;
 
     default:
-        bug("nvme.device %u: Unknown IO command %d\n", unit->au_UnitNum, io->io_Command);
+        /* Handlers probe for commands such as HD_SCSICMD and fall back on
+           IOERR_NOCMD, so an unknown command is not worth a message. */
+        D(bug("nvme.device %u: Unknown IO command %d\n", unit->au_UnitNum, io->io_Command));
 bad_cmd:
         io->io_Error = IOERR_NOCMD;
         done = TRUE;

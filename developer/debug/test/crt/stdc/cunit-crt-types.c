@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2021-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <stdio.h>
@@ -99,7 +99,11 @@ void testDOUBLE(void)
 
 void testLDOUBLE(void)
 {
+#if defined(__arm__) || defined(__powerpc__) || defined(__ppc__)
+    CU_ASSERT(8 == sizeof(long double));
+#else
     CU_ASSERT(8 < sizeof(long double));
+#endif
 }
 
 int main(void)

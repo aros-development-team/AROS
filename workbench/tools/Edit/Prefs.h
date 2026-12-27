@@ -24,7 +24,7 @@ typedef struct prefs
 	char   left_margin;        /* Left margin for easy line selection */
 	char   auto_indent;        /* TRUE if auto indent mode */
 	char   xtend;              /* TRUE if use PC-like numeric keypad */
-	char   reserved;           /* Unused for now */
+	char   hide_line_numbers;  /* 0 = show (legacy/default), 1 = hide */
 	char   matchcase;          /* TRUE if search is case insensitive */
 	char   wholewords;         /* TRUE if only whole words match in a search */
 	char   tabsize;            /* Tabulation size */

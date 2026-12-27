@@ -459,6 +459,13 @@ ULONG dirblocknum = 0;
                         D(bug("[afs]    parent of %s is on block %u\n", name, dirblock->blocknum));
 
                         /*
+                         * The directory's buffer is not held: the lookup below walks
+                         * the hash chain and may reuse it for another block. Note the
+                         * directory's block number while the buffer still holds it.
+                         */
+                        dirblocknum = dirblock->blocknum;
+
+                        /*
                          * get the header block of the file to open
                          */
                         fileblock = getHeaderBlock(afsbase, volume, filename, dirblock, &block, error);
@@ -486,13 +493,13 @@ ULONG dirblocknum = 0;
                                         /*
                                          * deleteObject() walks the directory again and frees every
                                          * block of the old file through the bitmap; each of those
-                                         * getBlock() calls may recycle the cache entry dirblock points
-                                         * at. Re-fetch the directory by block number afterwards - using
-                                         * the stale pointer made createNewEntry() treat whatever block
-                                         * now occupied the entry (typically the deleted file's own
-                                         * header) as the directory and link the new file into it.
+                                         * getBlock() calls, like the ones of the lookup above, may
+                                         * recycle the cache entry dirblock points at. Re-fetch the
+                                         * directory by block number afterwards - using the stale
+                                         * pointer made createNewEntry() treat whatever block now
+                                         * occupied the entry as the directory and link the new file
+                                         * into it.
                                          */
-                                        dirblocknum = dirblock->blocknum;
                                         *error = deleteObject(afsbase, dirah, name);
                                         if ((*error == 0) || (*error == ERROR_OBJECT_NOT_FOUND))
                                         {

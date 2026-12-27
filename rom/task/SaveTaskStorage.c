@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2012-2023, The AROS Development Team. All rights reserved.
+    Copyright (C) 2012-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -31,6 +31,8 @@
         id - ID for use with RestoreTaskStorage(), or NULL.
 
     NOTES
+        The saved state belongs to the calling task until it is restored.
+        If the task ends first, it is freed with the task.
 
     EXAMPLE
 
@@ -45,11 +47,11 @@
 {
     AROS_LIBFUNC_INIT
 
-    IPTR *tsout = NULL;
+    struct TaskStorageSave *save = NULL;
 #ifdef TASKRES_ENABLE
     struct Task *thisTask = GET_THIS_TASK;
     struct ETask *et = thisTask ? GetETask(thisTask) : NULL;
-    IPTR *tsstorage;
+    IPTR *tsstorage, *tsout;
     IPTR slots;
     
     if (et && et->et_Reserved[ETASK_RSVD_SLOTID] != NULL)
@@ -60,18 +62,30 @@
         /* NOTE: Saved task storage *must not* be passed around
          *       to another task! This is why it is MEMF_PRIVATE.
          */
-        tsout = AllocMem(slots * sizeof(tsout[0]), MEMF_PRIVATE);
+        save = AllocMem(sizeof(*save), MEMF_PRIVATE);
+        tsout = save ? AllocMem(slots * sizeof(tsout[0]), MEMF_PRIVATE) : NULL;
         if (tsout) {
             CopyMemQuick(tsstorage, tsout, slots * sizeof(tsout[0]));
+            save->tss_Slots = tsout;
+
+            /* The task owns the copy until it is restored, so that exec
+               frees it if the task is removed before that */
+            task_SlotsLock(thisTask, TRUE, TaskResBase);
+            save->tss_Next = et->et_Reserved[ETASK_RSVD_SAVEDSLOTS];
+            et->et_Reserved[ETASK_RSVD_SAVEDSLOTS] = save;
+            task_SlotsUnlock(thisTask, TaskResBase);
+        } else if (save) {
+            FreeMem(save, sizeof(*save));
+            save = NULL;
         }
 
         D(bug("[TaskRes] %s: Task Slot Storage @ 0x%p, size=%d <Saved @ 0x%p>\n",
-              __func__, tsstorage, size, tsout
+              __func__, tsstorage, (ULONG)slots, save
         );)
     }
 #endif
 
-    return tsout;
+    return save;
 
     AROS_LIBFUNC_EXIT
 } /* SaveTaskStorage() */

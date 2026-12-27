@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    m68kjit engine: the nine operations of the interface of
+    m68kjit engine: the operations of the interface of
     m68kemu.library for an engine (m68kemu_engine.h and ENGINE.md in
     rom/m68kemu), with their checks in the contract's order, the guest
     memory map and the counters. The translation itself is in
@@ -118,7 +118,6 @@ static void mj_map_take(struct M68KEngDomain *dom)
         for (p = r->lo >> M68KJIT_PAGE_SHIFT; p <= (r->hi - 1) >> M68KJIT_PAGE_SHIFT; p++)
             dom->pages[p] |= flag;
     }
-    dom->pages_generation++;
 }
 
 /* ---- the operations --------------------------------------------------------- */
@@ -146,6 +145,23 @@ static LONG mj_domain_create(const struct M68KEngHost *host, APTR host_domain,
         return M68KENG_ERR_SIZE;
     if (!mj_map_valid(map))
         return M68KENG_ERR_ARG;
+    if (required_caps & M68KENG_CAP_FPU)
+    {
+        if (host->abi_minor < M68KENG_ABI_MINOR_FPU)
+            return M68KENG_ERR_VERSION;
+        if (host->size_of < M68KENG_V11_SIZE_HOST)
+            return M68KENG_ERR_SIZE;
+        if (!(required_caps & M68KENG_CAP_BASE) || host->fpu_profile == M68KENG_FPU_PROFILE_NONE ||
+            host->fpu_profile != mj_ops.fpu_profile)
+            return M68KENG_ERR_CAPS;
+    }
+    if (required_caps & M68KENG_CAP_FPU_EXC)
+    {
+        if (host->abi_minor < M68KENG_ABI_MINOR_FPU_EXC)
+            return M68KENG_ERR_VERSION;
+        if (!(required_caps & M68KENG_CAP_FPU))
+            return M68KENG_ERR_CAPS;
+    }
     if (required_caps & ~mj_ops.caps)
         return M68KENG_ERR_CAPS;
     if (!mj_tr_runs())
@@ -156,6 +172,8 @@ static LONG mj_domain_create(const struct M68KEngHost *host, APTR host_domain,
         return M68KENG_ERR_NOMEM;
     dom->host = host;
     dom->host_domain = host_domain;
+    dom->fpu_enabled = (required_caps & M68KENG_CAP_FPU) != 0;
+    dom->fpu_exc = (required_caps & M68KENG_CAP_FPU_EXC) != 0;
     dom->map = map;
     dom->base = map->base;
     dom->size = map->size;
@@ -190,11 +208,7 @@ static LONG mj_domain_destroy(struct M68KEngDomain *dom)
     return M68KENG_OK;
 }
 
-/* Every translation of the domain compares its guest bytes again before
-   it runs, and one whose bytes changed is dropped; the range only matters
-   for its size: 0 changes nothing. A range past 0xFFFFFFFF would end at
-   the top of the address space; checking everything covers it. A map
-   change is not this: run() drops all translations for it. */
+/* Recheck all blocks lazily, even for a range past the top of memory. */
 static LONG mj_invalidate(struct M68KEngDomain *dom, ULONG addr, ULONG size)
 {
     (void)addr;
@@ -225,6 +239,12 @@ static LONG mj_cpu_create(struct M68KEngDomain *dom, APTR host_cpu, struct M68KE
         return M68KENG_ERR_NOMEM;
     c->domain = dom;
     c->host_cpu = host_cpu;
+    /* mj_alloc zeroes the internal payload length and the reset-state
+       flag. The FP registers start with the image of a null FRESTORE. */
+    c->fpu.size_of = sizeof(c->fpu);
+    c->fpu.version = M68KENG_FPU_STATE_V1;
+    c->fpu.internal_version = M68KENG_FPU_INTERNAL_V1;
+    mj_fpu_reset(&c->fpu);
     rc = mj_tr_cpu_create(c);
     if (rc != M68KENG_OK)
     {
@@ -267,28 +287,53 @@ static LONG mj_set_reg(struct M68KEngCPU *c, ULONG reg, ULONG value)
     return mj_tr_set_reg(c, reg, value);
 }
 
-/* Checks in the contract's order; on any error nothing runs and exit is
-   untouched. A changed map is checked again: base and size must stay
+static LONG mj_fpu_get_state(struct M68KEngCPU *c, struct M68KEngFPUState *state)
+{
+    const size_t from = offsetof(struct M68KEngFPUState, version);
+
+    if (!c || !state)
+        return M68KENG_ERR_ARG;
+    if (state->size_of < M68KENG_FPU_V1_SIZE_STATE)
+        return M68KENG_ERR_SIZE;
+    if (c->domain->busy)
+        return M68KENG_ERR_STATE;
+    memcpy((UBYTE *)state + from, (const UBYTE *)&c->fpu + from,
+           M68KENG_FPU_V1_SIZE_STATE - from);
+    return M68KENG_OK;
+}
+
+static LONG mj_fpu_set_state(struct M68KEngCPU *c, const struct M68KEngFPUState *state)
+{
+    const size_t from = offsetof(struct M68KEngFPUState, fp_significand);
+
+    if (!c || !state)
+        return M68KENG_ERR_ARG;
+    if (state->size_of < M68KENG_FPU_V1_SIZE_STATE)
+        return M68KENG_ERR_SIZE;
+    if (state->version != M68KENG_FPU_STATE_V1 || state->internal_version != M68KENG_FPU_INTERNAL_V1)
+        return M68KENG_ERR_VERSION;
+    if (state->internal_size != 0)
+        return M68KENG_ERR_SIZE;
+    if (c->domain->busy)
+        return M68KENG_ERR_STATE;
+    memcpy((UBYTE *)&c->fpu + from, (const UBYTE *)state + from,
+           M68KENG_FPU_V1_SIZE_STATE - from);
+    c->fpu_frame_size = 0;
+    c->fpu_pending = 0;
+    /* An imported state is live FP state: a later FSAVE writes an idle
+       frame, so the guest's save and restore keep it. */
+    c->fpu_live = 1;
+    return M68KENG_OK;
+}
+
+/* A changed map is checked again: base and size must stay
    those of domain_create and the contents must be valid, or the call is
    M68KENG_ERR_ARG with nothing run (an implementation rule the contract does
    not state yet). A valid new generation drops every translation of the
    domain, so the instruction fetches of this run and of every other CPU
    of the domain follow the new map; the host needs no invalidate. */
-static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
+static LONG mj_prepare_map(struct M68KEngDomain *dom)
 {
-    struct M68KEngExit out;
-    struct M68KEngDomain *dom;
-    const size_t from = offsetof(struct M68KEngExit, reason);
-
-    if (!c || !exit)
-        return M68KENG_ERR_ARG;
-    if (exit->size_of < M68KENG_V1_SIZE_EXIT)
-        return M68KENG_ERR_SIZE;
-    if (budget == 0 || budget > M68KENG_MAX_BUDGET)
-        return M68KENG_ERR_ARG;
-    dom = c->domain;
-    if (dom->busy)
-        return M68KENG_ERR_STATE;
     if (dom->map->generation != dom->map_generation)
     {
         if (dom->map->base != dom->base || dom->map->size != dom->size || !mj_map_valid(dom->map))
@@ -296,14 +341,98 @@ static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
         mj_map_take(dom);
         mj_tr_map_changed(dom);
     }
+    return M68KENG_OK;
+}
+
+/* Minimum bytes an FPU step instruction occupies before the decoder reads
+   step->extension. Non-frame opcodes carry a 16-bit command or displacement
+   word (4 bytes); FSAVE/FRESTORE only have EA extension words for modes 5..7
+   (4 bytes for displacement, index or abs.w, 6 for abs.l). */
+static ULONG mj_fpu_step_bytes(UWORD opcode)
+{
+    unsigned mode, reg;
+
+    if (!mj_fpu_frame(opcode))
+        return 4;
+    mode = (opcode >> 3) & 7u;
+    reg = opcode & 7u;
+    if (mode < 5u)
+        return 2;
+    if (mode == 7u && reg == 1u)
+        return 6;
+    return 4;
+}
+
+static LONG mj_fpu_step(struct M68KEngCPU *c, struct M68KEngFPUStep *step)
+{
+    struct M68KEngDomain *dom;
+    ULONG need;
+    LONG err;
+
+    if (!c || !step)
+        return M68KENG_ERR_ARG;
+    if (step->size_of < M68KENG_FPU_V1_SIZE_STEP)
+        return M68KENG_ERR_SIZE;
+    if (step->pc & 1)
+        return M68KENG_ERR_ARG;
+    dom = c->domain;
+    if (dom->busy)
+        return M68KENG_ERR_STATE;
+    if (!dom->fpu_enabled || !mj_fpu_candidate(step->opcode))
+        return M68KENG_ERR_UNSUPPORTED;
+    need = mj_fpu_step_bytes(step->opcode);
+    /* A deliverable held exception needs only the opcode. Frame
+       instructions still need room for their effective address words. */
+    if (!mj_fpu_frame(step->opcode) && c->fpu_pending && dom->fpu_exc &&
+        step->size_of >= M68KENG_FPU_V12_SIZE_STEP)
+        need = 2;
+    if (dom->size < need || step->pc > dom->size - need)
+        return M68KENG_ERR_UNSUPPORTED;
+    err = mj_prepare_map(dom);
+    if (err != M68KENG_OK)
+        return err;
+    dom->busy = 1;
+    err = mj_tr_fpu_step_prefetched(c, step);
+    dom->busy = 0;
+    return err;
+}
+
+static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
+{
+    struct M68KEngExit out;
+    struct M68KEngDomain *dom;
+    const size_t from = offsetof(struct M68KEngExit, reason);
+    int tail;
+    LONG err;
+
+    if (!c || !exit)
+        return M68KENG_ERR_ARG;
+    if (exit->size_of < M68KENG_V1_SIZE_EXIT)
+        return M68KENG_ERR_SIZE;
+    if (budget == 0 || budget > M68KENG_MAX_BUDGET)
+        return M68KENG_ERR_ARG;
+    tail = exit->size_of >= M68KENG_V12_SIZE_EXIT;
+    dom = c->domain;
+    if (dom->busy)
+        return M68KENG_ERR_STATE;
+    err = mj_prepare_map(dom);
+    if (err != M68KENG_OK)
+        return err;
     memset(&out, 0, sizeof(out));
     dom->busy = 1;
-    mj_tr_run(c, budget, &out);
+    mj_tr_invalidate(dom);
+    mj_tr_run(c, budget, &out, dom->fpu_exc && tail);
     dom->busy = 0;
     mj_count(&dom->counters.runs, 1);
     mj_count(&dom->counters.retired, out.retired);
-    /* the version 1 members only: size_of and any tail stay the caller's */
+    /* the version 1 members, and the 1.2 tail when the caller has room
+       for it: size_of and anything after stay the caller's */
     memcpy((UBYTE *)exit + from, (const UBYTE *)&out + from, M68KENG_V1_SIZE_EXIT - from);
+    if (tail)
+    {
+        exit->format = out.format;
+        exit->ea = out.ea;
+    }
     return M68KENG_OK;
 }
 
@@ -333,10 +462,12 @@ static LONG mj_get_stats(struct M68KEngDomain *dom, struct M68KEngStats *stats)
 
 static const struct M68KEngOps mj_ops =
 {
-    sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR, M68KENG_CAP_BASE,
+    sizeof(struct M68KEngOps), M68KENG_ABI_MAJOR, M68KENG_ABI_MINOR,
+    M68KENG_CAP_BASE | M68KENG_CAP_FPU | M68KENG_CAP_FPU_EXC,
     M68KJIT_BLOCK_INSNS, (CONST_STRPTR)hjb_engine_name,
     mj_domain_create, mj_domain_destroy, mj_invalidate, mj_cpu_create, mj_cpu_destroy,
-    mj_get_reg, mj_set_reg, mj_run, mj_get_stats
+    mj_get_reg, mj_set_reg, mj_run, mj_get_stats, M68KENG_FPU_PROFILE_68040,
+    mj_fpu_get_state, mj_fpu_set_state, mj_fpu_step
 };
 
 const struct M68KEngOps *M68KJit_GetEngineTable(ULONG abi_major)

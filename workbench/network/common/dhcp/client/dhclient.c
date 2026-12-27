@@ -3060,6 +3060,11 @@ void send_request (cpp)
 	} else
 #endif
 	if (destination.sin_addr.s_addr != INADDR_BROADCAST &&
+#if defined(__AROS__) && defined(SO_BINDTODEVICE)
+	    /* Renew on the lease's socket. The fallback route may send
+	     * via a different interface on the same subnet. */
+	    client->state != S_RENEWING &&
+#endif
 	    fallback_interface) {
 		result = send_packet(fallback_interface, NULL, &client->packet,
 				     client->packet_length, from, &destination,
@@ -3183,6 +3188,10 @@ void send_release (cpp)
 		}
 	} else
 #endif
+#if defined(__AROS__) && defined(SO_BINDTODEVICE)
+	/* Release on the lease's socket, as a renewal is sent: the fallback
+	 * route may send via a different interface on the same subnet. */
+#else
 	if (fallback_interface) {
 		result = send_packet(fallback_interface, NULL, &client->packet,
 				      client->packet_length, from, &destination,
@@ -3193,7 +3202,9 @@ void send_release (cpp)
 				  client->packet_length,
 				  fallback_interface->name);
 		}
-        } else {
+        } else
+#endif
+	{
 		/* Send out a packet. */
 		result = send_packet(client->interface, NULL, &client->packet,
 				      client->packet_length, from, &destination,
@@ -4714,8 +4725,13 @@ aros_apply_primary(int sock)
 	if (strcmp(aros_applied.name, best->name) == 0 &&
 	    strcmp(aros_applied.gw, best->gw) == 0 &&
 	    strcmp(aros_applied.dns, best->dns) == 0 &&
-	    strcmp(aros_applied.domain, best->domain) == 0)
-		return;		/* nothing changed */
+	    strcmp(aros_applied.domain, best->domain) == 0) {
+		/* Removing a secondary address can purge the gateway route
+		 * on a shared prefix. Add only if missing (EEXIST is OK). */
+		if (best->gw[0])
+			aros_default_route(sock, best->gw, 1);
+		return;
+	}
 
 	bug("[dhclient] aros_apply_lease: primary lease is %s: default route via %s, DNS %s, domain %s\n",
 	    best->name, best->gw[0] ? best->gw : "(none)",
@@ -4802,22 +4818,20 @@ aros_addr_duplicated(int sock, const char *interface, const struct sockaddr_in *
  * - is given up as a DHCPNAK's would be, declined, and a new lease is asked
  * for after decline_wait_time. No routing socket is kept open for it.
  */
-static int aros_lease_flags(struct client_state *client)
+static int
+aros_lease_flags(int sock, struct client_state *client, int *flags)
 {
 	struct ifreq ifr;
 	struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
-	int sock = socket(AF_INET, SOCK_DGRAM, 0), r;
-
-	if (sock < 0)
-		return 0;
 	memset(&ifr, 0, sizeof(ifr));
 	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", client->interface->name);
 	sin->sin_len = sizeof(*sin);
 	sin->sin_family = AF_INET;
 	memcpy(&sin->sin_addr, client->active->address.iabuf, 4);
-	r = IoctlSocket(sock, SIOCGIFAFLAG_IN, (char *)&ifr);
-	CloseSocket(sock);
-	return r == 0 ? ifr.ifr_addrflags : 0;
+	if (IoctlSocket(sock, SIOCGIFAFLAG_IN, (char *)&ifr) < 0)
+		return errno;
+	*flags = ifr.ifr_addrflags;
+	return 0;
 }
 
 static void aros_lease_lost(struct client_state *client)
@@ -4849,14 +4863,43 @@ aros_addrwatch_signalled(unsigned long sigs)
 {
 	struct interface_info *ip;
 	struct client_state *client;
+	int changed = 0;
+	int sock = socket(AF_INET, SOCK_DGRAM, 0);
 
-	for (ip = interfaces; ip != NULL; ip = ip->next)
-		for (client = ip->client; client != NULL; client = client->next)
-			if (client->active != NULL &&
-			    (client->state == S_BOUND || client->state == S_RENEWING ||
-			     client->state == S_REBINDING) &&
-			    (aros_lease_flags(client) & IN_IFF_DUPLICATED))
+	if (sock < 0)
+		return;
+	for (ip = interfaces; ip != NULL; ip = ip->next) {
+		for (client = ip->client; client != NULL; client = client->next) {
+			struct aros_lease *lease;
+			int flags = 0, error, ready;
+
+			if (client->active == NULL ||
+			    (client->state != S_BOUND && client->state != S_RENEWING &&
+			     client->state != S_REBINDING))
+				continue;
+			error = aros_lease_flags(sock, client, &flags);
+			if (error && error != EADDRNOTAVAIL && error != ENXIO)
+				continue;
+			if (flags & IN_IFF_DUPLICATED) {
 				aros_lease_lost(client);
+				continue;
+			}
+			/* Only an address that is gone withdraws the lease's
+			 * route and name servers. One still being probed keeps
+			 * them: binding a lease adds its address tentative. */
+			if (!error && (flags & IN_IFF_NOTREADY))
+				continue;
+			ready = !error;
+			lease = aros_lease_slot(ip->name);
+			if (lease != NULL && lease->bound != ready) {
+				lease->bound = ready;
+				changed = 1;
+			}
+		}
+	}
+	if (changed)
+		aros_apply_primary(sock);
+	CloseSocket(sock);
 }
 
 static void

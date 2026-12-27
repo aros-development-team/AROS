@@ -14,10 +14,24 @@ static struct dma_fence *dma_fence_unwrap_array(struct dma_fence_unwrap *cursor)
     return dma_fence_array_first(cursor->array);
 }
 
+/* first fence of the current chain node, or of the nearest node before it that has one */
+static struct dma_fence *dma_fence_unwrap_node(struct dma_fence_unwrap *cursor)
+{
+    while (cursor->chain)
+    {
+        struct dma_fence *tmp = dma_fence_unwrap_array(cursor);
+
+        if (tmp)
+            return tmp;
+        cursor->chain = dma_fence_chain_walk(cursor->chain);
+    }
+    return NULL;
+}
+
 struct dma_fence *dma_fence_unwrap_first(struct dma_fence *head, struct dma_fence_unwrap *cursor)
 {
     cursor->chain = dma_fence_get(head);
-    return dma_fence_unwrap_array(cursor);
+    return dma_fence_unwrap_node(cursor);
 }
 
 struct dma_fence *dma_fence_unwrap_next(struct dma_fence_unwrap *cursor)
@@ -29,9 +43,8 @@ struct dma_fence *dma_fence_unwrap_next(struct dma_fence_unwrap *cursor)
     if (tmp)
         return tmp;
 
-    dma_fence_put(cursor->chain);
-    cursor->chain = NULL;
-    return NULL;
+    cursor->chain = dma_fence_chain_walk(cursor->chain);
+    return dma_fence_unwrap_node(cursor);
 }
 
 int dma_fence_dedup_array(struct dma_fence **fences, int num_fences)

@@ -48,7 +48,17 @@
                         CACRF_ClearI    -   Clear the instruction cache
                         CACRF_ClearD    -   Clear the data cache
 
-                    All other bits are reserved.
+                    On ESP32-P4, CACRF_InvalidateD discards cached data
+                    for a finite range of exclusively owned cache lines.
+                    With CACRF_ClearD, it writes back before invalidating.
+                    Use 64-byte alignment and granularity in SRAM and
+                    128-byte alignment and granularity in PSRAM. When
+                    invalidation is refused, any requested instruction
+                    clear or data writeback still runs. Out-of-range
+                    finite clears are refused. Each class of failure is
+                    reported once per boot through the platform console.
+
+                    Other bits are reserved.
 
     RESULT
         The caches will be flushed.

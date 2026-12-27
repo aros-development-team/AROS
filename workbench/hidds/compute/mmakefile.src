@@ -1,0 +1,20 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM- workbench-hidds : workbench-hidds-compute
+#MM workbench-hidds-compute : kernel-hidd-includes workbench-hidds-compute-includes-copy
+#MM workbench-hidds-compute-includes : workbench-hidds-compute-includes-copy
+#MM- includes-copy : workbench-hidds-compute-includes-copy
+
+INCLUDE_FILES := $(call WILDCARD, include/*.h)
+%copy_includes mmake=workbench-hidds-compute-includes-copy path=hidd dir=include
+
+FILES := compute_init computeclass computesubsystem
+
+USER_LDFLAGS := -static
+
+%build_module mmake=workbench-hidds-compute \
+    modname=compute modtype=hidd \
+    files="$(FILES)"
+
+%common

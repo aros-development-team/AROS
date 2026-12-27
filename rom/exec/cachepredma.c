@@ -45,11 +45,22 @@
     RESULT
         The physical address in memory.
         *length contains the number of contiguous bytes in physical
-        memory.
+        memory. On ESP32-P4, *length is the contiguous prefix actually
+        prepared for DMA. A return of NULL and a length of zero means that
+        no transfer can start at this address.
 
     NOTES
         DMA must follow a call to CachePreDMA() and must be followed
         by a call to CachePostDMA().
+
+        On ESP32-P4, transfers that write to RAM require exclusive
+        ownership of whole cache lines: 64-byte alignment and granularity
+        in SRAM, and 128-byte alignment and granularity in PSRAM. Keep the
+        CPU off those lines until CachePostDMA() has finished. Use only
+        the returned length, including on DMA_Continue. If no bytes can
+        be prepared, stop the transfer or use a suitably aligned buffer.
+        Pass the full prepared extent to CachePostDMA(), even if the device
+        wrote fewer bytes.
 
     EXAMPLE
 

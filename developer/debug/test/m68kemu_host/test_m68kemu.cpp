@@ -161,7 +161,7 @@ void t_heap_rounding()
     {
         HeapFixture f;
         const auto before = f.bytes;
-        const uint64_t needed = ((uint64_t(size) + 3) / 4) * 4 + M68KEMU_HEAP_HDR;
+        const uint64_t needed = ((uint64_t(size) + 7) / 8) * 8 + M68KEMU_HEAP_HDR;
         const ULONG result = M68KEmu_HeapAlloc(&f.ctx, size, 0);
         if (needed > 256)
         {
@@ -171,7 +171,7 @@ void t_heap_rounding()
         const ULONG remainder = 256 - ULONG(needed);
         const ULONG actual = remainder >= M68KEMU_HEAP_MIN_SPLIT ? ULONG(needed) : 256;
         const ULONG header = remainder >= M68KEMU_HEAP_MIN_SPLIT ? f.ctx.heap_end - actual : f.ctx.heap_start;
-        CHK(result == header + M68KEMU_HEAP_HDR && !(result & 3), "rounded allocation address");
+        CHK(result == header + M68KEMU_HEAP_HDR && !(result & 7), "rounded allocation address");
         CHK(m68k_read32(&f.ctx, header) == actual && uint64_t(result) + size <= f.ctx.heap_end,
             "rounded size must hold all requested payload bytes");
         CHK(std::equal(before.begin(), before.begin() + f.ctx.heap_start, f.bytes.begin()) &&

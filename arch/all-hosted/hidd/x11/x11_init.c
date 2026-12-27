@@ -10,6 +10,7 @@
 
 #include <aros/bootloader.h>
 #include <proto/bootloader.h>
+#include <proto/dos.h>
 
 #include <string.h>
 
@@ -132,6 +133,7 @@ int X11_Init(struct x11_staticdata *xsd)
         struct x11task_params xtp;
         struct Task *x11task;
         APTR BootLoaderBase;
+        TEXT varbuf[15];
 
         xsd->options = 0L;
 
@@ -166,13 +168,6 @@ int X11_Init(struct x11_staticdata *xsd)
             {
                 for (n = args->lh_Head; n->ln_Succ; n = n->ln_Succ)
                 {
-                    /* do we have fullscreen flag ? */
-                    if (!strcmp("--fullscreen", n->ln_Name))
-                    {
-                        if (x11_fullscreen_supported(xsd->display))
-                            xsd->options |= OPTION_FULLSCREEN;
-                    }
-
                     if (strcmp("--backingstore", n->ln_Name) == 0)
                     {
                         xsd->options |= OPTION_BACKINGSTORE;
@@ -194,6 +189,13 @@ int X11_Init(struct x11_staticdata *xsd)
                     }
 
                 }
+            }
+        }
+
+        /* Enable fullscreen mode if env variable SYS/HOSTSCREEN is fullscreen */
+        if (GetVar("SYS/HOSTSCREEN", varbuf, 15, 0) > 0) {
+            if (strcasecmp(varbuf, "fullscreen") == 0) {
+                xsd->options |= OPTION_FULLSCREEN;
             }
         }
 

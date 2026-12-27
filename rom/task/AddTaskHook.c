@@ -60,6 +60,9 @@
     struct TaskListEntry *thisTEntry;
     struct TaskListHookEntry *typeEntry;
 
+    if (!tHook)
+        return FALSE;
+
     thisTEntry = GetTaskEntry(thisTask, TaskResBase);
     if (thisTEntry)
     {

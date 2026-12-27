@@ -378,7 +378,7 @@ inpcb_walklist(struct inpcbhead *head, const struct inetfamily *inf,
                const struct ifnet *rcvif, int flags)
 {
     register struct inpcb *inp, *match = NULL;
-    int matchwild = 3, wildcard;
+    int best = 6, wildcard, rank;   /* at most two address wildcards and one interface */
     u_short fport = fport_arg, lport = lport_arg;
     u_int alen = inf->inf_addrlen;
     int fany, lany;
@@ -413,12 +413,18 @@ inpcb_walklist(struct inpcbhead *head, const struct inetfamily *inf,
         }
         if(wildcard && (flags & INPLOOKUP_WILDCARD) == 0)
             continue;
-        if(wildcard < matchwild) {
+        /*
+         * An address match takes precedence. For equal addresses prefer
+         * a socket bound to the receiving interface over an unbound one.
+         * Otherwise dhclient's fallback socket can take a unicast ACK
+         * meant for the interface socket. INPCB_DEAF excluded other links.
+         */
+        rank = 2 * wildcard + (rcvif != NULL && inp->inp_boundif == NULL);
+        if(rank < best) {
             match = inp;
-            matchwild = wildcard;
-            if(matchwild == 0) {
+            best = rank;
+            if(best == 0)
                 break;
-            }
         }
     }
     return (match);

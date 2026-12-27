@@ -21,6 +21,7 @@ typedef uint8_t UBYTE;
 typedef void *APTR;
 typedef uintptr_t IPTR;
 typedef uintptr_t BPTR;
+typedef int BOOL;
 #define BNULL ((BPTR)0)
 #define MKBADDR(a) ((BPTR)(a))
 #define MEMF_CLEAR 1
@@ -33,12 +34,16 @@ struct M68KShadowEntry
     void *native_ptr;
 };
 
+#include "file-record.inc"
+
 struct M68KEmuContext
 {
+    struct M68KFileHandle *files;
     UBYTE *mem;
     ULONG mem_size;
     BPTR *handles;
     ULONG num_handles;
+    UBYTE handle_lock[M68KEMU_MAX_HANDLES];   /* what each slot holds as a lock: set by the lock calls */
     UWORD num_shadows;
     struct M68KShadowEntry shadow_map[4];
 };

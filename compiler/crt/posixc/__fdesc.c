@@ -28,6 +28,10 @@
 #include "__dos64.h"
 #include "__upath.h"
 
+#include <sys/stat.h>
+
+ULONG prot_u2a(mode_t protect);
+
 static int __fdlib_available(struct PosixCIntBase *PosixCBase)
 {
     if (PosixCBase->PosixCFDBase == NULL)
@@ -56,6 +60,10 @@ static void __set_errno(struct PosixCIntBase *PosixCBase, int enval)
    its creator's table. */
 static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
 {
+    /* The Task that pretends to be its vfork() child uses the child's table */
+    if (PosixCBase->fd_pretend_task && PosixCBase->fd_pretend_task == FindTask(NULL))
+        return PosixCBase->fd_pretend_owner;
+
     return PosixCBase->fd_owner ? PosixCBase->fd_owner : PosixCBase;
 }
 
@@ -146,7 +154,9 @@ fdesc *__getfdesc(register int fd)
        the owner's hooks instead of acting on a wrong file. */
     if (fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
-        if (FD_GetOwner(fd) != FD_OWNER_POSIXC)
+        /* A descriptor that was put on a number another subsystem holds
+           (see __getfdslot()) is this table's meaning of the number. */
+        if (!(local && local->fdlocal) && FD_GetOwner(fd) != FD_OWNER_POSIXC)
             return NULL;
     }
 
@@ -192,7 +202,10 @@ void __setfdesc(register int fd, fdesc *desc)
 
     /* Publish the slot pointer under the table guard so a concurrent grow
        (which reallocates the array) cannot write into a stale array. */
+    fdesc *old;
+
     FD_LOCK(PosixCBase);
+    old = FD_ARRAY(PosixCBase)[fd];
     FD_ARRAY(PosixCBase)[fd] = desc;
     FD_UNLOCK(PosixCBase);
 
@@ -203,8 +216,13 @@ void __setfdesc(register int fd, fdesc *desc)
     if (fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
         if (desc)
-            FD_SetData(fd, FD_OWNER_POSIXC, desc);
-        else
+        {
+            /* Not reserved for posixc: the number is held by another
+               subsystem and the descriptor is local to this table. */
+            if (FD_SetData(fd, FD_OWNER_POSIXC, desc) != 0)
+                desc->fdlocal = 1;
+        }
+        else if (!(old && old != FD_RESERVED && old->fdlocal))
             FD_Free(fd, FD_OWNER_POSIXC);
     }
 }
@@ -301,18 +319,46 @@ static int __getfdslot_from(int wanted_fd, int startfd)
        numbers in the system-wide fd.library table (see __setfdesc()). */
     if (wanted_fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
-        /* A vfork child inherits the parent's descriptor table (__copy_fdarray);
-           those fd numbers are already reserved system-wide by the parent as
-           FD_OWNER_POSIXC and are shared, not re-created.  Re-reserving them
-           would fail and abort the child's posixc OpenLib (seen as a spurious
-           ENOMEM from fork()).  Only reserve numbers not already owned by us. */
-        if (FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC) {
+        /* A vfork child inherits the parent's descriptor table (__copy_fdarray),
+           and dup2() may name a number another table still holds: such a
+           number is already reserved system-wide as FD_OWNER_POSIXC, and
+           reserving it again fails.  This table takes a reference of its own
+           on the reservation instead, which its close() gives back: the
+           number stays reserved for the other table until that one closes
+           it too. */
+        for (;;) {
+            fd_owner_t owner;
+
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            if (error) {
-                FD_UNLOCK(PosixCBase);
-                __set_errno(PosixCBase, error);
-                return -1;
+            if (error != EBUSY)
+                break;
+
+            /* The number can be released, or change owner, between any two
+               of these calls: each answer is acted on by itself. */
+            owner = FD_GetOwner(wanted_fd);
+            if (owner == FD_OWNER_NONE)
+                continue;   /* released in between: reserve it */
+
+            if (owner != FD_OWNER_POSIXC) {
+                /* fd.library numbers are system-wide. A number held there
+                   by another subsystem is as a rule a socket of another
+                   process, which must not stop this process from using the
+                   number: dup2() and the shell's "exec 5>file" name their
+                   target. The descriptor then lives in this table only
+                   (fdesc.fdlocal, set in __setfdesc()). */
+                error = 0;
+                break;
             }
+
+            error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
+            if (error != EBADF)
+                break;
+            /* the other table released the number in between: reserve it */
+        }
+        if (error) {
+            FD_UNLOCK(PosixCBase);
+            __set_errno(PosixCBase, error);
+            return -1;
         }
     }
 
@@ -419,7 +465,8 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
      * In case of file system, test existance of file. Non-file system handlers (i.e CON:)
      * support opening a file while not supporting locking.
      */
-    if(IsFileSystem(pathname) == DOSTRUE)
+    /* (handlers differ in how they say yes: DOSTRUE, or just non-zero) */
+    if(IsFileSystem(pathname) != DOSFALSE)
     {
         lock = Lock((char *)pathname, SHARED_LOCK);
         if (!lock)
@@ -516,7 +563,17 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
         if (flags & O_CREAT)
         {
             BPTR tmp = Open((char *)pathname, MODE_NEWFILE);
-            if (tmp != BNULL) Close(tmp);
+            if (tmp != BNULL)
+            {
+                Close(tmp);
+                /* The new file gets the permissions asked for, less the
+                   umask - not the execute bit a new AmigaDOS file has. A
+                   mode without owner write is left alone: the file is
+                   opened for writing right below. */
+                if ((mode & ~PosixCBase->umask) & S_IWUSR)
+                    SetProtection((char *)pathname,
+                                  prot_u2a(mode & ~PosixCBase->umask & 07777));
+            }
             /* File is closed as O_CREAT does not define access
              * mode. This is handled by R/W modes.
              */
@@ -601,7 +658,10 @@ fdesc *__alloc_fdesc(void)
 
     desc = AllocPooled(FD_POOL(PosixCBase), sizeof(fdesc));
     if (desc)
+    {
         desc->allocpool = FD_POOL(PosixCBase);
+        desc->fdlocal = 0;
+    }
 
     D(bug("Allocated fdesc %x from %x pool\n", desc, FD_POOL(PosixCBase)));
 
@@ -737,12 +797,12 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
                 return 0;
 
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
+            FD_ARRAY(PosixCBase)[i]->fdlocal = __src_fd_array[i]->fdlocal;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
-            /* The source (parent) may still be using this fcb - bump its
-               shared reference count atomically. */
-            __fcb_lock(FD_ARRAY(PosixCBase)[i]->fcb);
-            FD_ARRAY(PosixCBase)[i]->fcb->opencount++;
-            __fcb_unlock(FD_ARRAY(PosixCBase)[i]->fcb);
+            /* The source (parent) may still be using this fcb, a thread of
+               it even waiting in a read on it: count the new descriptor
+               without waiting for that I/O. */
+            __fcb_retain(FD_ARRAY(PosixCBase)[i]->fcb);
         }
     }
 

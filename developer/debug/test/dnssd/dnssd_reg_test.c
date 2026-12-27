@@ -111,6 +111,14 @@ int main(void)
         a[1].interface_index = 2;
         a[0].length = 16;
         CHECK(dnssd_reg_init(&r, &p) == DNSSD_REG_BAD_ARGUMENT, "an IPv4 address 16 bytes long");
+        CHECK(!dnssd_reg_addresses_ok(a, 2), "the same, checked alone");
+        a[0].length = 4;
+        CHECK(dnssd_reg_addresses_ok(a, 2), "the addresses alone: IPv4 and link-local IPv6");
+        a[1].interface_index = 0;
+        CHECK(!dnssd_reg_addresses_ok(a, 2), "alone: a link-local address without its link");
+        a[1].interface_index = 2;
+        CHECK(!dnssd_reg_addresses_ok(a, DNSSD_REG_ADDRESSES + 1), "alone: more than it keeps");
+        CHECK(!dnssd_reg_addresses_ok(NULL, 1), "alone: none given");
     }
 
     /* ---- refused ---- */

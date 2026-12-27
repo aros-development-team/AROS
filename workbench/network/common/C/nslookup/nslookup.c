@@ -116,6 +116,8 @@ static int get_nameserver(char *buf, int buflen)
     return found;
 }
 
+/* Display the configured or user-selected server information.
+   The user-selected name does not change the resolver used for queries. */
 static void print_server_info(void)
 {
     /* Refresh from the stack unless the user named a server himself, so
@@ -376,6 +378,46 @@ static void interactive_mode(void)
             break;
     }
 }
+
+/******************************************************************************
+
+    NAME
+
+        nslookup
+
+    SYNOPSIS
+
+        nslookup [hostname | address [server]]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Looks up IPv4 and IPv6 addresses for a host name or resolves a
+        numeric IP address to a host name. With no arguments, enters an
+        interactive command mode.
+
+    INPUTS
+
+        hostname  Host name for forward lookup.
+        address   Numeric IPv4 or IPv6 address for reverse lookup.
+        server    Optional server name or address used for display only.
+
+    RESULT
+
+        In one-shot mode, returns zero if a result was found and 5 if no
+        result was found. Interactive mode returns zero when it ends.
+
+    NOTES
+
+        Specifying a server does not direct queries to that server:
+        the lookup still uses the network stack's configured resolver.
+        Interactive commands include help, server, lserver, set type,
+        exit and quit. Type selections include A, AAAA, PTR and ANY.
+
+******************************************************************************/
 
 int main(int argc, char *argv[])
 {

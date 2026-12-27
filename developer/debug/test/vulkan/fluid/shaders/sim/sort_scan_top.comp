@@ -1,0 +1,60 @@
+#version 450
+#define USE_SIM_SET0
+#define USE_SORT_SET1
+#define USE_SIM_PUSH
+#include "sort_common.glsl"
+
+// Pass 3 of 2-pass hierarchical scan:
+// Single workgroup (1, 1, 1) scanning num_blocks = pc.pass_param (<= 512; 384 for 2^3, 48 for 4^3).
+// 256 threads x 2 contiguous block totals = 512 capacity, 1 KiB LDS.
+// Overwrites sort_block_base[0..num_blocks-1] in-place with global exclusive block bases.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+shared uint sh_sums[256];
+
+void main() {
+    uint num_blocks = uint(pc.pass_param);
+    uint lid  = gl_LocalInvocationID.x;
+    uint idx0 = 2u * lid;
+    uint idx1 = idx0 + 1u;
+
+    uint c0 = (idx0 < num_blocks) ? sort_block_base[idx0] : 0u;
+    uint c1 = (idx1 < num_blocks) ? sort_block_base[idx1] : 0u;
+
+    sh_sums[lid] = c0 + c1;
+    barrier();
+
+    // Blelloch up-sweep over 256 pair sums
+    uint offset = 1u;
+    for (uint d = 128u; d > 0u; d >>= 1u) {
+        if (lid < d) {
+            uint ai = offset * (2u * lid + 1u) - 1u;
+            uint bi = offset * (2u * lid + 2u) - 1u;
+            sh_sums[bi] += sh_sums[ai];
+        }
+        offset <<= 1u;
+        barrier();
+    }
+
+    if (lid == 0u) {
+        sh_sums[255u] = 0u;
+    }
+    barrier();
+
+    // Blelloch down-sweep (exclusive prefix sum)
+    for (uint d = 1u; d < 256u; d <<= 1u) {
+        offset >>= 1u;
+        if (lid < d) {
+            uint ai = offset * (2u * lid + 1u) - 1u;
+            uint bi = offset * (2u * lid + 2u) - 1u;
+            uint t  = sh_sums[ai];
+            sh_sums[ai] = sh_sums[bi];
+            sh_sums[bi] += t;
+        }
+        barrier();
+    }
+
+    uint off = sh_sums[lid];
+    if (idx0 < num_blocks) sort_block_base[idx0] = off;
+    if (idx1 < num_blocks) sort_block_base[idx1] = off + c0;
+}

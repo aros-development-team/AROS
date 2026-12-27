@@ -58,6 +58,7 @@ struct addrspec {
 	int		plen6;
 };
 
+/* Print the filter command syntax and terminate with a syntax error. */
 static void
 usage(void)
 {
@@ -67,6 +68,7 @@ usage(void)
 	exit(1);
 }
 
+/* Issue a filter ioctl unless no-change mode is active. */
 static int
 ipf_ioctl(unsigned long cmd, void *data)
 {
@@ -312,6 +314,7 @@ parse_icmp_type(const char *name, int fam)
  */
 #define MAX_TOKENS 64
 
+/* Split a filter rule line into bounded whitespace-separated tokens. */
 static int
 tokenize(char *line, char **tokens, int maxtok)
 {
@@ -905,6 +908,54 @@ process_file(const char *filename)
 
 	return errors ? -1 : 0;
 }
+
+/******************************************************************************
+
+    NAME
+
+        ipf
+
+    SYNOPSIS
+
+        ipf [options] [-f filename] ...
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Loads or removes packet-filter rules and controls filtering
+        through the network stack's filter ioctl interface.
+
+    INPUTS
+
+        -f filename  Process rules from a file; may be repeated.
+        -D           Disable filtering.
+        -E           Enable filtering.
+        -F i|o|a     Flush input, output, or all filter rules.
+        -n           Suppress filter ioctl calls; a socket is still opened.
+        -r           Remove matching rules instead of adding them.
+        -s           Swap the active rule set.
+        -v           Print operation details.
+        -V           Print version information and, when available, status.
+        -Z           Reset filter statistics.
+
+    RESULT
+
+        Returns zero when rule-file processing reports no errors, 5 when
+        a rule file fails, or 20 when no usable network socket can be
+        opened. Invalid syntax invokes the usage handler.
+
+    NOTES
+
+        Filtering and rule changes can interrupt connections. The parser
+        accepts -A, -I, -o, -P, -y, -d, -z, and -l without implementing
+        the operations their names imply. -F s and -F S do not flush
+        state. Failures of some filter ioctl calls are not reflected in
+        the command's final status.
+
+******************************************************************************/
 
 int
 main(int argc, char *argv[])

@@ -180,6 +180,7 @@
 #define GSLI_68KHUNK    (GSLI_Dummy + 5)
 #define GSLI_68KOVLAY   (GSLI_Dummy + 6)
 #define GSLI_68KRELOCS  (GSLI_Dummy + 7)    /* struct HunkRelocTable **, see dos/doshunks.h */
+#define GSLI_68KHUNKMEM (GSLI_Dummy + 8)   /* const struct HunkMemTable **, see dos/doshunks.h */
 
 /* Tags for AllocDosObject(). */
 

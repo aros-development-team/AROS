@@ -24,6 +24,7 @@ typedef int BOOL;
 #define FALSE 0
 #define BNULL ((BPTR)0)
 #define BADDR(value) ((void *)(uintptr_t)(value))
+#define AROS_SEG_DATA(seg) ((APTR)((BPTR *)BADDR(seg) + 1))
 #define D(value) do { } while (0)
 #define TAG_DONE 0
 #define TAG_USER (1UL << 31)
@@ -41,9 +42,12 @@ struct Library { int identity; };
 struct DosLibrary { struct Library library; APTR dl_GV; };
 struct Node { CONST_STRPTR ln_Name; };
 struct Task { struct Node tc_Node; };
+struct Message { int identity; };
+struct MsgPort { int identity; };
 struct ETask { struct Task *et_Parent; };
 struct Process {
     struct Task pr_Task;
+    struct MsgPort pr_MsgPort;
     STRPTR pr_Arguments;
     BPTR pr_CIS, pr_COS, pr_CES, pr_SegList;
     SIPTR pr_Result2;
@@ -65,6 +69,8 @@ static void check(BOOL ok, const char *description)
     ++checks;
     if (!ok) { ++failures; printf("FAIL [%s] %s\n", case_name, description); }
 }
+/* The startup streams, cli_StandardError and the process's replacements. */
+enum { IN, OUT, ERR, CLIERR, NEWIN, NEWOUT, NEWERR, STREAMS };
 static struct {
     struct Process process;
     struct Task parent;
@@ -73,22 +79,21 @@ static struct {
     struct Library engine;
     BPTR *segments;
     APTR module;
-    struct FileHandle *streams[4];
-    struct FileHandle *replacement;
+    struct FileHandle *streams[STREAMS];
     struct CommandLineInterface *cli;
     STRPTR arguments;
     IPTR initial_entry;
     ULONG query_result;
-    BOOL marker, engine_available, has_module, clobber_cleanup, mutate_stream;
+    BOOL marker, engine_available, has_module, clobber_cleanup, replace_streams;
     LONG run_result, native_result;
     SIPTR run_error, native_error, callback_error;
     LONG callback_result;
     unsigned opens_dos, opens_engine, closes_dos, closes_engine, queries;
     unsigned native_calls, native_entries, wrong_entry_calls, hunk_calls, callbacks;
     unsigned frees_args, frees_segments, frees_cli, unloads, free_vars, root_removals;
-    unsigned closes[4], unlocks_current, unlocks_home, completions, notifications;
+    unsigned closes[STREAMS], unlocks_current, unlocks_home, completions, notifications;
     char events[64]; unsigned event_count;
-    BOOL args_live, segments_live, cli_live, module_live, stream_live[4];
+    BOOL args_live, segments_live, cli_live, module_live, stream_live[STREAMS];
 } f;
 
 static void event(char kind) { if (f.event_count < sizeof(f.events)) f.events[f.event_count++] = kind; }
@@ -103,6 +108,12 @@ static void bug(const char *format, ...) { (void)format; }
 static void Alert(ULONG flags) { (void)flags; check(FALSE, "no unexpected dead-end alert"); }
 static APTR TaggedOpenLibrary(ULONG tag)
 { check(tag == TAGGEDOPEN_DOS, "opens own DOSBase"); ++f.opens_dos; event('D'); return &f.dos; }
+/* Every process here has a CLI, so none waits for Workbench's message. */
+static void WaitPort(struct MsgPort *port)
+{ (void)port; check(FALSE, "no Workbench message for a CLI process"); }
+static struct Message *GetMsg(struct MsgPort *port) { (void)port; return NULL; }
+static void PutMsg(struct MsgPort *port, struct Message *message) { (void)port; (void)message; }
+static void ReplyMsg(struct Message *message) { (void)message; }
 static struct Library *OpenLibrary(CONST_STRPTR name, ULONG version)
 {
     check(!strcmp(name, "m68kemu.library") && version == 0, "opens only m68kemu.library");
@@ -133,6 +144,16 @@ static LONG native_entry(STRPTR args, ULONG length, struct Process *process)
     SetIoErr(f.native_error);
     return f.native_result;
 }
+static BOOL Close(BPTR stream);
+static void replace_streams(struct Process *process)
+{
+    Close(process->pr_CIS);
+    process->pr_CIS = (BPTR)(uintptr_t)f.streams[NEWIN];
+    Close(process->pr_COS);
+    process->pr_COS = (BPTR)(uintptr_t)f.streams[NEWOUT];
+    Close(process->pr_CES);
+    process->pr_CES = (BPTR)(uintptr_t)f.streams[NEWERR];
+}
 static LONG CallEntry(STRPTR args, ULONG length, APTR entry, struct Process *process)
 {
     ++f.native_calls; event('N');
@@ -143,7 +164,7 @@ static LONG CallEntry(STRPTR args, ULONG length, APTR entry, struct Process *pro
         SetIoErr(3434);
         return 0x777;
     }
-    if (f.mutate_stream) process->pr_CIS = (BPTR)(uintptr_t)f.replacement;
+    if (f.replace_streams) replace_streams(process);
     return native_entry(args, length, process);
 }
 static LONG RunHunk(BPTR module, ULONG stack, CONST_STRPTR args, ULONG length)
@@ -166,7 +187,7 @@ static void fixture_exit_callback(IPTR result, IPTR data)
 static ULONG TypeOfMem(APTR memory)
 {
     if (memory == &f.dos || memory == &f.engine) return 1;
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < STREAMS; ++i)
         if (memory == f.streams[i] && f.stream_live[i]) return 1;
     return 0;
 }
@@ -174,11 +195,11 @@ static void freeLocalVars(struct Process *process, struct DosLibrary *dos)
 { check(process == &f.process && dos == &f.dos, "cleanup belongs to the dying Process"); ++f.free_vars; event('V'); cleanup_error(); }
 static BOOL Close(BPTR stream)
 {
-    for (unsigned i = 0; i < 4; ++i) if (stream == (BPTR)(uintptr_t)f.streams[i]) {
+    for (unsigned i = 0; i < STREAMS; ++i) if (stream == (BPTR)(uintptr_t)f.streams[i]) {
         check(f.stream_live[i], "owned stream is closed at most once");
         ++f.closes[i]; event('S'); f.stream_live[i] = FALSE; free(f.streams[i]); cleanup_error(); return TRUE;
     }
-    check(FALSE, "cleanup closes only startup streams, not a replaced selector"); return FALSE;
+    check(FALSE, "cleanup closes only the process's streams"); return FALSE;
 }
 static void FreeVec(APTR memory)
 {
@@ -232,14 +253,13 @@ static void prepare(const char *description, BOOL owned)
     f.module = allocate(32); f.module_live = TRUE;
     f.segments[0] = 6; f.segments[3] = (BPTR)(uintptr_t)f.module;
     f.cli = allocate(sizeof(*f.cli)); f.cli_live = TRUE;
-    for (unsigned i = 0; i < 4; ++i) { f.streams[i] = allocate(sizeof(*f.streams[i])); f.stream_live[i] = TRUE; }
-    f.replacement = allocate(sizeof(*f.replacement));
-    f.cli->cli_StandardError = (BPTR)(uintptr_t)f.streams[3];
+    for (unsigned i = 0; i < STREAMS; ++i) { f.streams[i] = allocate(sizeof(*f.streams[i])); f.stream_live[i] = TRUE; }
+    f.cli->cli_StandardError = (BPTR)(uintptr_t)f.streams[CLIERR];
     f.process.pr_Arguments = f.arguments;
     f.process.pr_SegList = (BPTR)(uintptr_t)f.segments;
-    f.process.pr_CIS = (BPTR)(uintptr_t)f.streams[0];
-    f.process.pr_COS = (BPTR)(uintptr_t)f.streams[1];
-    f.process.pr_CES = (BPTR)(uintptr_t)f.streams[2];
+    f.process.pr_CIS = (BPTR)(uintptr_t)f.streams[IN];
+    f.process.pr_COS = (BPTR)(uintptr_t)f.streams[OUT];
+    f.process.pr_CES = (BPTR)(uintptr_t)f.streams[ERR];
     f.process.pr_CLI = (BPTR)(uintptr_t)f.cli;
     f.process.pr_CurrentDir = 0x1010; f.process.pr_HomeDir = 0x2020;
     f.process.pr_StackSize = 5000;
@@ -261,8 +281,11 @@ static void cleanup_checks(BOOL owned)
     check(f.unlocks_current == (unsigned)owned && f.unlocks_home == 1,
           "current-directory flag and home-directory ownership remain intact");
     BOOL streams_ok = TRUE;
-    for (unsigned i = 0; i < 4; ++i) streams_ok &= f.closes[i] == (unsigned)owned;
+    for (unsigned i = IN; i <= CLIERR; ++i) streams_ok &= f.closes[i] == (unsigned)owned;
     check(streams_ok, "only flagged startup streams are closed exactly once");
+    BOOL replaced_ok = TRUE;
+    for (unsigned i = NEWIN; i <= NEWERR; ++i) replaced_ok &= f.closes[i] == (unsigned)f.replace_streams;
+    check(replaced_ok, "the streams that the process replaced its own with are closed");
     check(f.completions == (unsigned)owned && f.notifications == (unsigned)owned,
           "synchronous completion and death notification survive dispatch refusal");
     if (owned) {
@@ -276,8 +299,7 @@ static void cleanup_checks(BOOL owned)
     if (f.segments_live) free(f.segments);
     if (f.module_live) free(f.module);
     if (f.cli_live) free(f.cli);
-    for (unsigned i = 0; i < 4; ++i) if (f.stream_live[i]) free(f.streams[i]);
-    free(f.replacement);
+    for (unsigned i = 0; i < STREAMS; ++i) if (f.stream_live[i]) free(f.streams[i]);
 }
 static void missing_engine(void)
 {
@@ -328,7 +350,7 @@ static void native_dispatch(void)
         f.marker = FALSE;
         f.query_result = variant == 1 ? 0 : 1;
         if (variant == 2) { f.segments[3] = BNULL; f.has_module = FALSE; }
-        f.mutate_stream = variant == 3;
+        f.replace_streams = variant == 3;
         DosEntry();
         check(f.native_calls == 1 && f.native_entries == 1 && !f.wrong_entry_calls && !f.hunk_calls,
               "ordinary native entry still executes exactly once");

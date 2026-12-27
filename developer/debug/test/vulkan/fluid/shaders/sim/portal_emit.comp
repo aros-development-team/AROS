@@ -1,0 +1,96 @@
+#version 450
+#define USE_SIM_SET0
+#define USE_SIM_PUSH
+#include "sim_physics.glsl"
+
+// v11 Portal-Orange Water Inflow Emitter (HOSE tool)
+// Dispatched (ceil(emit_count / 256), 1, 1) BEFORE P2G on active HOSE frames:
+//   pc.pass_param = int(start_idx)   (appends into [start_idx .. start_idx + emit_count))
+//   pc.iter_idx   = int(emit_count)
+//   pc.sor_omega  = jet_speed (m/s, ~5..13 m/s scaled by tool strength)
+// Distributes fresh bubbly water particles across an oval portal aperture and along
+// one full timestep of jet travel (jet_speed * dt) so consecutive frames merge into
+// a seamless, continuous pressurized water stream with zero horizontal slicing!
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    uint local_id   = gl_GlobalInvocationID.x;
+    uint emit_count = uint(pc.iter_idx);
+    if (local_id >= emit_count) return;
+
+    uint start_idx = uint(pc.pass_param);
+    uint dst       = start_idx + local_id;
+
+    vec3  tpos      = sim.tool_pos_radius.xyz;
+    float R         = max(sim.tool_pos_radius.w, 0.20);
+    float jet_speed = clamp(pc.sor_omega, 3.0, 22.0);
+
+    // Orient pour direction directly along nozzle axis (host provides downward-biased unit hose_dir)
+    vec3  raw_dir  = sim.tool_vel_strength.xyz;
+    float dlen     = length(raw_dir);
+    vec3  pour_dir = (dlen > 0.10) ? (raw_dir / dlen) : vec3(0.0, -1.0, 0.0);
+    if (pour_dir.y > -0.25) {
+        pour_dir = normalize(vec3(pour_dir.x, -0.45, pour_dir.z));
+    }
+
+    vec3 ref_up    = (abs(pour_dir.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent_u = normalize(cross(ref_up, pour_dir));
+    vec3 tangent_v = cross(pour_dir, tangent_u);
+
+    // Low-discrepancy Fibonacci circular nozzle mouth + continuous axial stream distribution
+    const float GOLDEN_ANGLE = 2.39996323;
+    uint  seed   = mix32(dst ^ (sim.frame_idx * 0x9E3779B9u) ^ 0x51F15E5u);
+    float u_r    = (float(local_id) + hash01(seed)) / float(max(emit_count, 1u));
+    float r_norm = sqrt(clamp(u_r, 0.0, 1.0));
+    float theta  = float(local_id) * GOLDEN_ANGLE + hash01(seed ^ 0x85EBCA6Bu) * 6.283185307;
+
+    // Crisp circular aperture (r = 0.36 * R) centered at tpos, matching Aperture gunmetal spout bore
+    float mouth_r = 0.36 * R;
+    float ru = r_norm * cos(theta) * mouth_r;
+    float rv = r_norm * sin(theta) * mouth_r;
+
+    // Spread continuously along one frame's jet travel distance for an unbroken column
+    // v11.5: When lifted above the tank rim (tpos.y > DOMAIN_MAX.y - WALL_PAD), project
+    // the falling stream cleanly to the top tank entry plane with free-fall acceleration
+    // so pouring from high above the walls stays seamless with zero pancake flattening!
+    vec3  spawn_origin = tpos;
+    float entry_speed  = jet_speed;
+    float y_entry      = DOMAIN_MAX.y - WALL_PAD - 0.02;
+    if (tpos.y > y_entry) {
+        float drop_h = tpos.y - y_entry;
+        float t_drop = drop_h / max(-pour_dir.y, 0.25);
+        spawn_origin = tpos + pour_dir * t_drop;
+        spawn_origin.y = y_entry;
+        entry_speed  = min(sqrt(jet_speed * jet_speed + 2.0 * abs(sim.gravity) * drop_h), MAX_PARTICLE_SPEED * 0.85);
+    }
+
+    float axial_span = max(entry_speed * sim.dt, 0.03);
+    float axial      = hash01(seed ^ 0xC2B2AE35u) * axial_span;
+
+    vec3 pos = spawn_origin + tangent_u * ru + tangent_v * rv + pour_dir * axial;
+
+    // Lively pressurized nozzle stream profile: crisp core + gentle turbulent spray edge
+    vec3  radial_dir = tangent_u * cos(theta) + tangent_v * sin(theta);
+    float core_prof  = mix(1.08, 0.88, r_norm * r_norm);
+    float spread     = (0.03 + 0.06 * r_norm) * entry_speed;
+    float swirl_spd  = 0.05 * entry_speed * r_norm;
+    vec3  swirl_dir  = -tangent_u * sin(theta) + tangent_v * cos(theta);
+    vec3  jit_v      = (hash3(dst, sim.frame_idx + 73u) - 0.5) * (0.10 * entry_speed);
+
+    vec3 vel = pour_dir * (entry_speed * core_prof)
+             + radial_dir * spread
+             + swirl_dir * swirl_spd
+             + jit_v;
+    vel = clampSpeed(vel, MAX_PARTICLE_SPEED);
+
+    // Guarantee emitted particles start strictly inside interior tank & outside baffles
+    pos = clamp(pos, DOMAIN_MIN + vec3(WALL_PAD), DOMAIN_MAX - vec3(WALL_PAD));
+    collideParticleBounds(pos, vel, sim.scenario_id, dst);
+    pos = clamp(pos, DOMAIN_MIN + vec3(WALL_PAD), DOMAIN_MAX - vec3(WALL_PAD));
+
+    // Frothy aerated whitewater stream (higher foam near the glowing portal rim)
+    float foam = clamp(mix(0.62, 0.88, r_norm), 0.0, 1.0);
+
+    pos_aux[dst] = packPosFoam(pos, foam, dst, sim.frame_idx);
+    vel_aux[dst] = f16vec4(vel, 1.5);
+}

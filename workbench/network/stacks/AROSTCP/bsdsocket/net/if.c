@@ -554,11 +554,6 @@ register struct ifqueue *ifq;
 void
 if_slowtimo()
 {
-    /*
-     * This routine is disabled since there are
-     * no timeouts in our network interfaces
-     */
-#ifndef AMITCP
     register struct ifnet *ifp;
     spl_t s = splimp();
 
@@ -574,7 +569,6 @@ if_slowtimo()
      * Timeouts are scheduled from amiga_time.c in AmiTCP/IP.
      */
     timeout(if_slowtimo, (caddr_t)0, hz / IFNET_SLOWHZ);
-#endif
 #endif
 }
 

@@ -204,6 +204,27 @@ void testMAXSEG(void)
     CloseSocket(s);
 }
 
+/* Both ends of a connection over the loopback agree on the segment size:
+ * the end that accepted it announced what the loopback's MTU allows, as
+ * the end that opened it did (RFC 6691), not a default of its own. */
+void testMAXSEG_BOTH(void)
+{
+    int c = -1, s = -1, cm = 0, sm = 0;
+    socklen_t len = sizeof(cm);
+
+    CU_ASSERT_EQUAL(st_tcp_pair(AF_INET, &c, &s), 0);
+    if (c < 0 || s < 0)
+        return;
+    CU_ASSERT_EQUAL(getsockopt(c, IPPROTO_TCP, TCP_MAXSEG, &cm, &len), 0);
+    len = sizeof(sm);
+    CU_ASSERT_EQUAL(getsockopt(s, IPPROTO_TCP, TCP_MAXSEG, &sm, &len), 0);
+    printf("\n    opened: %d, accepted: %d\n", cm, sm);
+    CU_ASSERT(cm > 0);
+    CU_ASSERT_EQUAL(cm, sm);
+    CloseSocket(c);
+    CloseSocket(s);
+}
+
 /* Close the server end of a connection after the client's data arrived,
  * having read it (or not); returns what the client's recv() then gives,
  * with *err its errno. */
@@ -283,6 +304,7 @@ int main(void)
         !st_add_test(p, "half-close (shutdown)", testHALFCLOSE, ST_ANY) ||
         !st_add_test(p, "connect refused", testREFUSED, ST_ANY) ||
         !st_add_test(p, "TCP_MAXSEG", testMAXSEG, ST_ANY) ||
+        !st_add_test(p, "both ends have the same segment size (IPv4)", testMAXSEG_BOTH, ST_V4) ||
         !st_add_test(p, "close with data unread resets", testCLOSE_UNREAD, ST_V4) ||
         !st_add_test(p, "close with data unread resets (IPv6)", testCLOSE_UNREAD6, ST_V6) ||
         !st_add_test(p, "close with all data read sends FIN", testCLOSE_READ, ST_V4) ||

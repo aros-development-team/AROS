@@ -24,6 +24,7 @@ struct AmigaGuideFile *AllocAGFile(Class *cl, Object *obj)
    {
       NewList(&agf->agf_Nodes);
       NewList(&agf->agf_Macros);
+      agf->agf_Flags.ScanFailed = FALSE;
 
       /* default tabulator width is 8 spaces */
       agf->agf_TabWidth = 8;
@@ -38,43 +39,62 @@ struct AmigaGuideFile *AllocAGFile(Class *cl, Object *obj)
    return agf;
 }
 
-void AddMacro(Class *cl, Object *obj, struct AmigaGuideFile *agf,
-	      STRPTR name, ULONG namelen,
-	      STRPTR macro, ULONG macrolen)
+/* Install or replace one macro. On allocation failure no list entry or
+ * existing macro value is changed. The list and all strings belong to the
+ * AmigaGuide instance pool; return FALSE on allocation failure.
+ */
+static BOOL AddMacro(Class *cl, Object *obj, struct AmigaGuideFile *agf,
+                     STRPTR name, ULONG namelen,
+                     STRPTR macro, ULONG macrolen)
 {
    struct AmigaGuideMacro *mac;
    struct Node *n;
    STRPTR macrostring;
 
-   /* allocate and copy macro string */
-   if((macrostring = AllocAGVec(cl, obj, macrolen + 1)) != NULL)
-      strncpy(macrostring,macro,macrolen);
-
-   /* try to find given macro name and if a macro of that name is already
-      there replace the macro string. */
-   for(n = agf->agf_Macros.lh_Head ; n->ln_Succ != NULL ; n = n->ln_Succ)
-      if(!Strnicmp(n->ln_Name,name,namelen) && strlen(n->ln_Name) == namelen)
-      {
-	 mac = (struct AmigaGuideMacro *) n;
-	 FreeAGVec(cl, obj, mac->agm_Macro);
-	 mac->agm_Macro = macrostring;
-	 return;
-      }
-
-   /* now allocate memory for the macro node and the macro name */
-   if((mac = AllocAGVec(cl, obj, sizeof(struct AmigaGuideMacro) + namelen + 1)) != NULL)
+   if(macrolen > 0xffffffffUL - sizeof(ULONG) - 1 ||
+      namelen > 0xffffffffUL - sizeof(ULONG) - sizeof(struct AmigaGuideMacro) - 1)
    {
-      /* copy the macro name. */
-      mac->agm_Node.ln_Name = (STRPTR) (mac + 1);
-      strncpy(mac->agm_Node.ln_Name, name, namelen);
-      mac->agm_Macro = macrostring;
-
-      /* link into macro list */
-      AddHead(&agf->agf_Macros, &mac->agm_Node);
-
-      DB(("macro name:   \"%s\"\n",mac->agm_Node.ln_Name));
-      DB(("macro string: \"%s\"\n",mac->agm_Macro));
+      SetIoErr(ERROR_NO_FREE_STORE);
+      return FALSE;
    }
+   macrostring = AllocAGVec(cl, obj, macrolen + 1);
+   if(macrostring == NULL)
+   {
+      SetIoErr(ERROR_NO_FREE_STORE);
+      return FALSE;
+   }
+   CopyMem(macro, macrostring, macrolen);
+   macrostring[macrolen] = '\0';
+
+   for(n = agf->agf_Macros.lh_Head; n->ln_Succ != NULL; n = n->ln_Succ)
+   {
+      /* AddMacro allocates name length + 1 and terminates each stored name. */
+      if(!Strnicmp(n->ln_Name, name, namelen) &&
+         strlen(n->ln_Name) == namelen) /* Flawfinder: ignore */
+      {
+         STRPTR old;
+         mac = (struct AmigaGuideMacro *)n;
+         old = mac->agm_Macro;
+         mac->agm_Macro = macrostring;
+         if(old != NULL)
+            FreeAGVec(cl, obj, old);
+         return TRUE;
+      }
+   }
+
+   mac = AllocAGVec(cl, obj, sizeof(struct AmigaGuideMacro) + namelen + 1);
+   if(mac == NULL)
+   {
+      FreeAGVec(cl, obj, macrostring);
+      SetIoErr(ERROR_NO_FREE_STORE);
+      return FALSE;
+   }
+   mac->agm_Node.ln_Name = (STRPTR)(mac + 1);
+   CopyMem(name, mac->agm_Node.ln_Name, namelen);
+   mac->agm_Node.ln_Name[namelen] = '\0';
+   mac->agm_Macro = macrostring;
+   AddHead(&agf->agf_Macros, &mac->agm_Node);
+   return TRUE;
 }
 
 static
@@ -90,12 +110,12 @@ ParseNodeLine(Class *cl, Object *obj, struct AmigaGuideFile *agf,
    if(*ptr == '"')
    {
       name = ++ptr;
-      while(*ptr != '"' && *ptr != '\n')
+      while(*ptr != '\0' && *ptr != '"' && *ptr != '\n')
 	 ptr++;
    } else
    {
       name = ptr;
-      while(*ptr != ' ' && *ptr != '\t' && *ptr != '\n')
+      while(*ptr != '\0' && *ptr != ' ' && *ptr != '\t' && *ptr != '\n')
 	 ptr++;
    }
    *ptr++ = '\0';
@@ -126,7 +146,7 @@ ParseNodeLine(Class *cl, Object *obj, struct AmigaGuideFile *agf,
 
 
 static
-void ParseMacroLine(Class *cl, Object *obj,
+BOOL ParseMacroLine(Class *cl, Object *obj,
                     struct AmigaGuideFile *agf, STRPTR args)
 {
    STRPTR ptr  = args;
@@ -134,7 +154,7 @@ void ParseMacroLine(Class *cl, Object *obj,
    ULONG namelen;
    STRPTR macro;
 
-   while(*ptr != ' ' && *ptr != '\t' && *ptr != '\n')
+   while(*ptr != '\0' && *ptr != ' ' && *ptr != '\t' && *ptr != '\n')
       ptr++;
    namelen = ptr - name;
    ptr = eatws(ptr);
@@ -143,9 +163,9 @@ void ParseMacroLine(Class *cl, Object *obj,
       ptr++;
    macro = ptr;
 
-   while(*ptr != '\n' && *ptr != '"')
+   while(*ptr != '\0' && *ptr != '\n' && *ptr != '"')
    {
-      if(*ptr == '\\')
+      if(*ptr == '\\' && ptr[1] != '\0')
 	 if(*(++ptr) == '\n')
 	    break;
       ptr++;
@@ -168,8 +188,9 @@ void ParseMacroLine(Class *cl, Object *obj,
       }
    }
 
-   if(macro != NULL)
-      AddMacro(cl, obj, agf, name, namelen, macro, ptr-macro);
+   if(macro == NULL)
+      return FALSE;
+   return AddMacro(cl, obj, agf, name, namelen, macro, ptr-macro);
 }
 
 /****** amigaguide.datatype/--commands-- ***********************************
@@ -293,20 +314,90 @@ void ParseMacroLine(Class *cl, Object *obj,
 *
 */
 
-void ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf)
+/* Read a full Guide line, distinguishing end-of-file from I/O failure.
+ * Return 1 for a line, 0 for clean EOF, -1 for an I/O/allocation failure.
+ * The supplied buffer remains caller-owned across growth and failure.
+ */
+static LONG ReadGuideLine(Class *cl, Object *obj, BPTR fh,
+                          STRPTR *buffer, ULONG *capacity, ULONG *length)
+{
+   ULONG used = 0;
+
+   for(;;)
+   {
+      UBYTE chr;
+      LONG nread;
+
+      if(used + 1 >= *capacity)
+      {
+         STRPTR next;
+         ULONG newsize;
+         if(*capacity > 0x7fffffffUL / 2)
+         {
+            SetIoErr(ERROR_NO_FREE_STORE);
+            return -1;
+         }
+         newsize = *capacity * 2;
+         next = AllocAGMem(cl, obj, newsize);
+         if(next == NULL)
+         {
+            SetIoErr(ERROR_NO_FREE_STORE);
+            return -1;
+         }
+         CopyMem(*buffer, next, used);
+         FreeAGMem(cl, obj, *buffer, *capacity);
+         *buffer = next;
+         *capacity = newsize;
+      }
+
+      /* AROS FRead() may report an underlying Read() failure as zero.
+       * Check the DOS error state before accepting end-of-file. */
+      nread = FRead(fh, &chr, 1, 1);
+      if(nread < 0)
+         return -1;
+      if(nread == 0)
+      {
+         if(IoErr() != 0)
+            return -1;
+         if(used == 0)
+            return 0;
+         (*buffer)[used] = '\0';
+         *length = used;
+         return 1;
+      }
+      (*buffer)[used++] = chr;
+      (*buffer)[used] = '\0';
+      if(chr == '\n')
+      {
+         *length = used;
+         return 1;
+      }
+   }
+}
+
+/* Index a Guide file and capture its global/node metadata. TRUE means
+ * clean EOF with no allocation or read errors. On FALSE ScanFailed is set;
+ * callers must not expose or cache the partially scanned database. The
+ * file handle stays with the owning AmigaGuideFile object in both cases.
+ */
+BOOL ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf)
 {
    CLASSBASE;
    STRPTR buf;
+   ULONG capacity = AG_BUFSIZE_LINE;
+   ULONG linelen = 0;
+   LONG status;
 
-   if((buf = AllocAGMem(cl, obj, AG_BUFSIZE_LINE)) != NULL)
+   if((buf = AllocAGMem(cl, obj, capacity)) != NULL)
    {
       struct AmigaGuideNode *agn = NULL;
       BOOL global = TRUE;
       BPTR fh = agf->agf_Handle;
       STRPTR ptr;
 
-      while((ptr = FGets(fh, buf, AG_BUFSIZE_LINE)) != NULL)
+      while((status = ReadGuideLine(cl, obj, fh, &buf, &capacity, &linelen)) > 0)
       {
+         ptr = buf;
 	 if(*ptr == '@' && ptr[1] != '{')
 	 {
 	    ptr++;
@@ -320,46 +411,97 @@ void ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf)
 	       {
 	       case CMD_NODE:
 		  global = FALSE; /* first node terminates global section */
-		  agn = ParseNodeLine(cl, obj, agf, args, strlen(buf));
+		  agn = ParseNodeLine(cl, obj, agf, args, linelen);
+                  if(agn == NULL)
+                  {
+                     SetIoErr(ERROR_NO_FREE_STORE);
+                     status = -1;
+                  }
 		  break;
 	       case CMD_MACRO:
-		  ParseMacroLine(cl, obj, agf, args);
+                  if(!ParseMacroLine(cl, obj, agf, args))
+                     status = -1;
 		  break;
 	       case CMD_HELP:
-		  agf->agf_Help = CopyAGString(cl, obj, args);
+		  if((agf->agf_Help = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_INDEX:
-		  agf->agf_Index = CopyAGString(cl, obj, args);
+		  if((agf->agf_Index = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_TOC:
-		  agf->agf_TOC = CopyAGString(cl, obj, args);
+		  if((agf->agf_TOC = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_COPYRIGHT:
-		  agf->agf_Copyright = CopyAGString(cl, obj, args);
+		  if((agf->agf_Copyright = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_VERSION:
-		  agf->agf_Version = CopyAGString(cl, obj, args);
+		  if((agf->agf_Version = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_AUTHOR:
-		  agf->agf_Author = CopyAGString(cl, obj, args);
+		  if((agf->agf_Author = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_DATABASE:
-		  agf->agf_Name = CopyAGString(cl, obj, args);
+		  if((agf->agf_Name = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
 	       case CMD_FONT:
-                  agf->agf_Font = CopyAGString(cl, obj, args);
-                  DB(("global font: %s\n", agf->agf_Font));
+                  if((agf->agf_Font = CopyAGString(cl, obj, args)) == NULL)
+                  {
+                     SetIoErr(ERROR_NO_FREE_STORE);
+                     status = -1;
+                  }
+                  if(status >= 0)
+                     DB(("global font: %s\n", agf->agf_Font));
 		  break;
                case CMD_WORDDELIM:
-                  agf->agf_WordDelim = CopyAGString(cl, obj, args);
+                  if((agf->agf_WordDelim = CopyAGString(cl, obj, args)) == NULL)
+                  {
+                     SetIoErr(ERROR_NO_FREE_STORE);
+                     status = -1;
+                  }
                   break;
 	       case CMD_MASTER:
 		  break;
 	       case CMD_ONCLOSE:
-                  agf->agf_OnClose = CopyAGString(cl, obj, args);
+                  if((agf->agf_OnClose = CopyAGString(cl, obj, args)) == NULL)
+                  {
+                     SetIoErr(ERROR_NO_FREE_STORE);
+                     status = -1;
+                  }
 		  break;
 	       case CMD_ONOPEN:
-                  agf->agf_OnOpen = CopyAGString(cl, obj, args);
+                  if((agf->agf_OnOpen = CopyAGString(cl, obj, args)) == NULL)
+                  {
+                     SetIoErr(ERROR_NO_FREE_STORE);
+                     status = -1;
+                  }
 		  break;
                case CMD_WIDTH:
 		  if(StrToLong(args, &val) > 0)
@@ -380,19 +522,26 @@ void ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf)
 		  agf->agf_Flags.SmartWrap = TRUE;
 		  break;
 	       case CMD_TAB:
-		  if(StrToLong(args, &val) > 0)
+		  if(StrToLong(args, &val) > 0 && val > 0 && val <= 65535)
 		     agf->agf_TabWidth = val;
                   DB(("gloval tabwidth=%ld\n", agf->agf_TabWidth));
 		  break;
 	       default:
 		  DB(("\"%s\" unknown command!\n",ptr));
 	       }
-	    } else if(!Strnicmp(ptr, "node", 4))
+	    } else if(!Strnicmp(ptr, "node", 4) &&
+                    (ptr[4] == ' ' || ptr[4] == '\t' ||
+                     ptr[4] == '\n' || ptr[4] == '\0'))
 	    {
 	       ptr += 4;
 	       ptr = eatws(ptr);
 
-	       agn = ParseNodeLine(cl, obj, agf, ptr, strlen(buf));
+	       agn = ParseNodeLine(cl, obj, agf, ptr, linelen);
+               if(agn == NULL)
+               {
+                  SetIoErr(ERROR_NO_FREE_STORE);
+                  status = -1;
+               }
 	    } else if(agn != NULL)
 	    {
 	       STRPTR args = NULL;
@@ -406,22 +555,40 @@ void ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf)
       	    	  /* stegerg: definitely needed for AROS */
 		  Flush(fh);
 #endif
-		  agn->agn_Length = DTIO_GetFilePosition(fh) - agn->agn_Pos - strlen(buf) - 1;
+		  agn->agn_Length = DTIO_GetFilePosition(fh) - agn->agn_Pos - linelen - 1;
 		  agn = NULL;
 		  break;
 	       case CMD_KEYWORDS:
-		  agn->agn_Keywords = CopyAGString(cl, obj, args);
+		  if((agn->agn_Keywords = CopyAGString(cl, obj, args)) == NULL)
+		  {
+		     SetIoErr(ERROR_NO_FREE_STORE);
+		     status = -1;
+		  }
 		  break;
                case CMD_FONT:
-                  agn->agn_Font = CopyAGString(cl, obj, args);
-                  DB(("node font: %s\n", agn->agn_Font));
+                  if((agn->agn_Font = CopyAGString(cl, obj, args)) == NULL)
+                  {
+                     SetIoErr(ERROR_NO_FREE_STORE);
+                     status = -1;
+                  }
+                  if(status >= 0)
+                     DB(("node font: %s\n", agn->agn_Font));
                   break;
 	       }
 	    }
 	 }
+         /* Do not treat a partial database as a successful scan. */
+         if(status < 0)
+            break;
       }
 
-      FreeAGMem(cl, obj, buf, AG_BUFSIZE_LINE);
+      FreeAGMem(cl, obj, buf, capacity);
+      if(status != 0)
+         agf->agf_Flags.ScanFailed = TRUE;
+      return status == 0;
    }
+   agf->agf_Flags.ScanFailed = TRUE;
+   SetIoErr(ERROR_NO_FREE_STORE);
+   return FALSE;
 }
 

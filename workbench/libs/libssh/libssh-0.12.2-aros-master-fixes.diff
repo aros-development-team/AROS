@@ -1,0 +1,280 @@
+--- a/src/channels.c
++++ b/src/channels.c
+@@ -1361,6 +1361,20 @@
+         ssh_list_remove(session->channels, it);
+     }
+ 
++    /* Drop queued requests that still point to this channel */
++    it = ssh_list_get_iterator(session->ssh_message_list);
++    while (it != NULL) {
++        struct ssh_iterator *next = it->next;
++        ssh_message msg = ssh_iterator_value(ssh_message, it);
++
++        if (msg->type == SSH_REQUEST_CHANNEL &&
++            msg->channel_request.channel == channel) {
++            ssh_list_remove(session->ssh_message_list, it);
++            SSH_MESSAGE_FREE(msg);
++        }
++        it = next;
++    }
++
+     SSH_BUFFER_FREE(channel->stdout_buffer);
+     SSH_BUFFER_FREE(channel->stderr_buffer);
+ 
+--- a/src/curve25519.c
++++ b/src/curve25519.c
+@@ -114,6 +114,7 @@
+     bignum_bin2bn(k,
+                   CURVE25519_PUBKEY_SIZE,
+                   &session->next_crypto->shared_secret);
++    ssh_burn(k, sizeof(k));
+     if (session->next_crypto->shared_secret == NULL) {
+         return SSH_ERROR;
+     }
+--- a/src/ecdh_mbedcrypto.c
++++ b/src/ecdh_mbedcrypto.c
+@@ -162,8 +162,12 @@
+     int rc;
+     mbedtls_ecp_group_id curve;
+     mbedtls_ctr_drbg_context *ctr_drbg = NULL;
+-    mbedtls_ecp_keypair *ecdh_privkey = NULL;
++    mbedtls_ecp_keypair *ecdh_privkey = session->next_crypto->ecdh_privkey;
+ 
++    if (ecdh_privkey == NULL) {
++        return SSH_ERROR;
++    }
++
+     ctr_drbg = ssh_get_mbedtls_ctr_drbg_context();
+ 
+     curve = ecdh_kex_type_to_curve(session->next_crypto->kex_type);
+@@ -203,7 +207,6 @@
+ 
+     mbedtls_mpi_init(session->next_crypto->shared_secret);
+ 
+-    ecdh_privkey = session->next_crypto->ecdh_privkey;
+     rc = mbedtls_ecdh_compute_shared(&grp,
+                      session->next_crypto->shared_secret,
+                      &pubkey,
+--- a/src/messages.c
++++ b/src/messages.c
+@@ -1799,6 +1799,7 @@
+     ssh_message msg = NULL;
+     char *request = NULL;
+     uint8_t want_reply;
++    uint32_t bind_port = 0;
+     int rc = SSH_PACKET_USED;
+     int r;
+ 
+@@ -1829,10 +1830,11 @@
+         r = ssh_buffer_unpack(packet,
+                               "sd",
+                               &msg->global_request.bind_address,
+-                              &msg->global_request.bind_port);
++                              &bind_port);
+         if (r != SSH_OK){
+             goto reply_with_failure;
+         }
++        msg->global_request.bind_port = (uint16_t)bind_port;
+         msg->global_request.type = SSH_GLOBAL_REQUEST_TCPIP_FORWARD;
+         msg->global_request.want_reply = want_reply;
+ 
+@@ -1870,10 +1872,11 @@
+         r = ssh_buffer_unpack(packet,
+                               "sd",
+                               &msg->global_request.bind_address,
+-                              &msg->global_request.bind_port);
++                              &bind_port);
+         if (r != SSH_OK){
+             goto reply_with_failure;
+         }
++        msg->global_request.bind_port = (uint16_t)bind_port;
+         msg->global_request.type = SSH_GLOBAL_REQUEST_CANCEL_TCPIP_FORWARD;
+         msg->global_request.want_reply = want_reply;
+ 
+--- a/src/misc.c
++++ b/src/misc.c
+@@ -1574,7 +1574,7 @@
+         char *tmp = NULL;
+         unsigned long int major = 0UL;
+         unsigned long int minor = 0UL;
+-        int off = 0;
++        const char *minor_str = NULL;
+ 
+         /*
+          * The banner is typical:
+@@ -1593,13 +1593,22 @@
+                 goto done;
+             }
+ 
++            /* The minor version follows the dot after the major version */
++            if (*tmp != '.') {
++                goto done;
++            }
++
++            /* strtoul() would skip whitespace and accept a sign */
++            minor_str = tmp + 1;
++            if (!isdigit((unsigned char)*minor_str)) {
++                goto done;
++            }
++
+             errno = 0;
+-            off = major >= 10 ? 11 : 10;
+-            minor = strtoul(openssh + off, &tmp, 10);
+-            if ((tmp == (openssh + off)) ||
+-                ((errno == ERANGE) && (major == ULONG_MAX)) ||
+-                ((errno != 0) && (major == 0)) ||
+-                (minor > 100)) {
++            minor = strtoul(minor_str, &tmp, 10);
++            if ((tmp == minor_str) ||
++                ((errno == ERANGE) && (minor == ULONG_MAX)) ||
++                ((errno != 0) && (minor == 0)) || (minor > 100)) {
+                 /* invalid minor */
+                 errno = 0;
+                 goto done;
+--- a/src/packet.c
++++ b/src/packet.c
+@@ -1553,7 +1553,10 @@
+              * packet callbacks
+              */
+             session->packet_state = PACKET_STATE_PROCESSING;
+-            ssh_packet_parse_type(session);
++            rc = ssh_packet_parse_type(session);
++            if (rc != SSH_OK) {
++                goto error;
++            }
+             SSH_LOG(SSH_LOG_PACKET,
+                     "packet: read type %hhd [len=%" PRIu32 ",padding=%hhd,"
+                     "comp=%" PRIu32 ",payload=%" PRIu32 "]",
+--- a/src/sftpserver.c
++++ b/src/sftpserver.c
+@@ -1419,6 +1419,8 @@
+ readdir_long_name(char *z_file_name, struct stat *z_st, char *z_long_name)
+ {
+     char time[50];
++    const char *mtime = "?";
++    char *tstr = NULL;
+     char *ptr = z_long_name, *nl = NULL;
+     int mode = z_st->st_mode;
+ 
+@@ -1508,9 +1510,14 @@
+     *ptr++ = ' ';
+     *ptr = '\0';
+ 
+-    ctime_r(&z_st->st_mtime, time);
+-    if ((nl = strchr(time, '\n'))) {
+-        *nl = '\0';
++    tstr = ctime_r(&z_st->st_mtime, time);
++    if (tstr != NULL) {
++        nl = strchr(time, '\n');
++        if (nl != NULL) {
++            *nl = '\0';
++        }
++        /* Skip the day of the week */
++        mtime = time + 4;
+     }
+     snprintf(ptr,
+              MAX_LONG_NAME_LEN - strlen(z_long_name),
+@@ -1519,7 +1526,7 @@
+              (int)z_st->st_uid,
+              (int)z_st->st_gid,
+              (int)z_st->st_size,
+-             time + 4,
++             mtime,
+              z_file_name);
+ 
+     return SSH_OK;
+@@ -1585,6 +1592,8 @@
+             if (lstat(long_path, &st) == 0) {
+                 stat_to_filexfer_attrib(&st, &attr);
+             } else {
++                /* Build the long name without any file information */
++                ZERO_STRUCT(st);
+                 clear_filexfer_attrib(&attr);
+             }
+ 
+@@ -1692,7 +1701,7 @@
+ 
+         SSH_LOG(SSH_LOG_PROTOCOL, "realpath failed: %s", strerror(saved_errno));
+         sftp_reply_status(client_msg, status, err_msg);
+-        return SSH_ERROR;
++        return SSH_OK;
+     }
+     sftp_reply_name(client_msg, path, NULL);
+     free(path);
+--- a/src/sntrup761.c
++++ b/src/sntrup761.c
+@@ -40,8 +40,17 @@
+ #ifndef HAVE_LIBGCRYPT
+ static void crypto_random(void *ctx, size_t length, uint8_t *dst)
+ {
+-    int *err = ctx;
+-    *err = ssh_get_random(dst, length, 1);
++    int *ok = ctx;
++
++    if (*ok != 1) {
++        memset(dst, 0, length);
++        return;
++    }
++
++    *ok = ssh_get_random(dst, (int)length, 1);
++    if (*ok != 1) {
++        memset(dst, 0, length);
++    }
+ }
+ #endif /* HAVE_LIBGCRYPT */
+ 
+@@ -78,19 +87,27 @@
+                                session->next_crypto->sntrup761_privkey,
+                                SNTRUP761_SECRETKEY_SIZE);
+         if (err) {
+-            SSH_LOG(SSH_LOG_TRACE,
+-                    "Failed to generate sntrup761 key: %s",
+-                    gpg_strerror(err));
++            ssh_burn(session->next_crypto->sntrup761_privkey,
++                     SNTRUP761_SECRETKEY_SIZE);
++            ssh_set_error(session,
++                          SSH_FATAL,
++                          "Failed to generate sntrup761 key: %s",
++                          gpg_strerror(err));
+             return SSH_ERROR;
+         }
+ #else
++        int ok = 1;
++
+         sntrup761_keypair(session->next_crypto->sntrup761_client_pubkey,
+                           session->next_crypto->sntrup761_privkey,
+-                          &rc,
++                          &ok,
+                           crypto_random);
+-        if (rc != 1) {
+-            SSH_LOG(SSH_LOG_TRACE,
+-                    "Failed to generate sntrup761 key: PRNG failure");
++        if (ok != 1) {
++            ssh_burn(session->next_crypto->sntrup761_privkey,
++                     SNTRUP761_SECRETKEY_SIZE);
++            ssh_set_error(session,
++                          SSH_FATAL,
++                          "Failed to generate sntrup761 key: PRNG failure");
+             return SSH_ERROR;
+         }
+ #endif /* HAVE_LIBGCRYPT */
+@@ -193,12 +210,17 @@
+     }
+ #else
+     if (session->server) {
++        int ok = 1;
++
+         sntrup761_enc(session->next_crypto->sntrup761_ciphertext,
+                       ssk,
+                       session->next_crypto->sntrup761_client_pubkey,
+-                      &rc,
++                      &ok,
+                       crypto_random);
+-        if (rc != 1) {
++        if (ok != 1) {
++            SSH_LOG(SSH_LOG_TRACE,
++                    "Failed to encapsulate sntrup761 shared secret: "
++                    "PRNG failure");
+             rc = SSH_ERROR;
+             goto cleanup;
+         }

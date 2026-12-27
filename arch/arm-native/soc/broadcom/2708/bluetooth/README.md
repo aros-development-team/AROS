@@ -2,12 +2,14 @@
 
 AROS has a Bluetooth stack (`rom/bluetooth`), two firmware loaders and one
 HCI device -- and that device is `vbthci`, which is virtual. On real hardware
-the stack has nothing to talk to. These three modules are the missing half for
-the Raspberry Pi 3, 3B+, Zero 2 W and 4, whose radio hangs off the SoC's PL011.
+the stack has nothing to talk to. These modules are the missing half for the
+Raspberry Pi 3, 3B+, Zero 2 W and 4, whose radio hangs off the SoC's PL011,
+and the Pi 5 and 500, whose radio is on the BCM2712's UARTA.
 
 | module | where it lands | what it owns |
 |---|---|---|
 | `pl011bt.resource` | in the ROM package | the PL011: pin mux, the 32.768 kHz LPO on GPCLK2, `BT_REG_EN`, the baud divisor, the receive interrupt |
+| `bcm7271bt.resource` | in the ROM package | the same for the BCM2712 UARTA (`../../2712/bluetooth`), with `BT_ON` on GIO 29 |
 | `h4bthci.device` | `DEVS:Bluetooth/` | H:4 framing, and the AROS device the stack opens |
 | `brcmbt.fwl` | `DEVS:Bluetooth/FWLoaders/` | the Broadcom patchram upload |
 
@@ -46,6 +48,11 @@ GIC at `BCM271X_GPUIRQ_OFFSET`, and its radio has its own LPO: the live DT's
 BCM2712 does not use this UART for Bluetooth at all, so the resource stands
 down there: absent is a state `h4bthci.device` already handles, present and
 wrong is not.
+
+On a BCM2712 `bcm7271bt.resource` takes its place. It offers the same calls,
+return codes and capability bits, and `h4bthci.device` opens whichever of the
+two is present. The UART is a 16550 at 96 MHz with hardware RTS/CTS, and the
+board supplies the LPO, so there is no clock to start.
 
 ## Two things that are easy to get wrong here
 

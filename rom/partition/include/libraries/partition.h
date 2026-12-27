@@ -2,7 +2,7 @@
 #define PARTITION_H
 
 /*
-    Copyright © 2003-2012, The AROS Development Team. All rights reserved.
+    Copyright © 2003-2026, The AROS Development Team. All rights reserved.
     $Id$
 */
 
@@ -96,6 +96,7 @@ struct PartitionType
 #define PT_AUTOMOUNT  (TAG_USER | 36L) /* BOOL - partition will be auto mounted */
 #define PT_STARTBLOCK (TAG_USER | 37L) /* UQUAD - Number of partition's start block */
 #define PT_ENDBLOCK   (TAG_USER | 38L) /* UQUAD - Number of partition's end block */
+#define PT_PARTITIONID (TAG_USER | 39L) /* uuid_t - unique GPT partition ID */
 
 /* Tags for filesystems */
 #define FST_ID		(TAG_USER | 1L)	/* ULONG 		 - filesystem ID   	*/
