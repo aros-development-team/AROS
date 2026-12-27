@@ -1,3 +1,38 @@
+/****** ShowConfig
+    NAME
+        ShowConfig -- Report system and hardware configuration.
+
+    SYNOPSIS
+        ShowConfig
+
+    FUNCTION
+        ShowConfig prints a report with six sections:
+
+        SYSTEM - AROS and Exec versions, release, build, architecture,
+                 ABI, variant and available 64-bit and SMP indicators.
+        PROCESSOR - Model, byte order, frequency, topology and capabilities.
+                    x86 reports feature flags; ARM adds vendor, part,
+                    revision and variant; m68k may report L1 cache sizes;
+                    RISC-V adds vendor, hart, architecture and implementation
+                    identifiers, ISA string and extension flags.
+        TIMERS - Kernel clock source and HPET unit ownership.
+        MEMORY - Total, free and largest free block, and memory regions
+                 with size, address range, node type and attributes.
+        STORAGE - Registered storage units, device and unit number, type,
+                  model, revision, capacity, block size and removability.
+        BOOT - Bootloader and boot arguments.
+
+    EXAMPLE
+        ShowConfig >RAM:SystemReport.txt
+
+    NOTES
+        No application-specific arguments are required. The report depends
+        on available system resources, architecture and drivers. Storage
+        units not exposed by the storage subsystem may be absent.
+        The report does not modify system configuration. Boot arguments
+        may contain information you should review before sharing a report.
+*******/
+
 #include <aros/inquire.h>
 #include <aros/kernel.h>
 #include <exec/execbase.h>
