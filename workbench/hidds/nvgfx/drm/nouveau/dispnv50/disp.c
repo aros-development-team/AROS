@@ -90,7 +90,7 @@ bool nv50_disp_sv_release_enabled = false;
  * init core update time out, so the hand-over is limited to a head being
  * turned on and to timing changes of a live head until that is understood.
  * A head that no firmware lit has no pixel clock yet: without RM's work its
- * first picture stays black (GB203 in a virtual machine, 2026-12-26).
+ * first picture stays black.
  *
  * NOUVEAU_DISP_SV_RM=0 disables the hand-over. NOUVEAU_DISP_SV_GRACE=<ms>
  * applies the waiting release to every update and logs every supervisor
