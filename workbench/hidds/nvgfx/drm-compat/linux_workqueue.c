@@ -73,7 +73,7 @@ struct workqueue_struct {
     struct nouveau_krnspin lock;    /* guards items and the work states */
     struct wq_worker w[WQ_WORKERS];
     int nworkers;
-    int leaving;                    /* workers yet to leave a stopped queue */
+    int users;                      /* the creator and each worker process */
     struct Task *creator;
     volatile ULONG generation;
     volatile ULONG done_generation;
@@ -132,28 +132,37 @@ struct workqueue_struct *system_unbound_wq = NULL;
 struct workqueue_struct *system_freezable_wq = NULL;
 struct workqueue_struct *system_power_efficient_wq = NULL;
 
+/* One user less: the last one out frees the queue, and none may touch it after this. */
+static void wq_put(struct workqueue_struct *wq)
+{
+    BOOL last;
+
+    wq_lock(wq);
+    last = (--wq->users == 0);
+    wq_unlock(wq);
+    if (last)
+        kfree(wq);
+}
+
 static void worker_main(void)
 {
     struct Task *self = FindTask(NULL);
     struct wq_worker *me = self->tc_UserData;
     struct workqueue_struct *wq = me->wq;
-    BOOL stopping, last;
 
     me->sigbit = AllocSignal(-1);
     compat_startup_signal(&me->su);
-    if (me->sigbit == (ULONG)-1)
+    if (me->sigbit == (ULONG)-1) {
+        wq_put(wq);
         return;
+    }
 
     for (;;) {
         struct work_struct *work;
         struct MinNode *node;
 
         Wait(1UL << me->sigbit);
-        /* under the lock: destroy_workqueue() has then signalled every worker */
-        wq_lock(wq);
-        stopping = wq->stopping;
-        wq_unlock(wq);
-        if (stopping)
+        if (wq->stopping)
             break;
 
         for (;;) {
@@ -196,13 +205,7 @@ static void worker_main(void)
         }
     }
     FreeSignal(me->sigbit);
-
-    /* the last worker out frees the queue; none may touch it after this */
-    wq_lock(wq);
-    last = (--wq->leaving == 0);
-    wq_unlock(wq);
-    if (last)
-        kfree(wq);
+    wq_put(wq);
 }
 
 struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, int max_active, ...)
@@ -224,6 +227,7 @@ struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, in
     wq->lock.s_Owner = NULL;
     InitSemaphore(&wq->flush_lock);
     wq->creator = FindTask(NULL);
+    wq->users = 1;
 
     for (i = 0; i < ((max_active == WQ_MAX_ACTIVE) ? WQ_WORKERS : 1); i++) {
         struct wq_worker *w = &wq->w[i];
@@ -232,6 +236,9 @@ struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, in
         w->sigbit = (ULONG)-1;
         compat_startup_prepare(&w->su);
 
+        wq_lock(wq);
+        wq->users++;
+        wq_unlock(wq);
         w->proc = CreateNewProcTags(
             NP_Name, (IPTR)wq->name,
             /*
@@ -248,6 +255,7 @@ struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, in
         if (!w->proc) {
             if (w->su.sig >= 0)
                 FreeSignal(w->su.sig);
+            wq_put(wq);
             break;
         }
         compat_startup_wait(&w->su, wq->name);
@@ -256,7 +264,7 @@ struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, in
         wq->nworkers = i + 1;
     }
     if (!wq->nworkers) {
-        kfree(wq);
+        wq_put(wq);
         return NULL;
     }
     return wq;
@@ -267,15 +275,13 @@ void destroy_workqueue(struct workqueue_struct *wq)
     if (!wq)
         return;
     flush_workqueue(wq);
-    /*
-     * The workers free their own resources, and the last one frees the
-     * queue. The lock keeps them from leaving before all are signalled.
-     */
+    /* the lock keeps the workers from ending before all are signalled */
     wq_lock(wq);
-    wq->leaving = wq->nworkers;
     wq->stopping = TRUE;
     wq_wake(wq);
     wq_unlock(wq);
+    /* the processes free their own resources */
+    wq_put(wq);
 }
 
 void __init_work(struct work_struct *work, work_func_t func)
@@ -307,11 +313,10 @@ bool queue_work(struct workqueue_struct *wq, struct work_struct *work)
         ADDTAIL(&wq->items, (struct Node *)&work->node);
         wq->generation++;
         queued = true;
+        /* under the lock: after it, the item may be done and its queue destroyed */
+        wq_wake(wq);
     }
     wq_unlock(wq);
-
-    if (queued)
-        wq_wake(wq);
     return queued;
 }
 
@@ -397,18 +402,19 @@ bool flush_work(struct work_struct *work)
 
 void flush_workqueue(struct workqueue_struct *wq)
 {
-    ULONG gen;
+    BOOL idle;
 
     if (!wq)
         return;
     if (wq_is_worker(wq, FindTask(NULL)))
         return;
 
-    wq_lock(wq);
-    gen = wq->generation;
-    wq_unlock(wq);
-    while (!IsListEmpty((struct List *)&wq->items) || wq_is_running(wq, NULL) || (LONG)(wq->done_generation - gen) < 0) {
-        if (IsListEmpty((struct List *)&wq->items) && !wq_is_running(wq, NULL))
+    for (;;) {
+        /* both at once: a running item may queue itself again */
+        wq_lock(wq);
+        idle = IsListEmpty((struct List *)&wq->items) && !wq_is_running(wq, NULL);
+        wq_unlock(wq);
+        if (idle)
             break;
         udelay(100);
     }
