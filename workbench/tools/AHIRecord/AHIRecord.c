@@ -1,3 +1,49 @@
+/****** AHIRecord
+    NAME
+        AHIRecord -- Record audio to disk using AHI.
+
+    SYNOPSIS
+        AHIRecord [parameter=value ...]
+
+    FUNCTION
+        Select an audio mode, input and recording format. Prepare a file,
+        then use Record to start or pause recording. Use Stop to finish
+        recording and Close AHI to release the audio mode.
+        The level meter and status display help monitor the recording.
+        Recording requires a suitable AHI driver and input device.
+        With NAME set, the program prepares successive recordings.
+        AUTONUM enables automatic track numbering starting at 1.
+        Without AUTONUM, the program requests a final name after recording.
+
+    INPUTS
+        MODE - Initial AHI mode ID (default 0).
+        FREQ - Initial sampling frequency (default 0).
+        INPUT - Input number, starting at 1 (default 1).
+        FORMAT - AIFF_16bit, AIFF_24bit, WAVE_16bit, WAVE_24bit or
+            FLAC_16bit. Default AIFF_16bit, also used for unknown values.
+        COMPLEVEL - FLAC compression level (default 5 on AROS).
+        NAME - Initial recording filename.
+        AUTONUM - Automatically number recordings when NAME is set.
+        BUFFERS - Number of asynchronous buffers (default 4).
+        GPEN, YPEN, RPEN - Override level meter pens (default -1).
+        ICONS - Create recording icons using the default sound icon.
+        TIMER - Recording time limit in minutes (default 0, disabled).
+        TOTALTIME - Include pauses in the elapsed time.
+        ALC - Enable automatic level control.
+        SAVEPRI - Save task priority (default 5).
+        GAIN - Initial gain, 0 to 100 (default 0).
+        AUTOBIAS - Enable automatic bias correction.
+        PUBSCREEN - Public screen name.
+
+        Boolean parameters default to NO; set them to YES to enable them.
+        Parameters can also be supplied as Workbench tooltypes.
+
+    NOTES
+        OUT OF SYNC indicates a recording overrun. Check the resulting
+        file before relying on the recording. FLAC compression is lossless
+        but requires sufficient processing capacity.
+*******/
+
 
 #define WDH 130
 
