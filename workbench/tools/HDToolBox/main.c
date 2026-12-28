@@ -1,3 +1,29 @@
+/****** HDToolBox
+    NAME
+        HDToolBox -- Inspect and edit disk partition tables.
+
+    SYNOPSIS
+        HDToolBox
+
+    FUNCTION
+        Select a device and partition table in the graphical interface.
+        Inspect nested tables and select a partition to edit its attributes.
+        Use the partition editor to prepare changes to partition boundaries,
+        types and boot settings, where supported by the table type.
+
+        Save Changes to Drive writes changed partition tables. When asked
+        to save a table, choose Yes to write it, All to write it and skip
+        subsequent prompts, or No to skip that table. No does not cancel
+        all remaining writes. A write failure is reported in the text area.
+
+    NOTES
+        Back up important data before changing partition tables. Changing
+        partition boundaries does not guarantee that filesystem contents
+        are resized or moved. Saving multiple tables is not transactional.
+        The program requires partition.library and ptedit.library.
+        A device argument is accepted but does not select a device.
+*******/
+
 /*
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
