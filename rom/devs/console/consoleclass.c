@@ -487,26 +487,22 @@ static VOID console_newwindowsize(Class *cl, Object *o,
 
     win = unit->cu_Window;
 
-    /* The origins are relative to the window's drawing area. In a
-     * GimmeZeroZero window, Intuition excludes both borders from it.
-     * A resize can temporarily leave less than a full cell at the existing
-     * origin. Retain one logical cell so cursor and wrapping arithmetic
-     * remains defined; the window layer clips drawing outside its bounds. */
+    /* GimmeZeroZero origins are relative to the inner drawing area. */
     if (!(data->intunit.conFlags & CF_MANUAL_LINE_LENGTH))
     {
         WORD right = (win->Flags & WFLG_GIMMEZEROZERO) ? win->GZZWidth :
             win->Width - win->BorderRight;
-        LONG available = (LONG)right - unit->cu_XROrigin;
-        unit->cu_XMax = available < unit->cu_XRSize ? 0 :
-            available / unit->cu_XRSize - 1;
+
+        unit->cu_XMax =
+            (right - unit->cu_XROrigin) / unit->cu_XRSize - 1;
     }
     if (!(data->intunit.conFlags & CF_MANUAL_PAGE_LENGTH))
     {
         WORD bottom = (win->Flags & WFLG_GIMMEZEROZERO) ? win->GZZHeight :
             win->Height - win->BorderBottom;
-        LONG available = (LONG)bottom - unit->cu_YROrigin;
-        unit->cu_YMax = available < unit->cu_YRSize ? 0 :
-            available / unit->cu_YRSize - 1;
+
+        unit->cu_YMax =
+            (bottom - unit->cu_YROrigin) / unit->cu_YRSize - 1;
     }
 
     unit->cu_XRExtant =
