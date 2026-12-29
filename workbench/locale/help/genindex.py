@@ -35,7 +35,7 @@ def main():
 
     sections = (
         ("Commands", "C:"),
-        ("System", "SYS:System, SYS:Tools and SYS:Utilites"),
+        ("System", "SYS:System, SYS:Tools, SYS:Utilities and SYS:Rexxc"),
     )
 
     today = datetime.date.today()
