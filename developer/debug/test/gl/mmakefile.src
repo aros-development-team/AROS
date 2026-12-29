@@ -26,6 +26,14 @@ EXEDIR      := $(AROS_TESTS)/graphics/gl
     targetdir=$(EXEDIR) \
     files="$(GLTESTFILES)" uselibs="GL"
 
+#MM- test-gl : test-gl-gallium
+
+#MM test-gl-gallium : includes linklibs workbench-libs-gallium-includes hidd-gallium-includes
+
+%build_progs mmake=test-gl-gallium \
+    targetdir=$(EXEDIR) \
+    files="galliumversion"
+
 #MM- test-gl : test-gl-egl
 
 #MM test-gl-egl : includes linklibs workbench-libs-gl-includes workbench-libs-egl
