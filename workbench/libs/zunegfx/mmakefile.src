@@ -1,11 +1,8 @@
 #
-#   Generate zunegfx.library - Simplified Implementation
+#   Generate zunegfx.library
 #
 
 include $(SRCDIR)/config/aros.cfg
-
-# Function implementations (library functions with AROS_LH macros)
-FUNCS :=
 
 # Source files organized by module
 CORE_FILES := \
@@ -83,11 +80,7 @@ TEXT_FILES := \
         src/text/zunesetfont                    \
         src/text/zunetextlength                 \
         src/text/zunetextfit                    \
-        src/text/zunedrawtext                   \
-
-RECTANGLE_FILES := \
-
-ANTIALIASING_FILES := \
+        src/text/zunedrawtext
 
 BACKEND_FILES := \
         src/backends/backend_manager        \
@@ -122,9 +115,7 @@ FILES := \
         $(CLIPPING_FILES)               \
         $(BATCHING_FILES)               \
         $(DRAWING_FILES)                \
-        $(TEXT_FILES)                    \
-        $(RECTANGLE_FILES)              \
-        $(ANTIALIASING_FILES)           \
+        $(TEXT_FILES)                   \
         $(BACKEND_FILES)                \
         $(ROOT_FILES)
 
@@ -145,7 +136,8 @@ USER_CFLAGS := -fno-math-errno
 
 %build_module mmake=workbench-libs-zunegfx \
   modname=zunegfx modtype=library \
-  files="$(FUNCS) $(FILES)" \
+  files="$(FILES)" \
+  linklibfiles="zunegfx_varargs" \
   uselibs="graphics cybergraphics layers GL diskfont"
 
 # Make sure include headers are found
