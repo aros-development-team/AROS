@@ -461,7 +461,7 @@ BOOL InitializeDrawingBoardBackend(struct DrawingBoard *board,
 
   /* Initialize backend-specific DrawingBoard data */
   if (backend->ops->InitDrawingBoard) {
-    return backend->ops->InitDrawingBoard(board);
+    return backend->ops->InitDrawingBoard(board, NULL);
   }
 
   return TRUE;

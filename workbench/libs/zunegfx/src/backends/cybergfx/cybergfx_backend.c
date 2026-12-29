@@ -75,7 +75,7 @@ static void CybergfxBlitRenderContexts(struct RenderContext *source, struct Rend
 static void CybergfxBlitToScreen(struct RenderContext *source, struct RastPort *screen_rp, WORD src_x, WORD src_y, WORD dest_x, WORD dest_y, UWORD width,
                                  UWORD height);
 
-static BOOL CybergfxInitDrawingBoard(struct DrawingBoard *board);
+static BOOL CybergfxInitDrawingBoard(struct DrawingBoard *board, struct BitMap *like_bitmap);
 static void CybergfxCleanupDrawingBoard(struct DrawingBoard *board);
 
 static BOOL CybergfxCopyFromDrawingBoard(struct RenderContext *rctx);
@@ -209,12 +209,10 @@ static ULONG SelectLinearBoardFormat(struct BitMap *friend_bitmap) {
 }
 
 /* The board's bitmap: hardware if asked for, else a lockable 32-bit one or a
- * friend of the window's */
-static BOOL CybergfxInitDrawingBoard(struct DrawingBoard *board) {
-    struct BitMap *window_bitmap = board->parent_window && board->parent_window->RPort
-                                       ? board->parent_window->RPort->BitMap : NULL;
-    /* Only a non-LINEARMEM board may take the window bitmap as a friend */
-    struct BitMap *friend_bitmap = (board->flags & ZUNE_DRAWINGBOARD_LINEARMEM) ? NULL : window_bitmap;
+ * friend of the target's */
+static BOOL CybergfxInitDrawingBoard(struct DrawingBoard *board, struct BitMap *like_bitmap) {
+    /* Only a non-LINEARMEM board may take the target's bitmap as a friend */
+    struct BitMap *friend_bitmap = (board->flags & ZUNE_DRAWINGBOARD_LINEARMEM) ? NULL : like_bitmap;
 
     if (board->flags & ZUNE_DRAWINGBOARD_HARDWARE) {
         board->bitmap = AllocBitMap(board->width, board->height, board->depth,
@@ -230,7 +228,7 @@ static BOOL CybergfxInitDrawingBoard(struct DrawingBoard *board) {
     if (!board->bitmap) {
         if (board->flags & (ZUNE_DRAWINGBOARD_LINEARMEM | ZUNE_DRAWINGBOARD_ALPHA)) {
             /* A 32-bit linear surface we can lock, in the screen's order */
-            ULONG linearfmt = SelectLinearBoardFormat(window_bitmap);
+            ULONG linearfmt = SelectLinearBoardFormat(like_bitmap);
 
             board->bitmap = AllocBitMap(board->width, board->height, 32,
                                         BMF_CLEAR | BMF_SPECIALFMT | SHIFT_PIXFMT(linearfmt), NULL);

@@ -301,6 +301,9 @@ struct RenderContext *CreateRenderContextForWindowInternal(
   if (backend_type != BACKEND_BEST_AVAILABLE) {
     backend = ZuneFindBackendByType(backend_type);
     D(bug("ZuneGfx: Requested backend type %d, found: %p\n", backend_type, backend));
+    /* OpenGL needs a window: without one it frees every window's canvases */
+    if (backend && backend_type == BACKEND_OPENGL && !backend->ops->IsCompatible(rctx))
+      backend = ZuneFindBestBackend(rctx);
   } else {
     backend = ZuneFindBestBackend(rctx);
   }

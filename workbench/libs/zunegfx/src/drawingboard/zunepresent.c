@@ -52,7 +52,7 @@ RESULT
     None
 
 NOTES
-    The RenderContext must have a window reference.
+    The RenderContext must have a window or a RastPort.
 
 SEE ALSO
     ZuneBlit(), ZuneCapture(), ZuneCreateDrawingBoardForRenderContext()
@@ -72,8 +72,8 @@ SEE ALSO
     return;
   }
 
-  if (!rctx->window || !rctx->window->RPort || !rctx->window->RPort->BitMap) {
-    D(bug("ZuneGfx: RenderContext has no valid window\n"));
+  if (!rctx->rastport || !rctx->rastport->BitMap) {
+    D(bug("ZuneGfx: RenderContext has no valid RastPort\n"));
     EXIT_FUNCTION("ZunePresent");
     return;
   }
@@ -133,9 +133,9 @@ SEE ALSO
     }
 
     if (!presented) {
-      /* Blit from DrawingBoard bitmap to window's RastPort */
+      /* Blit from DrawingBoard bitmap to the window's or context's RastPort */
       BltBitMapRastPort(rctx->target_board->bitmap, src_x, src_y,
-                        rctx->window->RPort, dst_x, dst_y,
+                        rctx->rastport, dst_x, dst_y,
                         width, height, 0xC0);
     }
   }

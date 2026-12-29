@@ -148,7 +148,8 @@ typedef struct ZuneBackendOps {
                        UWORD width, UWORD height);
 
   /* DrawingBoard operations */
-  BOOL (*InitDrawingBoard)(struct DrawingBoard *board);
+  /* like_bitmap: the target RastPort's bitmap, or NULL */
+  BOOL (*InitDrawingBoard)(struct DrawingBoard *board, struct BitMap *like_bitmap);
   void (*CleanupDrawingBoard)(struct DrawingBoard *board);
 
   /* Texture operations */

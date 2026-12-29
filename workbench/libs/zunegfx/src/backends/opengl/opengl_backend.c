@@ -942,7 +942,7 @@ static void OpenGLBlitToScreen(struct RenderContext *source,
 /* DrawingBoard Management                                                   */
 /*****************************************************************************/
 
-static BOOL OpenGLInitDrawingBoard(struct DrawingBoard *board)
+static BOOL OpenGLInitDrawingBoard(struct DrawingBoard *board, struct BitMap *like_bitmap)
 {
     /*
      * The bitmap holds what the FBO syncs out, so it has to keep alpha:

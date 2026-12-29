@@ -49,9 +49,9 @@ ULONG GetPixelInternal(struct RenderContext *rctx, WORD x, WORD y) {
 }
 
 /*
- * Gives a board its bitmap: the backend picks it, from the window's
- * (board->parent_window), or without one a bitmap like the window's. The
- * RastPort is the library's either way.
+ * Gives a board its bitmap: the backend picks it, or without one a bitmap
+ * like the target's (window_bitmap). The RastPort is the library's either
+ * way.
  */
 BOOL AllocateDrawingBoardBitmap(struct DrawingBoard *board, ZuneBackend *backend,
                                 struct BitMap *window_bitmap) {
@@ -62,7 +62,7 @@ BOOL AllocateDrawingBoardBitmap(struct DrawingBoard *board, ZuneBackend *backend
 
   board->hardware_surface = FALSE;
   if (backend && backend->ops && backend->ops->InitDrawingBoard) {
-    if (!backend->ops->InitDrawingBoard(board)) {
+    if (!backend->ops->InitDrawingBoard(board, window_bitmap)) {
       EXIT_FUNCTION("AllocateDrawingBoardBitmap");
       return FALSE;
     }
@@ -264,6 +264,7 @@ struct DrawingBoard *CreateDrawingBoardForRenderContextInternal(
     UWORD width, UWORD height, ULONG flags)
 {
   struct DrawingBoard *board;
+  struct BitMap *window_bitmap = NULL;
   UBYTE depth;
 
   ENTER_FUNCTION("CreateDrawingBoardForRenderContextInternal");
@@ -284,9 +285,11 @@ struct DrawingBoard *CreateDrawingBoardForRenderContextInternal(
     return NULL;
   }
 
-  /* Determine depth from window bitmap */
-  if (rctx->window && rctx->window->RPort && rctx->window->RPort->BitMap) {
-    depth = GetBitMapAttr(rctx->window->RPort->BitMap, BMA_DEPTH);
+  /* Depth from the window's or the context's RastPort */
+  if (rctx->rastport)
+    window_bitmap = rctx->rastport->BitMap;
+  if (window_bitmap) {
+    depth = GetBitMapAttr(window_bitmap, BMA_DEPTH);
   } else {
     depth = 32;  /* Default to 32-bit */
   }
@@ -320,15 +323,10 @@ struct DrawingBoard *CreateDrawingBoardForRenderContextInternal(
   InitDrawingBoard(board);
 
   /*
-   * Always hand the window's bitmap down. A LINEARMEM board must not use it
+   * Always hand the target's bitmap down. A LINEARMEM board must not use it
    * as a friend -- that is what would cost us linear memory -- but the
    * allocator still needs it to read the screen's component order.
    */
-  struct BitMap *window_bitmap = NULL;
-  if (rctx->window && rctx->window->RPort && rctx->window->RPort->BitMap) {
-    window_bitmap = rctx->window->RPort->BitMap;
-  }
-
   if (!AllocateDrawingBoardBitmap(board, ZuneGetRenderContextBackend(rctx), window_bitmap)) {
     D(bug("ZuneGfx: Failed to allocate DrawingBoard bitmap\n"));
     FreeVec(board);
