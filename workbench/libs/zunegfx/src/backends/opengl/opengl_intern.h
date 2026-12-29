@@ -219,7 +219,6 @@ BOOL OpenGL_LoadFBOFunctions(void);
 OpenGLFBOData *OpenGL_CreateFBO(UWORD width, UWORD height);
 void OpenGL_DestroyFBO(OpenGLFBOData *fbo);
 BOOL OpenGL_BindFBO(OpenGLFBOData *fbo);
-void OpenGL_UnbindFBO(void);
 void OpenGL_BlitFBOToFBO(struct DrawingBoard *src, struct DrawingBoard *dst,
                           WORD src_x, WORD src_y, WORD dst_x, WORD dst_y,
                           UWORD width, UWORD height);
@@ -232,9 +231,7 @@ BOOL OpenGL_CreateMasterContext(struct Window *window);
 BOOL OpenGL_PreInitializeShaders(void);
 void OpenGL_CleanupPreInit(void);
 APTR OpenGL_GetMasterContext(void);
-APTR OpenGL_EnsureMasterContext(struct Window *window);
 BOOL OpenGL_EnsureGlobalContext(struct Window *window);
-void OpenGL_SwapBuffers(void);
 void OpenGL_MakeCurrent(void);
 void OpenGL_MakeCurrentForCleanup(void);
 void OpenGL_WindowTags(struct TagItem *tags, struct Window *window);
@@ -246,15 +243,12 @@ void OpenGL_WindowTags(struct TagItem *tags, struct Window *window);
 void OpenGLCopyFromRastPort(struct RenderContext *rctx, struct RastPort *src_rp,
                             WORD src_x, WORD src_y, WORD dst_x, WORD dst_y,
                             UWORD width, UWORD height);
-void OpenGL_BlitToRastPortDirect(struct RastPort *dst_rp, WORD dst_x, WORD dst_y,
-                                 UWORD width, UWORD height);
 BOOL OpenGL_BlitFBOToRastPort(struct DrawingBoard *board, struct RastPort *dst_rp,
                               WORD src_x, WORD src_y, WORD dst_x, WORD dst_y,
                               UWORD width, UWORD height);
 BOOL OpenGL_SyncFBOToBitmap(struct RenderContext *rctx);
 BOOL OpenGL_SyncRegionFBOToBitmap(struct RenderContext *rctx,
                                   WORD x, WORD y, UWORD width, UWORD height);
-void OpenGL_SyncFromRastPort(struct RenderContext *rctx);
 BOOL OpenGL_SyncBoard(struct DrawingBoard *board);
 void OpenGL_UploadRastPortToFBO(struct RastPort *rp, WORD x, WORD y, UWORD w, UWORD h);
 void OpenGL_PresentWindow(void);

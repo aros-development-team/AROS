@@ -478,8 +478,8 @@ ZuneDrawRect(rctx, ...);                         /* sees both */
 ### ZuneBlit(src_rctx, dst_rctx, src_x, src_y, dst_x, dst_y, width, height)
 
 Copies between the two contexts' current targets: board to board, board to
-window, window to board or window to window. Board to board goes through the
-bitmaps; with OpenGL call `ZuneReload()` on the destination afterwards.
+window, window to board or window to window. With OpenGL the destination
+board's FBO stays current.
 
 ### ZuneCapture(rctx, src_rp, src_x, src_y, dst_x, dst_y, width, height)
 

@@ -81,129 +81,6 @@ static inline ULONG pack_argb32_logical(UBYTE a, UBYTE r, UBYTE g, UBYTE b) {
 }
 
 /**
- * unpack_argb32_logical
- *
- * Unpacks a ULONG pixel value from logical ARGB32 format
- * into ARGB color components. This format is used by CyberGraphX
- * Read/WritePixelArray with CYBERGFX_PIXELFORMAT_ARGB32.
- *
- * Parameters:
- *   pixel: The pixel value to unpack
- *   a, r, g, b: Output color components (0-255)
- */
-static inline void unpack_argb32_logical(ULONG pixel, UBYTE *a, UBYTE *r, UBYTE *g, UBYTE *b) {
-    *a = (pixel >> 24) & 0xFF;
-    *r = (pixel >> 16) & 0xFF;
-    *g = (pixel >> 8) & 0xFF;
-    *b = pixel & 0xFF;
-}
-
-/**
- * blend_argb32
- *
- * Alpha blends a source pixel over a destination pixel using integer math.
- * Uses the standard Porter-Duff "source over" compositing operation:
- *   out = src * src_alpha + dst * (1 - src_alpha)
- *
- * Parameters:
- *   dst_pixel: Destination pixel in native ARGB32 format
- *   src_pixel: Source pixel in native ARGB32 format
- *
- * Returns:
- *   Blended pixel in native ARGB32 format
- */
-static inline ULONG blend_argb32(ULONG dst_pixel, ULONG src_pixel) {
-    UBYTE src_a, src_r, src_g, src_b;
-    UBYTE dst_a, dst_r, dst_g, dst_b;
-
-    unpack_argb32(src_pixel, &src_a, &src_r, &src_g, &src_b);
-
-    /* Fast path: fully transparent source - return destination unchanged */
-    if (src_a == 0)
-        return dst_pixel;
-
-    /* Fast path: fully opaque source - return source */
-    if (src_a == 255)
-        return src_pixel;
-
-    unpack_argb32(dst_pixel, &dst_a, &dst_r, &dst_g, &dst_b);
-
-    /* Fixed-point blending: scale alpha to 0-256 for efficient integer math */
-    UWORD alpha = src_a + 1;  /* 1-256 range avoids divide by 255 */
-    UWORD inv_alpha = 257 - alpha;  /* Complementary for 256 total */
-
-    UBYTE out_r = (UBYTE)((alpha * src_r + inv_alpha * dst_r) >> 8);
-    UBYTE out_g = (UBYTE)((alpha * src_g + inv_alpha * dst_g) >> 8);
-    UBYTE out_b = (UBYTE)((alpha * src_b + inv_alpha * dst_b) >> 8);
-    UBYTE out_a = 255;  /* Result is fully opaque after blending */
-
-    return pack_argb32(out_a, out_r, out_g, out_b);
-}
-
-/**
- * blend_argb32_alpha
- *
- * Alpha blends source color components over a destination pixel.
- * Useful when source components are already unpacked.
- *
- * Parameters:
- *   dst_pixel: Destination pixel in native ARGB32 format
- *   src_a, src_r, src_g, src_b: Source color components (0-255)
- *
- * Returns:
- *   Blended pixel in native ARGB32 format
- */
-static inline ULONG blend_argb32_alpha(ULONG dst_pixel, UBYTE src_a, UBYTE src_r, UBYTE src_g, UBYTE src_b) {
-    /* Fast path: fully transparent source - return destination unchanged */
-    if (src_a == 0)
-        return dst_pixel;
-
-    /* Fast path: fully opaque source - return source */
-    if (src_a == 255)
-        return pack_argb32(255, src_r, src_g, src_b);
-
-    UBYTE dst_a, dst_r, dst_g, dst_b;
-    unpack_argb32(dst_pixel, &dst_a, &dst_r, &dst_g, &dst_b);
-
-    /* Fixed-point blending: scale alpha to 0-256 for efficient integer math */
-    UWORD alpha = src_a + 1;
-    UWORD inv_alpha = 257 - alpha;
-
-    UBYTE out_r = (UBYTE)((alpha * src_r + inv_alpha * dst_r) >> 8);
-    UBYTE out_g = (UBYTE)((alpha * src_g + inv_alpha * dst_g) >> 8);
-    UBYTE out_b = (UBYTE)((alpha * src_b + inv_alpha * dst_b) >> 8);
-
-    return pack_argb32(255, out_r, out_g, out_b);
-}
-
-/**
- * argb32_logical_to_native / argb32_native_to_logical
- *
- * Convert between logical ARGB32 (as used by CyberGraphX ReadPixelArray/
- * WritePixelArray with CYBERGFX_PIXELFORMAT_ARGB32) and native ARGB32
- * (as used by pack_argb32/unpack_argb32 for direct pixel buffer access).
- *
- * On big-endian systems these are identity operations.
- * On little-endian systems they perform a byte swap.
- */
-static inline ULONG argb32_logical_to_native(ULONG pixel) {
-#if AROS_BIG_ENDIAN
-    return pixel;
-#else
-    return __builtin_bswap32(pixel);
-#endif
-}
-
-static inline ULONG argb32_native_to_logical(ULONG pixel) {
-#if AROS_BIG_ENDIAN
-    return pixel;
-#else
-    return __builtin_bswap32(pixel);
-#endif
-}
-
-
-/**
  * Byte offset -> ULONG shift. The CGX PIXFMT constants name components in
  * memory order (see the LockBitMapTagList() autodoc), so byte 0 is the
  * low-order byte of a little-endian ULONG and the high-order one on BE.
@@ -275,65 +152,6 @@ static inline void unpack_pixel(const struct ZunePixelLayout *l, ULONG pixel,
     *g = (UBYTE)((pixel >> l->g_shift) & 0xFF);
     *b = (UBYTE)((pixel >> l->b_shift) & 0xFF);
 }
-
-/* TRUE when the layout is exactly native ARGB32, i.e. the order the SIMD
- * helpers and pack_argb32() assume. */
-static inline BOOL zunegfx_layout_is_argb32(const struct ZunePixelLayout *l)
-{
-    return l->valid && l->has_alpha &&
-           l->a_shift == CGX_BYTE_SHIFT(0) && l->r_shift == CGX_BYTE_SHIFT(1) &&
-           l->g_shift == CGX_BYTE_SHIFT(2) && l->b_shift == CGX_BYTE_SHIFT(3);
-}
-
-
-/* Convert between the locked bitmap's order and logical 0xAARRGGBB, which is
- * what the AA blend helpers and the public API speak. */
-static inline ULONG layout_to_logical(const struct ZunePixelLayout *l, ULONG pixel)
-{
-    UBYTE a, r, g, b;
-    unpack_pixel(l, pixel, &a, &r, &g, &b);
-    return pack_argb32_logical(a, r, g, b);
-}
-
-static inline ULONG logical_to_layout(const struct ZunePixelLayout *l, ULONG pixel)
-{
-    UBYTE a, r, g, b;
-    unpack_argb32_logical(pixel, &a, &r, &g, &b);
-    return pack_pixel(l, a, r, g, b);
-}
-
-
-/* Convert between the locked bitmap's order and native ARGB32, which is the
- * space blend_argb32()/blend_argb32_alpha() and the SIMD helpers work in. */
-static inline ULONG layout_to_argb32(const struct ZunePixelLayout *l, ULONG pixel)
-{
-    UBYTE a, r, g, b;
-    unpack_pixel(l, pixel, &a, &r, &g, &b);
-    return pack_argb32(a, r, g, b);
-}
-
-static inline ULONG argb32_to_layout(const struct ZunePixelLayout *l, ULONG pixel)
-{
-    UBYTE a, r, g, b;
-    unpack_argb32(pixel, &a, &r, &g, &b);
-    return pack_pixel(l, a, r, g, b);
-}
-
-
-/* One-shot diagnostic: fires the first time a given site is reached. */
-#define ZUNEGFX_ONCE(...)                                                     \
-    do {                                                                      \
-        static BOOL _zg_once = FALSE;                                         \
-        if (!_zg_once) { _zg_once = TRUE; bug(__VA_ARGS__); }                 \
-    } while (0)
-
-/* Pixel format of whatever a RenderContext ultimately presents to */
-#define ZUNEGFX_WINPIXFMT(rctx)                                               \
-    ((long)(((rctx) && (rctx)->window && (rctx)->window->RPort &&             \
-             (rctx)->window->RPort->BitMap)                                   \
-            ? GetCyberMapAttr((rctx)->window->RPort->BitMap, CYBRMATTR_PIXFMT)\
-            : -1))
-
 
 /**
  * cgx_pixfmt_to_rectfmt
@@ -411,19 +229,12 @@ static inline BOOL zunegfx_build_src_permute(const struct ZunePixelLayout *l,
 #define ZUNEGFX_ALPHA_BYTE(l) ZUNEGFX_SHIFT_TO_BYTE((l)->a_shift)
 
 
-/* Layout describing logical 0xAARRGGBB, for row buffers handed to
- * Read/WritePixelArray rather than raw bitmap memory. */
-static const struct ZunePixelLayout zunegfx_logical_layout = {
-    24, 16, 8, 0, 4, TRUE, TRUE
-};
-
 
 /**
  * blend_pixel_over
  *
  * Source-over blend of a native-ARGB32 source onto a destination pixel that
- * uses the given layout. Saves converting the destination in and out around
- * blend_argb32().
+ * uses the given layout.
  */
 static inline ULONG blend_pixel_over(const struct ZunePixelLayout *l,
                                      ULONG dst_pixel, ULONG src_argb32)

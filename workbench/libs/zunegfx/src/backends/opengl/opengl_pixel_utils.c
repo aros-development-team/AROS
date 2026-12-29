@@ -92,13 +92,6 @@ UBYTE *OpenGL_ReadPixelsToBuffer(WORD x, WORD y, UWORD width, UWORD height, BOOL
         D(bug("[ZuneGfx:OpenGL] ReadPixelsToBuffer: glReadPixels ERROR 0x%04x\n", gl_error));
     }
 
-    D(bug("[ZuneGfx:OpenGL] ReadPixelsToBuffer: first pixel RGBA = %02x %02x %02x %02x\n",
-          buffer[0], buffer[1], buffer[2], buffer[3]));
-    if (buffer_size > 16) {
-        D(bug("[ZuneGfx:OpenGL] ReadPixelsToBuffer: pixel[4] RGBA = %02x %02x %02x %02x\n",
-              buffer[16], buffer[17], buffer[18], buffer[19]));
-    }
-
     if (flip_y) {
         UBYTE *temp = AllocVec(width * 4, MEMF_ANY);
         if (temp) {

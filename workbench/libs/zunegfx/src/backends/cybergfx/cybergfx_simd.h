@@ -25,11 +25,6 @@ typedef enum {
 /* Detect available SIMD support */
 cybergfx_simd_level cybergfx_get_simd_level(void);
 
-/* a[i], r[i], g[i], b[i] packed into logical 0xAARRGGBB pixels_out[i] */
-void cybergfx_make_argb32_batch4(const UBYTE a[4], const UBYTE r[4],
-                                 const UBYTE g[4], const UBYTE b[4],
-                                 ULONG pixels_out[4]);
-
 /* Texture helpers */
 void cybergfx_blit_argb32_unity(const UBYTE *src, ULONG *dst, LONG width,
                                 const struct InternalColor *tint,

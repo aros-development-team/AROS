@@ -232,16 +232,6 @@ BOOL OpenGL_BindFBO(OpenGLFBOData *fbo)
     return TRUE;
 }
 
-/*
- * OpenGL_UnbindFBO - Unbind FBO and return to default framebuffer
- */
-void OpenGL_UnbindFBO(void)
-{
-    if (!glBindFramebuffer_ptr) return;
-
-    glBindFramebuffer_ptr(GL_FRAMEBUFFER, 0);
-}
-
 /*****************************************************************************/
 /* Zero-Copy FBO Compositing Functions                                       */
 /*****************************************************************************/

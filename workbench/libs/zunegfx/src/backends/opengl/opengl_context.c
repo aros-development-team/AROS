@@ -373,37 +373,6 @@ APTR OpenGL_GetMasterContext(void)
 }
 
 /*
- * OpenGL_EnsureMasterContext - Ensure master context exists
- *
- * Creates the master GL context if it doesn't exist, using the given window.
- */
-APTR OpenGL_EnsureMasterContext(struct Window *window)
-{
-    if (!g_opengl_priv) {
-        D(bug("[ZuneGfx:OpenGL] EnsureMasterContext: g_opengl_priv is NULL\n"));
-        return NULL;
-    }
-
-    /* If master context already exists, return it */
-    if (g_opengl_priv->master_context_created && g_opengl_priv->master_context) {
-        return g_opengl_priv->master_context;
-    }
-
-    /* Create master context */
-    if (!window) {
-        D(bug("[ZuneGfx:OpenGL] EnsureMasterContext: window is NULL\n"));
-        return NULL;
-    }
-
-    if (!OpenGL_CreateMasterContext(window)) {
-        D(bug("[ZuneGfx:OpenGL] EnsureMasterContext: CreateMasterContext failed\n"));
-        return NULL;
-    }
-
-    return g_opengl_priv->master_context;
-}
-
-/*
  * OpenGL_EnsureGlobalContext - Ensure the global GL context exists
  *
  * The backend runs a single GL context, retargeted between windows with
@@ -539,17 +508,4 @@ void OpenGL_MakeCurrent(void)
         return;
     glAMakeCurrent((GLAContext)g_opengl_priv->gl_context);
     g_opengl_priv->gl_current = glAGetCurrentContext();
-}
-
-/*
- * OpenGL_SwapBuffers - Swap the whole GL framebuffer
- */
-void OpenGL_SwapBuffers(void)
-{
-    if (!g_opengl_priv || !g_opengl_priv->gl_context) {
-        return;
-    }
-
-    glFlush();
-    glASwapBuffers((GLAContext)g_opengl_priv->gl_context);
 }

@@ -44,7 +44,7 @@ AROS_LH8(void, ZuneBlit,
     - Window to window
 
     Syncs the source board's OpenGL FBO to its bitmap first. Board to board
-    copies the bitmaps; with OpenGL call ZuneReload() on the destination.
+    goes through the destination's backend, so its FBO is kept current.
 
 INPUTS
     src_rctx - Source RenderContext
@@ -122,11 +122,17 @@ SEE ALSO
 
   /* Determine destination */
   if (dst_rctx->target_board && dst_rctx->target_board->valid) {
-    /* Destination is DrawingBoard - use internal blit for board-to-board */
     if (src_rctx->target_board && src_rctx->target_board->valid) {
+      /* The backend keeps the destination FBO current */
+      ZuneBackend *backend = ZuneGetRenderContextBackend(dst_rctx);
       D(bug("ZuneBlit: Board to Board blit\n"));
-      BlitDrawingBoardInternal(src_rctx->target_board, dst_rctx->target_board,
-                               src_x, src_y, dst_x, dst_y, width, height);
+      if (backend && backend->ops && backend->ops->BlitRenderContexts) {
+        backend->ops->BlitRenderContexts(src_rctx, dst_rctx, src_x, src_y,
+                                         dst_x, dst_y, width, height);
+      } else {
+        BlitDrawingBoardInternal(src_rctx->target_board, dst_rctx->target_board,
+                                 src_x, src_y, dst_x, dst_y, width, height);
+      }
     } else {
       /* RastPort to DrawingBoard - use backend CopyFromRastPort */
       ZuneBackend *backend = ZuneGetRenderContextBackend(dst_rctx);

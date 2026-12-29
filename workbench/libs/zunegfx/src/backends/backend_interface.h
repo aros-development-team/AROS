@@ -261,14 +261,6 @@ void ZuneFallback_DrawOval(struct RenderContext *rctx, WORD x, WORD y,
                               BOOL antialias);
 void ZuneFallback_ClearRenderContext(struct RenderContext *rctx,
                                   struct InternalColor *color);
-void ZuneFallback_BlitRenderContexts(struct RenderContext *source,
-                                  struct RenderContext *dest, WORD src_x,
-                                  WORD src_y, WORD dest_x, WORD dest_y,
-                                  UWORD width, UWORD height);
-void ZuneFallback_BlitToScreen(struct RenderContext *source,
-                               struct RastPort *screen_rp, WORD src_x,
-                               WORD src_y, WORD dest_x, WORD dest_y,
-                               UWORD width, UWORD height);
 APTR ZuneFallback_LockPixels(struct DrawingBoard *board, ULONG *pitch_out);
 void ZuneFallback_UnlockPixels(struct DrawingBoard *board);
 ULONG ZuneFallback_GetPixel(struct DrawingBoard *board, WORD x, WORD y);

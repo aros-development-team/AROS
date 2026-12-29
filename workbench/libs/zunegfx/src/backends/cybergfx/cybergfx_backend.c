@@ -68,11 +68,6 @@ static void CybergfxEndBatch(struct RenderContext *rctx);
 static void CybergfxFlushBatch(struct RenderContext *rctx);
 static BOOL CybergfxIsBatching(struct RenderContext *rctx);
 
-static void CybergfxBlitRenderContexts(struct RenderContext *source, struct RenderContext *dest, WORD src_x, WORD src_y, WORD dest_x, WORD dest_y, UWORD width,
-                                    UWORD height);
-static void CybergfxBlitToScreen(struct RenderContext *source, struct RastPort *screen_rp, WORD src_x, WORD src_y, WORD dest_x, WORD dest_y, UWORD width,
-                                 UWORD height);
-
 static BOOL CybergfxInitDrawingBoard(struct DrawingBoard *board, struct BitMap *like_bitmap);
 static void CybergfxCleanupDrawingBoard(struct DrawingBoard *board);
 
@@ -132,9 +127,6 @@ ZuneBackendOps cybergfx_backend_ops = {.name = "CyberGraphics",
                                        .EndBatch = CybergfxEndBatch,
                                        .FlushBatch = CybergfxFlushBatch,
                                        .IsBatching = CybergfxIsBatching,
-
-                                       .BlitRenderContexts = CybergfxBlitRenderContexts,
-                                       .BlitToScreen = CybergfxBlitToScreen,
 
                                        .InitDrawingBoard = CybergfxInitDrawingBoard,
                                        .CleanupDrawingBoard = CybergfxCleanupDrawingBoard,
@@ -281,32 +273,6 @@ static BOOL CybergfxCopyRegionFromDrawingBoard(struct RenderContext *rctx,
 }
 
 /*****************************************************************************/
-/* Global Backend Instance */
-/*****************************************************************************/
-
-static ZuneBackend cybergfx_backend = {
-    .ops = &cybergfx_backend_ops, .context = NULL, .available = TRUE, .priority = 100 /* Not registered; see backend_manager.c */
-};
-
-/*****************************************************************************/
-/* Backend Registration */
-/*****************************************************************************/
-
-void CleanupCybergfxBackend(void) {
-    ENTER_FUNCTION("CleanupCybergfxBackend");
-
-    if (cybergfx_backend.context) {
-        CybergfxCleanupBackend(cybergfx_backend.context);
-        FreeVec(cybergfx_backend.context);
-        cybergfx_backend.context = NULL;
-    }
-
-    ZuneUnregisterBackend(&cybergfx_backend);
-
-    EXIT_FUNCTION("CleanupCybergfxBackend");
-}
-
-/*****************************************************************************/
 /* Backend Implementation */
 /*****************************************************************************/
 
@@ -342,17 +308,10 @@ static BOOL CybergfxInitBackend(ZuneBackendContext *ctx) {
     priv->max_width = 4096;
     priv->max_height = 4096;
 
-    /* Set capabilities */
-    ctx->capabilities = BACKEND_CAP_BASIC | BACKEND_CAP_CYBERGFX | BACKEND_CAP_DIRECTPIXEL | BACKEND_CAP_BLENDING | BACKEND_CAP_BATCHING |
-                        BACKEND_CAP_ANTIALIASING | BACKEND_CAP_TEXTURES | BACKEND_CAP_TEXTURE_SCALING;
-
-    if (priv->hardware_available) {
-        ctx->capabilities |= BACKEND_CAP_HARDWARE;
-    }
+    ctx->capabilities = CybergfxGetCapabilities();
 
     ctx->private_data = priv;
     ctx->initialized = TRUE;
-    cybergfx_backend.available = TRUE;
 
     D(bug("CybergfxInitBackend: Backend initialized successfully (caps=0x%08x)\n", ctx->capabilities));
     EXIT_FUNCTION("CybergfxInitBackend");
@@ -376,7 +335,6 @@ static void CybergfxCleanupBackend(ZuneBackendContext *ctx) {
 
     ctx->private_data = NULL;
     ctx->initialized = FALSE;
-    cybergfx_backend.available = FALSE;
 
     EXIT_FUNCTION("CybergfxCleanupBackend");
 }
@@ -426,10 +384,10 @@ static BOOL CybergfxIsCompatible(struct RenderContext *rctx) {
 }
 
 static ULONG CybergfxGetCapabilities(void) {
-    if (cybergfx_backend.context) {
-        return cybergfx_backend.context->capabilities;
-    }
-    return 0;
+    if (!CyberGfxBase)
+        return 0;
+    return BACKEND_CAP_BASIC | BACKEND_CAP_CYBERGFX | BACKEND_CAP_DIRECTPIXEL | BACKEND_CAP_BLENDING | BACKEND_CAP_BATCHING |
+           BACKEND_CAP_ANTIALIASING | BACKEND_CAP_TEXTURES | BACKEND_CAP_TEXTURE_SCALING | BACKEND_CAP_HARDWARE;
 }
 
 static BOOL CybergfxInitRenderContext(struct RenderContext *rctx) {
@@ -701,39 +659,6 @@ static void CybergfxFlushBatch(struct RenderContext *rctx) {
 
 static BOOL CybergfxIsBatching(struct RenderContext *rctx) {
     return rctx ? rctx->batching_enabled : FALSE;
-}
-
-/*****************************************************************************/
-/* Blitting Operations */
-/*****************************************************************************/
-
-static void CybergfxBlitRenderContexts(struct RenderContext *source, struct RenderContext *dest, WORD src_x, WORD src_y, WORD dest_x, WORD dest_y, UWORD width,
-                                    UWORD height) {
-    ENTER_FUNCTION("CybergfxBlitRenderContexts");
-
-    if (!source || !dest) {
-        EXIT_FUNCTION("CybergfxBlitRenderContexts");
-        return;
-    }
-
-    /* Not called: the library never blits between contexts */
-    D(bug("CybergfxBlitRenderContexts: Blitting %dx%d from (%d,%d) to (%d,%d)\n", width, height, src_x, src_y, dest_x, dest_y));
-
-    EXIT_FUNCTION("CybergfxBlitRenderContexts");
-}
-
-static void CybergfxBlitToScreen(struct RenderContext *source, struct RastPort *screen_rp, WORD src_x, WORD src_y, WORD dest_x, WORD dest_y, UWORD width,
-                                 UWORD height) {
-    ENTER_FUNCTION("CybergfxBlitToScreen");
-
-    if (!source || !screen_rp) {
-        EXIT_FUNCTION("CybergfxBlitToScreen");
-        return;
-    }
-
-    /* Not called: the library never blits to a screen through the backend */
-
-    EXIT_FUNCTION("CybergfxBlitToScreen");
 }
 
 /*****************************************************************************/

@@ -100,23 +100,6 @@ static inline __m128i cybergfx_tint_argb32_sse2(__m128i pixels,
 }
 #endif
 
-#if defined(__SSE2__)
-static inline __m128 cybergfx_clamp_ps(__m128 v, __m128 lo, __m128 hi) {
-  return _mm_min_ps(_mm_max_ps(v, lo), hi);
-}
-
-static inline __m128 cybergfx_smoothstep_ps_half(__m128 x) {
-  const __m128 edge0 = _mm_set1_ps(-0.5f);
-  const __m128 edge1 = _mm_set1_ps(0.5f);
-  __m128 t = _mm_div_ps(_mm_sub_ps(x, edge0), _mm_sub_ps(edge1, edge0));
-  t = cybergfx_clamp_ps(t, _mm_set1_ps(0.0f), _mm_set1_ps(1.0f));
-  __m128 t2 = _mm_mul_ps(t, t);
-  return _mm_mul_ps(
-      t2, _mm_sub_ps(_mm_set1_ps(3.0f), _mm_mul_ps(_mm_set1_ps(2.0f), t)));
-}
-
-#endif /* __SSE2__ */
-
 /*****************************************************************************/
 /* AVX2 implementations (256-bit, 8-wide)                                   */
 /*****************************************************************************/
@@ -136,12 +119,6 @@ cybergfx_tint_argb32_avx2(__m256i pixels, __m256i tint16) {
 }
 
 #endif /* CYBERGFX_CAN_BUILD_AVX2 */
-
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-#endif /* __ARM_NEON */
-
-#if defined(__SSE2__)
-#endif /* __SSE2__ */
 
 /*****************************************************************************/
 /* Texture SIMD helpers                                                      */
@@ -279,130 +256,6 @@ void cybergfx_blit_argb32_unity(const UBYTE *src, ULONG *dst, LONG width,
   }
 
   cybergfx_blit_argb32_unity_scalar(src, dst, width, tint, dl);
-}
-
-/*****************************************************************************/
-/* ARGB32 Packing                                                            */
-/*****************************************************************************/
-
-/* Scalar implementation */
-static void cybergfx_make_argb32_batch4_scalar(const UBYTE a[4],
-                                               const UBYTE r[4],
-                                               const UBYTE g[4],
-                                               const UBYTE b[4],
-                                               ULONG pixels_out[4]) {
-  for (WORD i = 0; i < 4; i++) {
-    pixels_out[i] = (((ULONG)a[i]) << 24) | (((ULONG)r[i]) << 16) |
-                    (((ULONG)g[i]) << 8) | ((ULONG)b[i]);
-  }
-}
-
-#if defined(__SSE2__)
-/* SSE2 implementation - pack 4 ARGB32 pixels using integer SIMD */
-static void cybergfx_make_argb32_batch4_sse2(const UBYTE a[4], const UBYTE r[4],
-                                             const UBYTE g[4], const UBYTE b[4],
-                                             ULONG pixels_out[4]) {
-  /* Load bytes into 128-bit registers (only lower 32 bits used) */
-  __m128i va =
-      _mm_cvtsi32_si128(*(const int *)a); /* a[0-3] in lowest 4 bytes */
-  __m128i vr = _mm_cvtsi32_si128(*(const int *)r);
-  __m128i vg = _mm_cvtsi32_si128(*(const int *)g);
-  __m128i vb = _mm_cvtsi32_si128(*(const int *)b);
-
-  /* Unpack bytes to 16-bit integers (zero extend) */
-  va = _mm_unpacklo_epi8(
-      va, _mm_setzero_si128()); /* a[0] a[1] a[2] a[3] as 16-bit */
-  vr = _mm_unpacklo_epi8(vr, _mm_setzero_si128());
-  vg = _mm_unpacklo_epi8(vg, _mm_setzero_si128());
-  vb = _mm_unpacklo_epi8(vb, _mm_setzero_si128());
-
-  /* Unpack to 32-bit integers */
-  va = _mm_unpacklo_epi16(
-      va, _mm_setzero_si128()); /* a[0] a[1] a[2] a[3] as 32-bit */
-  vr = _mm_unpacklo_epi16(vr, _mm_setzero_si128());
-  vg = _mm_unpacklo_epi16(vg, _mm_setzero_si128());
-  vb = _mm_unpacklo_epi16(vb, _mm_setzero_si128());
-
-  /* Shift to correct positions: A<<24 | R<<16 | G<<8 | B */
-  va = _mm_slli_epi32(va, 24);
-  vr = _mm_slli_epi32(vr, 16);
-  vg = _mm_slli_epi32(vg, 8);
-  /* b stays at position 0 */
-
-  /* Combine all channels with OR */
-  __m128i result = _mm_or_si128(va, vr);
-  result = _mm_or_si128(result, vg);
-  result = _mm_or_si128(result, vb);
-
-  /* Store result */
-  _mm_storeu_si128((__m128i *)pixels_out, result);
-}
-#endif
-
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-/* NEON implementation - pack 4 ARGB32 pixels using integer SIMD */
-static void cybergfx_make_argb32_batch4_neon(const UBYTE a[4], const UBYTE r[4],
-                                             const UBYTE g[4], const UBYTE b[4],
-                                             ULONG pixels_out[4]) {
-  /* Load bytes into 8x8 vectors (only lower 4 bytes used) */
-  uint8x8_t va = vld1_u8(a); /* Load a[0-7], but only use first 4 */
-  uint8x8_t vr = vld1_u8(r);
-  uint8x8_t vg = vld1_u8(g);
-  uint8x8_t vb = vld1_u8(b);
-
-  /* Widen to 16-bit */
-  uint16x4_t va16 = vget_low_u16(vmovl_u8(va));
-  uint16x4_t vr16 = vget_low_u16(vmovl_u8(vr));
-  uint16x4_t vg16 = vget_low_u16(vmovl_u8(vg));
-  uint16x4_t vb16 = vget_low_u16(vmovl_u8(vb));
-
-  /* Widen to 32-bit */
-  uint32x4_t va32 = vmovl_u16(va16);
-  uint32x4_t vr32 = vmovl_u16(vr16);
-  uint32x4_t vg32 = vmovl_u16(vg16);
-  uint32x4_t vb32 = vmovl_u16(vb16);
-
-  /* Shift to correct positions */
-  va32 = vshlq_n_u32(va32, 24);
-  vr32 = vshlq_n_u32(vr32, 16);
-  vg32 = vshlq_n_u32(vg32, 8);
-
-  /* Combine all channels with OR */
-  uint32x4_t result = vorrq_u32(va32, vr32);
-  result = vorrq_u32(result, vg32);
-  result = vorrq_u32(result, vb32);
-
-  /* Store result */
-  vst1q_u32(pixels_out, result);
-}
-#endif
-
-/* Dispatcher function */
-void cybergfx_make_argb32_batch4(const UBYTE a[4], const UBYTE r[4],
-                                 const UBYTE g[4], const UBYTE b[4],
-                                 ULONG pixels_out[4]) {
-  static void (*impl)(const UBYTE[4], const UBYTE[4], const UBYTE[4],
-                      const UBYTE[4], ULONG[4]) = NULL;
-
-  if (!impl) {
-    cybergfx_simd_level level = cybergfx_get_simd_level();
-
-#if defined(__SSE2__)
-    if (level >= CYBERGFX_SIMD_SSE2) {
-      impl = cybergfx_make_argb32_batch4_sse2;
-    } else
-#endif
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-        if (level == CYBERGFX_SIMD_NEON) {
-      impl = cybergfx_make_argb32_batch4_neon;
-    } else
-#endif
-    {
-      impl = cybergfx_make_argb32_batch4_scalar;
-    }
-  }
-
-  impl(a, r, g, b, pixels_out);
 }
 
 /*****************************************************************************/

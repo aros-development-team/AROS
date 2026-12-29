@@ -568,13 +568,9 @@ void FastBlitInternal(struct DrawingBoard *src, struct DrawingBoard *dst,
     D(bug("FastBlitInternal: Format conversion required (src=%ld, dst=%ld)\n",
           src->pixel_format, dst->pixel_format));
 
-    /* NOT IMPLEMENTED. The per-pixel converter this needs does not exist at
-     * DrawingBoard level (GetPixelInternal/SetPixelInternal take a
-     * RenderContext). Leaving the destination untouched, but say so rather
-     * than reporting a successful blit. */
-    bug("[ZuneGfx] FastBlitInternal: cross-format blit %ld->%ld not implemented, "
-        "destination left unchanged\n",
-        (long)src->pixel_format, (long)dst->pixel_format);
+    /* Not supported: the destination is left unchanged */
+    D(bug("FastBlitInternal: cross-format blit %ld->%ld not supported\n",
+          (long)src->pixel_format, (long)dst->pixel_format));
   }
 
   EXIT_FUNCTION("FastBlitInternal");

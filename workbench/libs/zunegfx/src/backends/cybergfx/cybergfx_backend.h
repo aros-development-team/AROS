@@ -29,8 +29,6 @@
 #endif
 
 #define CYBERGFX_MIN_VERSION 41 /* Minimum CyberGraphics version */
-#define CYBERGFX_MAX_LOCKED_SURFACES                                           \
-  8 /* Maximum simultaneously locked surfaces */
 
 /*****************************************************************************/
 /* CyberGraphics Backend Export */
@@ -100,18 +98,6 @@ BOOL CybergfxClipPixel(struct RenderContext *rctx, WORD x, WORD y);
 void CybergfxClearClipping(struct RenderContext *rctx);
 /* The target board's RastPort, clipped while a region is set */
 struct RastPort *CybergfxBoardRP(struct RenderContext *rctx);
-BOOL CybergfxClipRectangle(struct RenderContext *rctx, WORD x, WORD y, WORD width,
-                           WORD height, WORD *out_x, WORD *out_y,
-                           WORD *out_width, WORD *out_height);
-BOOL CybergfxGetClipBounds(struct RenderContext *rctx, WORD *min_x, WORD *min_y,
-                           WORD *max_x, WORD *max_y);
-void CybergfxClipFillPixelArray(struct RenderContext *rctx,
-                                struct RastPort *rastport, WORD x, WORD y,
-                                WORD width, WORD height, ULONG color);
-void CybergfxClipFillPixelArrayDirect(struct RenderContext *rctx, ULONG *pixels,
-                                      UWORD pitch_pixels, UWORD buffer_width,
-                                      UWORD buffer_height, WORD x, WORD y,
-                                      WORD width, WORD height, ULONG pixel);
 void CybergfxWritePixelClamped(ULONG *pixels, UWORD pitch_pixels,
                                UWORD buffer_width, UWORD buffer_height, WORD x,
                                WORD y, ULONG pixel);

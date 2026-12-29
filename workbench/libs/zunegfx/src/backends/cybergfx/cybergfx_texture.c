@@ -217,6 +217,10 @@ BOOL CybergfxUpdateTexture(struct ZuneTexture *texture, APTR data, UWORD x,
     return FALSE;
   }
 
+  if (texture->pixels_locked)
+    return FALSE;
+  FreeTiledCache(texture); /* pre-tiled from the old pixels */
+
   ULONG bytes_per_pixel = GetBytesPerPixel(texture->format);
   UBYTE *src = (UBYTE *)data;
   UBYTE *dst = (UBYTE *)texture->pixel_data + (y * texture->pitch) +
@@ -423,10 +427,6 @@ void CybergfxDrawTextureToDrawingBoard(
 
   if (board->pixels_locked) {
     /* Use direct pixel manipulation for locked DrawingBoard */
-    ZUNEGFX_ONCE("[ZuneGfx] texture->board: layoutok=%d texfmt=%lu"
-                 " boardpixfmt=%lu winpixfmt=%ld\n",
-                 board->pixel_layout.valid, (unsigned long)texture->format,
-                 (unsigned long)board->pixel_format, ZUNEGFX_WINPIXFMT(rctx));
     D(bug("CybergfxDrawTexture: Locked board detected, pixel_format = %u\n",
           board->pixel_format));
 
@@ -652,6 +652,7 @@ void CybergfxUnlockTexturePixels(struct ZuneTexture *texture) {
     return;
   }
 
+  FreeTiledCache(texture); /* the pixels may have changed */
   texture->pixels_locked = FALSE;
 
   D(bug("CybergfxUnlockTexturePixels: Unlocked texture pixels\n"));
@@ -711,6 +712,8 @@ void CybergfxSetTexturePixel(struct ZuneTexture *texture, WORD x, WORD y,
     D(bug("CybergfxSetTexturePixel: Coordinates out of bounds\n"));
     return;
   }
+
+  FreeTiledCache(texture);
 
   ULONG bytes_per_pixel = GetBytesPerPixel(texture->format);
   UBYTE *pixel_ptr = (UBYTE *)texture->pixel_data + (y * texture->pitch) +
@@ -909,9 +912,6 @@ static BOOL CreateTiledCache(struct ZuneTexture *texture, struct RastPort *frien
                                BMF_MINPLANES, friend_rp->BitMap);
 
     if (cache_bitmap) {
-      WritePixelArray(cache_pixels, 0, 0, cache_width * sizeof(ULONG),
-                      friend_rp, 0, 0, 0, 0, RECTFMT_ARGB);
-
       /* Fill the cache bitmap */
       struct RastPort temp_rp;
       InitRastPort(&temp_rp);
@@ -1115,24 +1115,28 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
   ULONG *dest_pixels = (ULONG *)board->pixels;
   ULONG dest_pitch_pixels = board->pitch / 4;
 
-  if (!cache_pixels) {
-    D(bug("RenderTiledCacheToDrawingBoard: No pixel cache available!\n"));
+  if (!cache_pixels || !board->pixel_layout.valid) {
+    D(bug("RenderTiledCacheToDrawingBoard: No pixel cache or 32-bit layout\n"));
     return FALSE;
   }
-
 
   /* Determine if we need alpha blending */
   BOOL needs_alpha_blend = (texture->flags & ZUNE_TEXTURE_ALPHA) != 0 &&
                            (texture->flags & ZUNE_TEXTURE_OPAQUE) == 0;
 
-  /* Clip destination to board bounds */
-  if (dest_x < 0) { dest_width += dest_x; dest_x = 0; }
-  if (dest_y < 0) { dest_height += dest_y; dest_y = 0; }
-  if (dest_x + dest_width > board->width) dest_width = board->width - dest_x;
-  if (dest_y + dest_height > board->height) dest_height = board->height - dest_y;
+  /* Clip destination to board bounds, in LONG so it cannot wrap */
+  {
+    LONG cw = (LONG)dest_width, ch = (LONG)dest_height;
 
-  if (dest_width <= 0 || dest_height <= 0)
-    return TRUE;
+    if (dest_x < 0) { cw += dest_x; dest_x = 0; }
+    if (dest_y < 0) { ch += dest_y; dest_y = 0; }
+    if (dest_x + cw > board->width)  cw = board->width - dest_x;
+    if (dest_y + ch > board->height) ch = board->height - dest_y;
+    if (cw <= 0 || ch <= 0)
+      return TRUE;
+    dest_width = (UWORD)cw;
+    dest_height = (UWORD)ch;
+  }
 
   D(bug("RenderTiledCacheToDrawingBoard: dest=(%d,%d) %dx%d, cache=%dx%d\n",
         dest_x, dest_y, dest_width, dest_height, cache_width, cache_height));
@@ -1158,7 +1162,7 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
         dx += copy_width;
       }
     } else {
-      /* Opaque path - direct memory copy */
+      /* Opaque path: copy in the board's component order */
       UWORD dx = 0;
       while (dx < dest_width) {
         UWORD cache_x = dx % cache_width;
@@ -1166,7 +1170,9 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
         if (dx + copy_width > dest_width)
           copy_width = dest_width - dx;
 
-        CopyMem(cache_row + cache_x, dest_row + dx, copy_width * sizeof(ULONG));
+        cybergfx_blit_argb32_unity((const UBYTE *)(cache_row + cache_x),
+                                   dest_row + dx, copy_width, NULL,
+                                   &board->pixel_layout);
         dx += copy_width;
       }
     }
@@ -1193,7 +1199,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
                                                    UWORD dest_height) {
   struct DrawingBoard *board = rctx->target_board;
 
-  if (!board || !board->pixels_locked)
+  if (!board || !board->pixels_locked || !board->pixel_layout.valid)
     return FALSE;
 
   /* Only handle ARGB32 textures */
@@ -1253,7 +1259,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
         dx += copy_width;
       }
     } else {
-      /* Opaque path - direct memory copy */
+      /* Opaque path: copy in the board's component order */
       UWORD dx = 0;
       while (dx < dest_width) {
         UWORD src_x = dx % tex_width;
@@ -1261,7 +1267,9 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
         if (dx + copy_width > dest_width)
           copy_width = dest_width - dx;
 
-        CopyMem(src_row + src_x, dest_row + dx, copy_width * sizeof(ULONG));
+        cybergfx_blit_argb32_unity((const UBYTE *)(src_row + src_x),
+                                   dest_row + dx, copy_width, NULL,
+                                   &board->pixel_layout);
         dx += copy_width;
       }
     }

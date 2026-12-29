@@ -152,14 +152,6 @@ void OpenGL_CleanupPreInit(void);
  */
 APTR OpenGL_GetMasterContext(void);
 
-/*
- * OpenGL_EnsureMasterContext - Ensure master context exists
- *
- * Creates the master GL context if it doesn't exist, using the given window.
- * Returns the master context or NULL on failure.
- */
-APTR OpenGL_EnsureMasterContext(struct Window *window);
-
 /*****************************************************************************/
 /* Geometry Batch Buffer                                                     */
 /*****************************************************************************/

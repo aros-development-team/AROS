@@ -111,8 +111,10 @@ static void OpenGLCleanupBackend(ZuneBackendContext *ctx)
     OpenGL_CleanupRaster();
     OpenGL_BatchCleanup();
     OpenGL_FreeCanvases(NULL);
+    OpenGL_CleanupAtlasCache();
 
     /* Destroy shaders before destroying the GL context */
+    OpenGL_DestroyTextShader();
     OpenGL_DestroyShaders();
 
     /* Destroy the master context if it exists */

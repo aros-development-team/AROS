@@ -16,6 +16,7 @@
 #include <exec/memory.h>
 #include <exec/types.h>
 #include <aros/cpu.h>
+#include <aros/macros.h>
 #include <graphics/gfx.h>
 #include <graphics/rastport.h>
 #include <proto/cybergraphics.h>
@@ -62,23 +63,6 @@ void InitializeTexture(struct ZuneTexture *texture, UWORD width, UWORD height, U
     texture->pitch = CalculateTexturePitch(width, format);
     texture->data_size = CalculateTextureSize(width, height, format);
     texture->valid = TRUE;
-}
-
-ULONG ConvertCyberGfxFormatToZuneFormat(ULONG cybergfx_format) {
-    /* Convert CyberGraphics pixel format to Zune texture format */
-    switch (cybergfx_format) {
-    case 11: /* vHidd_StdPixFmt_ARGB32 */
-        return ZUNE_TEXTURE_FORMAT_ARGB32;
-    case 0: /* RGB24 */
-        return ZUNE_TEXTURE_FORMAT_RGB24;
-    case 2: /* RGB16 */
-        return ZUNE_TEXTURE_FORMAT_RGB16;
-    default:
-        D(bug("ZuneGfx: Unknown CyberGraphics format 0x%08x, defaulting to "
-              "ARGB32\n",
-              cybergfx_format));
-        return ZUNE_TEXTURE_FORMAT_ARGB32;
-    }
 }
 
 /* Bits per pixel for a texture format */
@@ -173,6 +157,16 @@ void FreeTextureData(struct ZuneTexture *texture) {
         FreeVec(texture->pixel_data);
         texture->pixel_data = NULL;
         texture->data_size = 0;
+    }
+
+    /* CyberGraphics may have pre-tiled it, whichever backend owns it */
+    if (texture->tiled_cache_bitmap) {
+        FreeBitMap(texture->tiled_cache_bitmap);
+        texture->tiled_cache_bitmap = NULL;
+    }
+    if (texture->tiled_cache_pixels) {
+        FreeVec(texture->tiled_cache_pixels);
+        texture->tiled_cache_pixels = NULL;
     }
 }
 
@@ -420,20 +414,40 @@ struct ZuneTexture *CreateTextureFromDrawingBoardInternal(
     struct IntZuneGfxBase *base, struct RenderContext *rctx, ULONG flags)
 {
     struct DrawingBoard *board = rctx->target_board;
+    struct ZuneTexture *texture = NULL;
+    ULONG pitch, *pixels;
 
     D(bug("ZuneGfx: CreateTextureFromDrawingBoardInternal(board=%p, flags=0x%08x)\n", board, flags));
 
-    ULONG pitch;
-    APTR pixels = LockDrawingBoardPixelsInternal(rctx, &pitch);
-    if (!pixels) {
+    if (!board || !board->rastport || !CyberGfxBase)
+        return NULL;
+
+    /* Locking brings an FBO's drawing into the bitmap */
+    if (!LockDrawingBoardPixelsInternal(rctx, &pitch)) {
         D(bug("ZuneGfx: Failed to lock DrawingBoard pixels\n"));
         return NULL;
     }
+    UnlockDrawingBoardPixelsInternal(rctx);
 
-    /* Convert CyberGraphics pixel format to Zune texture format */
-    ULONG zune_format = ConvertCyberGfxFormatToZuneFormat(board->pixel_format);
+    /* Read back as ARGB32 (A,R,G,B in memory), whatever the board's format */
+    pixels = AllocVec((ULONG)board->width * board->height * 4, MEMF_ANY);
+    if (!pixels)
+        return NULL;
+    ReadPixelArray(pixels, 0, 0, board->width * 4, board->rastport,
+                   0, 0, board->width, board->height, RECTFMT_ARGB);
 
-    struct ZuneTexture *texture = CreateTextureFromDataInternal(pixels, board->width, board->height, board->depth, zune_format, pitch, flags);
+    /* Only an alpha board has meaningful alpha */
+    if (!(board->flags & ZUNE_DRAWINGBOARD_ALPHA)) {
+        ULONG i, count = (ULONG)board->width * board->height;
+
+        for (i = 0; i < count; i++)
+            pixels[i] |= AROS_BE2LONG(0xff000000);
+        flags &= ~ZUNE_TEXTURE_ALPHA;
+    }
+
+    texture = CreateTextureFromDataInternal(pixels, board->width, board->height, 32,
+                                            ZUNE_TEXTURE_FORMAT_ARGB32, board->width * 4, flags);
+    FreeVec(pixels);
 
     if (texture) {
         ZuneBackend *backend = GetTextureBackend(rctx, texture);
@@ -444,8 +458,6 @@ struct ZuneTexture *CreateTextureFromDrawingBoardInternal(
         }
         AddTextureToList(base, texture);
     }
-
-    UnlockDrawingBoardPixelsInternal(rctx);
 
     D(bug("ZuneGfx: Texture created from DrawingBoard %s (%p)\n", texture ? "successfully" : "failed", texture));
 

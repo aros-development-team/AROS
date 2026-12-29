@@ -434,36 +434,6 @@ void ZuneUnbindRenderContextFromBackend(struct RenderContext *rctx) {
 /* DrawingBoard Backend Management Helper Functions */
 /*****************************************************************************/
 
-BOOL InitializeDrawingBoardBackend(struct DrawingBoard *board,
-                                   ZuneBackend *backend) {
-  if (!board)
-    return FALSE;
-
-  D(bug("InitializeDrawingBoardBackend: Initializing backend %s for "
-        "DrawingBoard %p\n",
-        backend->context->name, board));
-
-  /* Initialize backend-specific DrawingBoard data */
-  if (backend->ops->InitDrawingBoard) {
-    return backend->ops->InitDrawingBoard(board, NULL);
-  }
-
-  return TRUE;
-}
-
-void CleanupDrawingBoardBackend(struct DrawingBoard *board,
-                                struct ZuneBackend *backend) {
-  if (!board)
-    return;
-
-  D(bug("CleanupDrawingBoardBackend: Cleaning up backend for DrawingBoard %p\n",
-        board));
-
-  if (backend && backend->ops->CleanupDrawingBoard) {
-    backend->ops->CleanupDrawingBoard(board);
-  }
-}
-
 /*****************************************************************************/
 /* Built-in Backends */
 /*****************************************************************************/

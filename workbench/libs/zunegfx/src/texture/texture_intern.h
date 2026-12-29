@@ -25,7 +25,6 @@ void InitializeTexture(struct ZuneTexture *texture, UWORD width, UWORD height,
                        UBYTE depth, ULONG format, ULONG flags);
 
 /* Format helpers */
-ULONG ConvertCyberGfxFormatToZuneFormat(ULONG cybergfx_format);
 ULONG GetTextureFormatBPP(ULONG format);
 
 /* List management */

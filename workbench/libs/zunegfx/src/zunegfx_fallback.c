@@ -387,37 +387,6 @@ restore:
   fallback_restore_rastport_state(rast, saved_apen, saved_bpen, saved_dm);
 }
 
-void ZuneFallback_BlitRenderContexts(struct RenderContext *source,
-                                  struct RenderContext *dest, WORD src_x,
-                                  WORD src_y, WORD dest_x, WORD dest_y,
-                                  UWORD width, UWORD height) {
-  if (!source || !dest)
-    return;
-
-  struct RastPort *src_rast = fallback_get_rastport(source);
-  struct RastPort *dst_rast = fallback_get_rastport(dest);
-  if (!src_rast || !dst_rast)
-    return;
-
-  ClipBlit(src_rast, src_x, src_y, dst_rast, dest_x, dest_y, width, height,
-           0xC0);
-}
-
-void ZuneFallback_BlitToScreen(struct RenderContext *source,
-                               struct RastPort *screen_rp, WORD src_x,
-                               WORD src_y, WORD dest_x, WORD dest_y,
-                               UWORD width, UWORD height) {
-  if (!source || !screen_rp)
-    return;
-
-  struct RastPort *src_rast = fallback_get_rastport(source);
-  if (!src_rast)
-    return;
-
-  ClipBlit(src_rast, src_x, src_y, screen_rp, dest_x, dest_y, width, height,
-           0xC0);
-}
-
 void ZuneFallback_DrawTexture(struct RenderContext *rctx,
                               struct ZuneTexture *texture, WORD dest_x,
                               WORD dest_y, UWORD dest_width, UWORD dest_height,

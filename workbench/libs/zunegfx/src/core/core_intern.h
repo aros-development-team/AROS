@@ -33,12 +33,4 @@ struct RenderContext *CreateRenderContextForWindowInternal(
     struct ColorMap *colormap,
     UWORD backend_type);
 
-struct RenderContext *CreateRenderContextInternal(
-    struct IntZuneGfxBase *base,
-    struct ColorMap *colormap,
-    struct RastPort *rastport);
-
-void DestroyRenderContextInternal(struct IntZuneGfxBase *base,
-                                  struct RenderContext *rctx);
-
 #endif /* ZUNEGFX_CORE_INTERN_H */
