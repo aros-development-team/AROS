@@ -49,6 +49,7 @@ def main():
     filehandle.write('\n\n    @{B}Section@{TAB}Location of Programs@{UB}\n\n')
     for section in sections:
         filehandle.write('    @{" %s " LINK "%s"}@{TAB}%s\n' % (section[0], section[0], section[1]))
+    filehandle.write('\n    @{" License " LINK "HELP:LICENSE/MAIN"}\n')
     filehandle.write('@ENDNODE\n\n')
 
     for section in sections:
