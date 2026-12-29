@@ -10,7 +10,8 @@
 
     FUNCTION
         Displays jobs managed by printspool.device, with their title,
-        printer unit, size and state. The list refreshes every second.
+        printer unit, size (rounded up to units of 1024 bytes) and state.
+        The list refreshes every second.
         The spool directory is SPOOL: if present, otherwise T:PrintSpool.
         Select a job to control it:
 
@@ -21,7 +22,8 @@
         Restart - Request a new transfer from the beginning of an active
             job, or release a waiting job.
         Cancel job - Request cancellation of the selected job.
-        Cancel all - Request cancellation of all listed completed spool jobs.
+        Cancel all - Request cancellation of all listed jobs that have
+            finished spooling, across all printer units.
 
         Select Unit 0 through Unit 9 in the Queue control to pause or
         resume that unit's queue. Pause queue and Resume queue act on the
