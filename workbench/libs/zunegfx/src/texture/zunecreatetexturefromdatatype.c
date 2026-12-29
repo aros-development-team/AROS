@@ -15,10 +15,35 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH3(struct ZuneTexture *, ZuneCreateTextureFromDatatype,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
-         AROS_LHA(APTR, dt_object, A1), AROS_LHA(ULONG, flags, D0),
+         AROS_LHA(APTR, dt_object, A1),
+         AROS_LHA(ULONG, flags, D0),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 73, zunegfx)
+
+/*  FUNCTION
+    Creates an ARGB32 texture from a picture datatype object. The object
+    stays the caller's.
+
+INPUTS
+    rctx - RenderContext whose backend holds the texture (may be NULL)
+    dt_object - Picture datatype object
+    flags - ZUNE_TEXTURE_* flags
+
+RESULT
+    New texture, or NULL on failure.
+
+SEE ALSO
+    ZuneCreateTextureFromFile(), ZuneDestroyTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

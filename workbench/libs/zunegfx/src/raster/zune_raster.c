@@ -723,7 +723,7 @@ void ZuneRaster_Shape(const struct ZuneRasterSurface *surface,
 
 #define MAX_CROSSINGS 64    /* edges crossing one row */
 #define MAX_NEAR      32    /* edges near enough to one row to shade it */
-#define STACK_EDGES   32    /* polygons with more edges allocate them */
+#define STACK_EDGES   32    /* more edges or segments are allocated */
 
 struct Edge
 {

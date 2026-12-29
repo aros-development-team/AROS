@@ -35,7 +35,7 @@ struct CybergfxSurface
     ULONG *pixels;
     ULONG pitch;                        /* in pixels */
 
-    /* RastPort: rows bx0..bx1 of band_y.., NULL band if allocation failed */
+    /* RastPort: columns bx0..bx1 of rows band_y..by1, NULL band if allocation failed */
     struct RastPort *rp;
     ULONG *band;
     WORD bx0, bx1, by1;

@@ -1,11 +1,10 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - Pixel Format Conversion Utilities
+    ZuneGfx Library - pixel formats
 
-    This header provides inline functions for packing and unpacking
-    pixels to/from ARGB32 format. All internal pixel operations use
-    ARGB32 as the canonical format.
+    Pixel layouts of locked bitmaps, and conversion between them, native
+    ARGB32 and logical 0xAARRGGBB.
 */
 
 #ifndef CYBERGFX_PIXEL_FORMAT_H
@@ -28,7 +27,7 @@
  */
 static inline ULONG pack_argb32(UBYTE a, UBYTE r, UBYTE g, UBYTE b) {
 #if AROS_BIG_ENDIAN
-    /* Big endian: ULONG 0xAARRGGBB stored as bytes AA RR GG BB — matches PIXFMT_ARGB32 */
+    /* Big endian: ULONG 0xAARRGGBB stored as bytes AA RR GG BB - matches PIXFMT_ARGB32 */
     return (((ULONG)a) << 24) | (((ULONG)r) << 16) | (((ULONG)g) << 8) | ((ULONG)b);
 #else
     /* Little endian: PIXFMT_ARGB32 means memory bytes AA RR GG BB.
@@ -105,8 +104,6 @@ static inline void unpack_argb32_logical(ULONG pixel, UBYTE *a, UBYTE *r, UBYTE 
  * Alpha blends a source pixel over a destination pixel using integer math.
  * Uses the standard Porter-Duff "source over" compositing operation:
  *   out = src * src_alpha + dst * (1 - src_alpha)
- *
- * Uses fixed-point arithmetic (scale to 0-256) for efficient integer blending.
  *
  * Parameters:
  *   dst_pixel: Destination pixel in native ARGB32 format
@@ -365,11 +362,7 @@ static inline ULONG cgx_pixfmt_to_rectfmt(ULONG pixfmt)
 }
 
 
-/**
- * zunegfx_layout_byte_index
- *
- * Memory byte each component occupies, derived from its ULONG shift.
- */
+/* Memory byte a component occupies, from its ULONG shift */
 #if AROS_BIG_ENDIAN
 #define ZUNEGFX_SHIFT_TO_BYTE(sh) ((UBYTE)(3 - ((sh) / 8)))
 #else

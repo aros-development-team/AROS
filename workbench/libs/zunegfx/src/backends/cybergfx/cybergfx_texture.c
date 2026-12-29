@@ -3,8 +3,8 @@
 
     ZuneGfx Library - CyberGraphics Backend Texture Implementation
 
-    This file implements texture operations for the CyberGraphics backend,
-    providing hardware-accelerated texture rendering when possible.
+    Texture upload, scaled and tinted drawing, and tiling through a
+    per-texture pre-tiled cache.
 */
 
 #include <cybergraphx/cybergraphics.h>
@@ -37,9 +37,7 @@
 #define CYBERGFX_MAX_TEXTURE_SIZE 4096
 #define CYBERGFX_MIN_TEXTURE_SIZE 1
 
-/* Pre-tiled cache dimensions.
- * This matches the legacy BackFillInfo system in datatypescache.c.
- * 256x256 is a good balance between memory usage and tiling efficiency. */
+/* Smallest pre-tiled cache, per side */
 #define TILED_CACHE_MAX_WIDTH 256
 #define TILED_CACHE_MAX_HEIGHT 256
 
@@ -194,7 +192,6 @@ void CybergfxCleanupTexture(struct ZuneTexture *texture) {
 
   /* Free backend-specific resources */
   if (texture->backend_handle) {
-    /* Free any CyberGraphics-specific handles here */
     texture->backend_handle = NULL;
   }
 
@@ -270,14 +267,12 @@ static BOOL CybergfxDrawTextureToRastPortFast(struct RenderContext *rctx,
         needs_alpha_blend ? "WritePixelArrayAlpha" : "WritePixelArray", width, height));
 
   if (needs_alpha_blend) {
-    /* Use WritePixelArrayAlpha for textures that need alpha blending.
-     * This is the same highly optimized function used by the legacy code. */
+    /* Blends onto what is there */
     WritePixelArrayAlpha(src_pixels, 0, 0, texture->pitch,
                          rastport, dest_x, dest_y, width, height,
                          0xffffffff);
   } else {
-    /* Use WritePixelArray for fully opaque textures.
-     * Even faster than alpha version since no blending required. */
+    /* Opaque: a plain copy */
     WritePixelArray(src_pixels, 0, 0, texture->pitch,
                     rastport, dest_x, dest_y, width, height,
                     RECTFMT_ARGB);
@@ -307,25 +302,11 @@ void CybergfxDrawTextureToRastPort(struct RenderContext *rctx,
   D(bug("CybergfxDrawTextureToRastPort: scale_x=0x%08X, scale_y=0x%08X\n",
         scale_x, scale_y));
 
-  /*
-   * FAST PATH: Use bulk CyberGraphics operations when possible.
-   *
-   * Conditions for fast path:
-   * 1. No scaling (unity scale: scale_x == 0x10000 && scale_y == 0x10000)
-   * 2. No tinting
-   * 3. ARGB32 format
-   * 4. Rendering directly to RastPort (not DrawingBoard)
-   * 5. No clipping needed (or simple rectangular clip)
-   *
-   * This matches the performance of the legacy dt_put_on_rastport() function.
-   */
+  /* Unscaled, untinted ARGB32 straight to a RastPort: one WritePixelArray(Alpha) */
   BOOL unity_scale = (scale_x == 0x10000 && scale_y == 0x10000 &&
                       dest_width == src_width && dest_height == src_height);
 
-  /* Determine if we need alpha blending:
-   * - If ZUNE_TEXTURE_OPAQUE is set, texture is fully opaque - no blending needed
-   * - If ZUNE_TEXTURE_ALPHA is set but not OPAQUE, need alpha blending
-   * - If neither ALPHA flag is set, texture is opaque - no blending needed */
+  /* Blend unless OPAQUE, or no ALPHA */
   BOOL needs_alpha_blend = (texture->flags & ZUNE_TEXTURE_ALPHA) != 0 &&
                            (texture->flags & ZUNE_TEXTURE_OPAQUE) == 0;
 
@@ -456,7 +437,7 @@ void CybergfxDrawTextureToDrawingBoard(
       BOOL unity_scale = (scale_x == 0x10000 && scale_y == 0x10000 &&
                           dest_width == src_width && dest_height == src_height);
 
-      /* Fast path: the SIMD blit writes native ARGB32, so only for such boards */
+      /* Fast path: unscaled 32-bit texture, whole rows */
       if (unity_scale && bytes_per_pixel == 4 &&
           !ZuneClip_IsComplex(rctx->clip_region)) {
         /* Clip against the board; the fast path writes whole rows, so it
@@ -805,9 +786,8 @@ BOOL CybergfxSupportsTextureFormat(ULONG format) {
 /**
  * CalculateTiledCacheSize
  *
- * Calculates the optimal pre-tiled cache dimensions for a given texture.
- * The cache size is the smallest multiple of texture dimensions that is
- * >= the maximum cache size (256x256), ensuring we can tile efficiently.
+ * Per side, the smallest multiple of the texture that is at least
+ * TILED_CACHE_MAX_*, or the texture itself if it is larger.
  */
 static void CalculateTiledCacheSize(UWORD tex_width, UWORD tex_height,
                                     UWORD *cache_width, UWORD *cache_height) {
@@ -834,15 +814,8 @@ static void CalculateTiledCacheSize(UWORD tex_width, UWORD tex_height,
 /**
  * CreateTiledCache
  *
- * Creates a pre-tiled cache for a texture using the exponential doubling
- * algorithm. This is the same approach used by the legacy CopyTiledBitMap()
- * function in datatypescache.c.
- *
- * We create both:
- * 1. A native BitMap for hardware-accelerated BltBitMap operations
- * 2. An ARGB32 pixel buffer as fallback for DrawingBoard rendering
- *
- * The BitMap path is significantly faster as it uses hardware blitting.
+ * Pre-tiles the texture by doubling, into an ARGB32 buffer and, given a
+ * RastPort, a bitmap friend of it for BltBitMap.
  */
 static BOOL CreateTiledCache(struct ZuneTexture *texture, struct RastPort *friend_rp) {
   UWORD tex_width = texture->width;
@@ -892,8 +865,6 @@ static BOOL CreateTiledCache(struct ZuneTexture *texture, struct RastPort *frien
 
   /*
    * Step 2: Exponential doubling horizontally
-   * Start with one tile width, then double until we fill the cache width.
-   * This is much faster than copying tile-by-tile.
    */
   UWORD filled_width = tex_width;
   while (filled_width < cache_width) {
@@ -929,23 +900,19 @@ static BOOL CreateTiledCache(struct ZuneTexture *texture, struct RastPort *frien
   }
 
   /*
-   * Step 4: Create native BitMap and copy pre-tiled data to it.
-   * This enables hardware-accelerated BltBitMap operations.
-   * We use a friend bitmap from the target RastPort for optimal format.
+   * Step 4: A bitmap friend of the target's, holding the same pixels
    */
   if (friend_rp && friend_rp->BitMap) {
     ULONG depth = GetBitMapAttr(friend_rp->BitMap, BMA_DEPTH);
 
-    /* Allocate bitmap compatible with screen for hardware blitting */
     cache_bitmap = AllocBitMap(cache_width, cache_height, depth,
                                BMF_MINPLANES, friend_rp->BitMap);
 
     if (cache_bitmap) {
-      /* Write pre-tiled ARGB32 pixels to the native bitmap */
       WritePixelArray(cache_pixels, 0, 0, cache_width * sizeof(ULONG),
                       friend_rp, 0, 0, 0, 0, RECTFMT_ARGB);
 
-      /* Actually write to the cache bitmap via a temporary RastPort */
+      /* Fill the cache bitmap */
       struct RastPort temp_rp;
       InitRastPort(&temp_rp);
       temp_rp.BitMap = cache_bitmap;
@@ -1024,14 +991,8 @@ static BOOL EnsureTiledCache(struct ZuneTexture *texture, struct RastPort *frien
 /**
  * RenderTiledCacheToRastPort
  *
- * Renders using the pre-tiled cache. Uses hardware BltBitMap when available,
- * falls back to WritePixelArray otherwise.
- *
- * When using BltBitMap, we use the exponential doubling algorithm from
- * the legacy CopyTiledBitMap() for maximum efficiency:
- * 1. Blit the first cache-sized chunk
- * 2. Exponentially double horizontally
- * 3. Exponentially double vertically
+ * Draws the pre-tiled cache: BltBitMap from the cache bitmap when the texture
+ * is opaque, else WritePixelArray(Alpha) from the pixel buffer.
  */
 static BOOL RenderTiledCacheToRastPort(struct RenderContext *rctx,
                                        struct ZuneTexture *texture,
@@ -1052,14 +1013,6 @@ static BOOL RenderTiledCacheToRastPort(struct RenderContext *rctx,
         dest_x, dest_y, dest_width, dest_height, cache_width, cache_height,
         cache_bitmap, needs_alpha_blend));
 
-  /*
-   * FAST PATH: Use hardware BltBitMap with exponential doubling.
-   * This is only possible when:
-   * 1. We have a native BitMap cache
-   * 2. The texture is fully opaque (no alpha blending needed)
-   *
-   * This matches the legacy CopyTiledBitMap() performance.
-   */
   /* A layer offsets and clips, and copying from what it drew can pick up
    * pixels it left out: there the cache goes down tile by tile */
   if (cache_bitmap && !needs_alpha_blend && rastport->Layer) {
@@ -1073,6 +1026,7 @@ static BOOL RenderTiledCacheToRastPort(struct RenderContext *rctx,
     return TRUE;
   }
 
+  /* No layer: blit one cache, then double across and down */
   if (cache_bitmap && !needs_alpha_blend && rastport->BitMap) {
     struct BitMap *dest_bitmap = rastport->BitMap;
     UWORD first_width, first_height;
@@ -1148,8 +1102,7 @@ static BOOL RenderTiledCacheToRastPort(struct RenderContext *rctx,
 /**
  * RenderTiledCacheToDrawingBoard
  *
- * Renders using the pre-tiled cache directly to a locked DrawingBoard.
- * Uses memory copy operations for maximum speed.
+ * Draws the pre-tiled cache into a locked DrawingBoard.
  */
 static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
                                            struct ZuneTexture *texture,
@@ -1223,15 +1176,13 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
 }
 
 /*****************************************************************************/
-/* Legacy Tiled Rendering (fallback without cache) */
+/* Tiled Rendering without the Cache */
 /*****************************************************************************/
 
 /**
  * CybergfxDrawTextureTiledToDrawingBoard
  *
- * Optimized tiled texture rendering directly to a locked DrawingBoard.
- * This function tiles an ARGB32 texture using direct memory access,
- * which is the fastest possible approach.
+ * Tiles an ARGB32 texture straight into a locked DrawingBoard.
  *
  * Returns TRUE if successful, FALSE if fallback needed.
  */
@@ -1245,8 +1196,6 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
   if (!board || !board->pixels_locked)
     return FALSE;
 
-  /* Only handle ARGB32 pixel formats */
-
   /* Only handle ARGB32 textures */
   if (texture->format != ZUNE_TEXTURE_FORMAT_ARGB32)
     return FALSE;
@@ -1254,10 +1203,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
   UWORD tex_width = texture->width;
   UWORD tex_height = texture->height;
 
-  /* Determine if we need alpha blending:
-   * - If ZUNE_TEXTURE_OPAQUE is set, texture is fully opaque - use fast copy
-   * - If ZUNE_TEXTURE_ALPHA is set but not OPAQUE, need alpha blending
-   * - If neither ALPHA flag is set, texture is opaque - use fast copy */
+  /* Blend unless OPAQUE, or no ALPHA */
   BOOL needs_alpha_blend = (texture->flags & ZUNE_TEXTURE_ALPHA) != 0 &&
                            (texture->flags & ZUNE_TEXTURE_OPAQUE) == 0;
 
@@ -1307,7 +1253,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
         dx += copy_width;
       }
     } else {
-      /* Opaque path - direct memory copy, much faster */
+      /* Opaque path - direct memory copy */
       UWORD dx = 0;
       while (dx < dest_width) {
         UWORD src_x = dx % tex_width;
@@ -1328,10 +1274,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
 /**
  * CybergfxDrawTextureTiledToRastPort
  *
- * Optimized tiled texture rendering using bulk WritePixelArray operations.
- * This function tiles an ARGB32 texture across the destination area using
- * row-by-row WritePixelArray calls, which is much faster than drawing
- * individual tiles through the generic DrawTexture path.
+ * Tiles an ARGB32 texture into a RastPort, one WritePixelArray per row.
  *
  * Returns TRUE if successful, FALSE if fallback to slow path needed.
  */
@@ -1352,10 +1295,7 @@ static BOOL CybergfxDrawTextureTiledToRastPort(struct RenderContext *rctx,
   UWORD tex_width = texture->width;
   UWORD tex_height = texture->height;
 
-  /* Determine if we need alpha blending:
-   * - If ZUNE_TEXTURE_OPAQUE is set, texture is fully opaque - use WritePixelArray
-   * - If ZUNE_TEXTURE_ALPHA is set but not OPAQUE, need WritePixelArrayAlpha
-   * - If neither ALPHA flag is set, texture is opaque - use WritePixelArray */
+  /* Blend unless OPAQUE, or no ALPHA */
   BOOL needs_alpha_blend = (texture->flags & ZUNE_TEXTURE_ALPHA) != 0 &&
                            (texture->flags & ZUNE_TEXTURE_OPAQUE) == 0;
 
@@ -1412,26 +1352,6 @@ static BOOL CybergfxDrawTextureTiledToRastPort(struct RenderContext *rctx,
   return TRUE;
 }
 
-/**
- * CybergfxDrawTextureTiledFast
- *
- * Optimized tiled texture rendering using per-texture pre-tiled cache.
- *
- * This function implements the same caching strategy as the legacy
- * dt_put_on_rastport_tiled() function in datatypescache.c:
- *
- * 1. On first call, creates a 256x256 pre-tiled cache for the texture
- * 2. Uses the cache for all subsequent tiled renders
- * 3. The cache persists for the lifetime of the texture
- *
- * This is much more efficient than per-window caching because:
- * - Cache is created once per texture, not once per window
- * - Cache is smaller (256x256 vs full window size)
- * - Cache is reused across all windows using the same texture
- * - No cache invalidation needed when drawing different areas
- *
- * Returns TRUE if successful, FALSE if fallback to slow path needed.
- */
 /* Backend entry for tiling. The pre-tiled cache repeats the whole texture,
  * untinted; anything else is left to the library's DrawTexture loop. */
 BOOL CybergfxDrawTextureTiled(struct RenderContext *rctx, struct ZuneTexture *texture,
@@ -1444,6 +1364,10 @@ BOOL CybergfxDrawTextureTiled(struct RenderContext *rctx, struct ZuneTexture *te
   return CybergfxDrawTextureTiledFast(rctx, texture, dest_x, dest_y, dest_width, dest_height);
 }
 
+/*
+ * Tiles the whole texture through its pre-tiled cache, built on first use
+ * and kept for the texture's lifetime. FALSE if the caller must tile.
+ */
 BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
                                   struct ZuneTexture *texture,
                                   WORD dest_x, WORD dest_y,
@@ -1461,7 +1385,7 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
   if (texture->format != ZUNE_TEXTURE_FORMAT_ARGB32)
     return FALSE;
 
-  /* Don't bother with tiny textures or destinations */
+  /* Empty texture or destination */
   if (texture->width == 0 || texture->height == 0 ||
       dest_width == 0 || dest_height == 0)
     return FALSE;
@@ -1476,16 +1400,7 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
   if (!friend_rp && rctx->target_board)
     friend_rp = rctx->target_board->rastport;
 
-  /*
-   * FAST PATH: Use pre-tiled cache if available or can be created.
-   *
-   * The cache includes:
-   * 1. A native BitMap (for hardware BltBitMap - fastest)
-   * 2. An ARGB32 pixel buffer (for software fallback)
-   *
-   * The BitMap is allocated as a friend of the target RastPort's bitmap
-   * for optimal hardware compatibility.
-   */
+  /* The pre-tiled cache, if the texture is small enough to have one */
   if (EnsureTiledCache(texture, friend_rp)) {
     /* We have a pre-tiled cache - use it */
 
@@ -1524,10 +1439,7 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
     }
   }
 
-  /*
-   * FALLBACK: No cache available (texture too large or non-ARGB32).
-   * Use direct tiling without cache.
-   */
+  /* No cache (texture already 256x256 or more) or the cached path failed */
 
   /* Try DrawingBoard path first (fastest when locked) */
   if (rctx->target_board && rctx->target_board->pixels_locked) {

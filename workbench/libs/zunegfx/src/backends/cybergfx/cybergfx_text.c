@@ -5,7 +5,7 @@
 
     Implements text drawing via the standard AROS graphics.library Text()
     function. This supports both bitmap fonts and TrueType/antialiased fonts
-    transparently — Text() automatically detects CT_ANTIALIAS ColorTextFont
+    transparently: Text() automatically detects CT_ANTIALIAS ColorTextFont
     and uses alpha-blended rendering when bitmap depth >= 15.
 */
 

@@ -6,9 +6,7 @@
 
     ZuneGfx Library - Public API Header
 
-    A modern, clean rendering library for AROS with unified target system
-    and consistent naming conventions. Supports both immediate mode rendering
-    to screens and buffered rendering to off-screen surfaces.
+    2D shapes, text and textures on CyberGraphics or OpenGL.
 */
 
 #include "graphics/gfx.h"
@@ -49,10 +47,10 @@
 /*****************************************************************************/
 
 #define BACKEND_BEST_AVAILABLE 0
-#define BACKEND_SOFTWARE 1
+#define BACKEND_SOFTWARE 1 /* no backend (internal) */
 #define BACKEND_CYBERGFX 2
 #define BACKEND_OPENGL 3
-#define BACKEND_COUNT 3 /* real backends, not counting BEST_AVAILABLE */
+#define BACKEND_COUNT 3 /* highest backend type */
 
 /*****************************************************************************/
 /* Color System */
@@ -90,7 +88,7 @@
 
 #define ZUNE_DRAWINGBOARD_HARDWARE                                             \
   (1 << 0) /* Use hardware acceleration if available */
-#define ZUNE_DRAWINGBOARD_ALPHA (1 << 1)  /* Support alpha blending */
+#define ZUNE_DRAWINGBOARD_ALPHA (1 << 1)  /* 32-bit board that keeps alpha */
 #define ZUNE_DRAWINGBOARD_LINEARMEM                                            \
   (1 << 4) /* Force linear memory for direct pixel access (no friend bitmap) */
 
@@ -119,7 +117,7 @@
 #define ZUNE_TAG_BASE       (TAG_USER + 0x00060000)
 
 /* RenderContext creation tags (ZuneCreateRenderContextA) */
-#define ZUNE_RenderContext_Window       (ZUNE_TAG_BASE + 1)   /* struct Window *     (required) */
+#define ZUNE_RenderContext_Window       (ZUNE_TAG_BASE + 1)   /* struct Window *     (or RastPort) */
 #define ZUNE_RenderContext_ColorMap     (ZUNE_TAG_BASE + 2)   /* struct ColorMap *   (required) */
 #define ZUNE_RenderContext_Backend      (ZUNE_TAG_BASE + 3)   /* UWORD backend type  (default: BACKEND_BEST_AVAILABLE) */
 #define ZUNE_RenderContext_RastPort     (ZUNE_TAG_BASE + 4)   /* struct RastPort *   (instead of Window) */
@@ -139,7 +137,7 @@
 #define ZUNE_Texture_Flags             (ZUNE_TAG_BASE + 37)   /* ULONG               (default: 0) */
 #define ZUNE_Texture_Data              (ZUNE_TAG_BASE + 38)   /* APTR pixel data     (optional) */
 #define ZUNE_Texture_Pitch             (ZUNE_TAG_BASE + 39)   /* ULONG bytes/row     (required if Data) */
-#define ZUNE_Texture_SourceDrawingBoard (ZUNE_TAG_BASE + 40)  /* BOOL - capture the context's target board */
+#define ZUNE_Texture_SourceDrawingBoard (ZUNE_TAG_BASE + 40)  /* BOOL - capture the target board (needs RenderContext) */
 #define ZUNE_Texture_SourceDatatype    (ZUNE_TAG_BASE + 41)   /* APTR dt_object      (optional) */
 #define ZUNE_Texture_SourceFile        (ZUNE_TAG_BASE + 42)   /* CONST_STRPTR        (optional) */
 
@@ -179,6 +177,7 @@ enum ZuneBrushWrapMode {
   ZUNE_BRUSH_WRAP_MIRROR
 };
 
+/* Reserved, not used: sampling is always nearest */
 enum ZuneBrushFilterMode {
   ZUNE_BRUSH_FILTER_NEAREST = 0,
   ZUNE_BRUSH_FILTER_LINEAR
@@ -205,7 +204,7 @@ struct ZuneBrush {
       struct ZuneRect source;
       enum ZuneBrushWrapMode wrap_u;
       enum ZuneBrushWrapMode wrap_v;
-      enum ZuneBrushFilterMode filter;
+      enum ZuneBrushFilterMode filter;  /* reserved, not used */
       ULONG tint;                       /* 0 = untinted */
     } texture;
     struct {
@@ -222,7 +221,7 @@ struct ZuneBrush {
     } radial;
     struct {
       LONG pen;         /* Pen index as understood by the target RastPort */
-      BOOL release_pen; /* TRUE if ZuneGfx should release the pen */
+      BOOL release_pen; /* reserved, not used */
       ULONG reserved;   /* Reserved for future use */
     } pen;
     struct {
@@ -383,7 +382,7 @@ void ZuneRetainTexture(struct ZuneTexture *texture);
  * to the window and picks the best backend when backend_type is
  * BACKEND_BEST_AVAILABLE (OpenGL if present, otherwise CyberGraphics).
  *
- * The window reference is required for OpenGL to create a GL context.
+ * OpenGL needs a window to present into.
  */
 struct RenderContext *ZuneCreateRenderContextForWindow(struct Window *window,
                                              struct ColorMap *colormap,
@@ -392,8 +391,8 @@ struct RenderContext *ZuneCreateRenderContextForWindow(struct Window *window,
 /*
  * ZuneCreateDrawingBoardForRenderContext - Create DrawingBoard bound to a RenderContext
  *
- * The DrawingBoard always has a BitMap for legacy compatibility (SetAPen, etc).
- * If OpenGL is active, an FBO is also created for accelerated rendering.
+ * A board always has a BitMap; with OpenGL it also gets an FBO when first
+ * targeted.
  */
 struct DrawingBoard *ZuneCreateDrawingBoardForRenderContext(struct RenderContext *rctx,
                                                      UWORD width, UWORD height, ULONG flags);
@@ -408,7 +407,7 @@ void ZuneClearRenderContext(struct RenderContext *rctx, ULONG color);
 /*
  * ZuneSetTarget - Switch render target
  *
- * board = NULL: Render to window's RastPort
+ * board = NULL: Render to the window's or the context's RastPort
  * board != NULL: Render to DrawingBoard
  *
  * For OpenGL: Uses glBindFramebuffer() for fast switching
@@ -427,17 +426,14 @@ void ZuneClearDrawingBoard(struct RenderContext *rctx, ULONG color);
  * ZuneDrawCircle() and ZuneDrawEllipse() above. */
 
 /*
- * A line is a pure stroke: it reads stroke_color, stroke_width and the flags
- * from the style, so width and antialiasing are fields rather than separate
- * entry points.
+ * A line is a pure stroke: it reads stroke_color or stroke, stroke_width,
+ * clip and the flags from the style.
  */
 void ZuneDrawLine(struct RenderContext *rctx, struct ZunePoint *start,
                   struct ZunePoint *end, const struct ZuneShapeStyle *style);
 
 /* Single pixel */
 void ZuneDrawPixel(struct RenderContext *rctx, struct ZunePoint *point, ULONG color);
-
-/* Antialiasing is a per-call style flag: ZUNE_SHAPE_ANTIALIAS. */
 
 /*****************************************************************************/
 /* Direct Pixel Access */
@@ -467,9 +463,9 @@ ULONG ZuneGetBatchCount(struct RenderContext *rctx);
  *
  * Handles all combinations:
  * - DrawingBoard to DrawingBoard
- * - DrawingBoard to screen RastPort
- * - Screen RastPort to DrawingBoard
- * - Screen RastPort to screen RastPort
+ * - DrawingBoard to window (or context RastPort)
+ * - Window to DrawingBoard
+ * - Window to window
  *
  * Which combination you get follows from each context's current target, so
  * call ZuneSetTarget() on both before blitting. Flushes any pending batch
@@ -481,7 +477,8 @@ void ZuneBlit(struct RenderContext *src_rctx, struct RenderContext *dst_rctx,
               UWORD width, UWORD height);
 
 /*
- * ZunePresent - Show a rectangle of what was drawn in the window
+ * ZunePresent - Show a rectangle of what was drawn in the window (or the
+ * context's RastPort)
  *
  * The only call that makes drawing visible: OpenGL draws into its own
  * buffer (a board's FBO, or the window's canvas) and nothing reaches the
@@ -628,7 +625,8 @@ void ZuneDrawText(struct RenderContext *rctx, struct ZunePoint *position,
  * ZuneDrawPolyline - Connected line segments through a series of points
  *
  * Draws points[0] to points[1] to ... to points[count-1], count >= 2.
- * Strokes, so it reads stroke_color, stroke_width and the flags.
+ * Strokes, so it reads stroke_color or stroke, stroke_width, clip and the
+ * flags.
  */
 void ZuneDrawPolyline(struct RenderContext *rctx, struct ZunePoint *points,
                       UWORD count, const struct ZuneShapeStyle *style);

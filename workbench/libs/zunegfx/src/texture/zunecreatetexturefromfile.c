@@ -19,11 +19,34 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH3(struct ZuneTexture *, ZuneCreateTextureFromFile,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(CONST_STRPTR, filename, A1),
          AROS_LHA(ULONG, flags, D0),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 74, zunegfx)
+
+/*  FUNCTION
+    Loads a picture through datatypes into an ARGB32 texture.
+
+INPUTS
+    rctx - RenderContext whose backend holds the texture (may be NULL)
+    filename - Picture file
+    flags - ZUNE_TEXTURE_* flags
+
+RESULT
+    New texture, or NULL on failure.
+
+SEE ALSO
+    ZuneCreateTextureFromDatatype(), ZuneDestroyTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 
@@ -45,7 +68,7 @@ AROS_LH3(struct ZuneTexture *, ZuneCreateTextureFromFile,
     oldwindowptr = myproc->pr_WindowPtr;
     myproc->pr_WindowPtr = (APTR)-1;
 
-    /* Load the image via DataTypes - match working legacy code from datatypescache.c */
+    /* Load the image via DataTypes */
     dt_obj = NewDTObject((APTR)filename,
         DTA_SourceType,     DTST_FILE,
         DTA_GroupID,        GID_PICTURE,

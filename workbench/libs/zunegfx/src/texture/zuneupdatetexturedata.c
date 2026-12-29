@@ -15,12 +15,36 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH4(BOOL, ZuneUpdateTextureData,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(struct ZuneTexture *, texture, A1),
          AROS_LHA(APTR, data, A2),
          AROS_LHA(struct ZuneRect *, rect, A3),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 77, zunegfx)
+
+/*  FUNCTION
+    Copies pixel data into a rectangle of a texture.
+
+INPUTS
+    rctx - RenderContext the texture was created with (may be NULL)
+    texture - Texture to update
+    data - Pixels in the texture's format, rows of rect->width pixels
+    rect - Rectangle inside the texture
+
+RESULT
+    TRUE on success, FALSE on failure.
+
+SEE ALSO
+    ZuneCreateTextureFromData()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

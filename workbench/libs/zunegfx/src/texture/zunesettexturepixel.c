@@ -21,12 +21,36 @@
 #endif
 
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH4(void, ZuneSetTexturePixel,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(struct ZuneTexture *, texture, A1),
          AROS_LHA(struct ZunePoint *, point, A2),
          AROS_LHA(ULONG, color, D0),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 81, zunegfx)
+
+/*  FUNCTION
+    Writes one pixel of a texture.
+
+INPUTS
+    rctx - RenderContext the texture was created with (may be NULL)
+    texture - Texture to write
+    point - Pixel position
+    color - 0xAARRGGBB
+
+RESULT
+    None
+
+SEE ALSO
+    ZuneGetTexturePixel(), ZuneLockTexturePixels()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

@@ -28,8 +28,8 @@ AROS_LH2(void, ZuneDestroyDrawingBoard,
          struct Library *, ZuneGfxBase, 11, zunegfx)
 
 /*  FUNCTION
-    Destroys a DrawingBoard and frees all associated resources including
-    the bitmap, pixel buffers, and any locked memory.
+    Destroys a DrawingBoard and frees its bitmap and FBO. Unlock its pixels
+    first.
 
 INPUTS
     rctx    - RenderContext associated with the DrawingBoard
@@ -43,7 +43,7 @@ NOTES
     It is safe to pass NULL board to this function.
 
 SEE ALSO
-    CreateDrawingBoard()
+    ZuneCreateDrawingBoardForRenderContext()
 
 *****************************************************************************/
 {

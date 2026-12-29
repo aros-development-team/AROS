@@ -34,8 +34,10 @@ AROS_LH1(struct RenderContext *, ZuneCreateRenderContextA,
 
 INPUTS
     tags - TagItem list with the following tags:
-        ZUNE_RenderContext_Window   (struct Window *)  - Required, unless
-        ZUNE_RenderContext_RastPort (struct RastPort *) - drawn into instead
+        ZUNE_RenderContext_Window   (struct Window *)   - Draw into this window, or
+        ZUNE_RenderContext_RastPort (struct RastPort *) - draw into this RastPort
+            (no window; OpenGL falls back to CyberGraphics). Window wins if
+            both are given.
         ZUNE_RenderContext_ColorMap (struct ColorMap *) - Required
         ZUNE_RenderContext_Backend  (UWORD)             - Default: BACKEND_BEST_AVAILABLE
 

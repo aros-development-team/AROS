@@ -14,9 +14,32 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH2(struct ZuneTexture *, ZuneCreateTextureFromDrawingBoard,
-         AROS_LHA(struct RenderContext *, rctx, A0), AROS_LHA(ULONG, flags, D0),
+
+         /*  SYNOPSIS */
+         AROS_LHA(struct RenderContext *, rctx, A0),
+         AROS_LHA(ULONG, flags, D0),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 72, zunegfx)
+
+/*  FUNCTION
+    Creates a texture from a copy of the RenderContext's target board.
+
+INPUTS
+    rctx - RenderContext with a DrawingBoard target
+    flags - ZUNE_TEXTURE_* flags
+
+RESULT
+    New texture, or NULL on failure.
+
+SEE ALSO
+    ZuneCreateTexture(), ZuneDestroyTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

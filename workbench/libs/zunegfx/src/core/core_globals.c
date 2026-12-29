@@ -44,8 +44,7 @@ BOOL DetectLibraries(void) {
     D(bug("ZuneGfx: CyberGraphics library v%ld.%ld available\n",
           (long)CyberGfxBase->lib_Version, (long)CyberGfxBase->lib_Revision));
   } else {
-    D(bug("ZuneGfx: CyberGraphics library not available, using "
-          "graphics.library\n"));
+    D(bug("ZuneGfx: CyberGraphics library not available\n"));
   }
 
   /* gl.library is opened by the OpenGL backend at first use */
@@ -114,11 +113,11 @@ void CleanupZuneGfx(struct IntZuneGfxBase *base) {
   if (!base)
     return;
 
-  /* Backends first: GL cleans up on the pre-init window */
+  /* Backends first: GL cleans up on the pre-init layer */
   ZuneCleanupBackends();
 
-  /* Cleanup pre-init resources (window/screen for shader compilation),
-     then the process that owned the GL context */
+  /* Pre-init layer, bitmap and screen lock, then the process that owned
+     the GL context */
   {
     extern void OpenGL_CleanupPreInit(void);
     extern void OpenGL_StopOwner(void);
@@ -137,8 +136,7 @@ void CleanupZuneGfx(struct IntZuneGfxBase *base) {
     CyberGfxBase = NULL;
   }
 
-  /* Note: graphics.library (GfxBase) is opened by system startup and
-     should not be closed by us */
+  /* GfxBase is opened and closed by autoinit */
 
   D(bug("ZuneGfx: Library cleanup completed\n"));
   EXIT_FUNCTION("CleanupZuneGfx");
@@ -228,7 +226,7 @@ void AddRenderContextToList(struct IntZuneGfxBase *base,
 
   ObtainSemaphore(&base->lock);
   AddTail((struct List *)&base->renderports,
-          &rctx->node); /* Using draw_color field as Node */
+          &rctx->node);
   ReleaseSemaphore(&base->lock);
 }
 
@@ -238,7 +236,7 @@ void RemoveRenderContextFromList(struct IntZuneGfxBase *base,
     return;
 
   ObtainSemaphore(&base->lock);
-  Remove(&rctx->node); /* Using draw_color field as Node */
+  Remove(&rctx->node);
   ReleaseSemaphore(&base->lock);
 }
 
@@ -281,12 +279,12 @@ struct RenderContext *CreateRenderContextForWindowInternal(
 
   InitializeRenderContext(rctx);
 
-  /* Set window binding - this is key for OpenGL context creation */
+  /* NULL for a RastPort context; OpenGL needs a window */
   rctx->window = window;
   rctx->rastport = rastport;
   rctx->target_rastport = rastport;
   rctx->colormap = colormap;
-  rctx->target_board = NULL;  /* Initially rendering to window */
+  rctx->target_board = NULL;  /* Window or RastPort, not a board */
 
   /* Allocate per-RenderContext caches */
   rctx->color_cache = AllocVec(sizeof(struct ColorCache), MEMF_CLEAR | MEMF_PUBLIC);
@@ -385,7 +383,7 @@ struct RenderContext *CreateRenderContextInternal(struct IntZuneGfxBase *base,
   /* Set target information */
   rctx->target_rastport = rastport;
   rctx->colormap = colormap;
-  rctx->target_board = NULL; /* Screen rendering */
+  rctx->target_board = NULL; /* RastPort, not a board */
 
   /* Allocate per-RenderContext caches */
   rctx->color_cache = AllocVec(sizeof(struct ColorCache), MEMF_CLEAR | MEMF_PUBLIC);
@@ -401,7 +399,7 @@ struct RenderContext *CreateRenderContextInternal(struct IntZuneGfxBase *base,
   /* Detect and initialize backend */
   ZuneBackend *backend = ZuneFindBestBackend(rctx);
   if (backend && ZuneBindRenderContextToBackend(rctx, backend)) {
-    /* Determine pixel format from ColorMap */
+    /* Pixel format from the target BitMap */
     if (colormap && backend->ops && backend->ops->GetPixelFormat) {
       rctx->pixel_format = backend->ops->GetPixelFormat(rctx->target_rastport->BitMap);
     }

@@ -36,7 +36,8 @@ INPUTS
     rctx   - RenderContext
     points - Array of ZunePoint structures
     count  - Number of points (must be >= 2)
-    color  - Line color in ARGB format
+    style  - stroke colour or brush, stroke_width (0 = 1), clip and
+             ZUNE_SHAPE_ANTIALIAS
 
 RESULT
     None

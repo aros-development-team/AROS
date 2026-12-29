@@ -1,14 +1,14 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - SIMD Implementation
+    ZuneGfx Library - SIMD helpers
 
-    This file implements SIMD-accelerated operations for anti-aliased rendering.
+    Texture blits and blends for SSE2, AVX2 and NEON, with scalar fallbacks.
 */
 #define DEBUG 0
 #include <aros/debug.h>
 
-#include "cybergfx_antialiasing.h"
+#include "../../zunegfx_intern.h"
 #include "cybergfx_pixel_format.h"
 #include "cybergfx_simd.h"
 #include <math.h>
@@ -81,7 +81,7 @@ cybergfx_simd_level cybergfx_get_simd_level(void) {
 }
 
 /*****************************************************************************/
-/* Scalar implementations                                                     */
+/* SSE2 implementations                                                      */
 /*****************************************************************************/
 
 #if defined(__SSE2__)
@@ -99,10 +99,6 @@ static inline __m128i cybergfx_tint_argb32_sse2(__m128i pixels,
   return _mm_packus_epi16(lo, hi);
 }
 #endif
-
-/*****************************************************************************/
-/* SSE2 implementations                                                      */
-/*****************************************************************************/
 
 #if defined(__SSE2__)
 static inline __m128 cybergfx_clamp_ps(__m128 v, __m128 lo, __m128 hi) {
@@ -141,23 +137,11 @@ cybergfx_tint_argb32_avx2(__m256i pixels, __m256i tint16) {
 
 #endif /* CYBERGFX_CAN_BUILD_AVX2 */
 
-/*****************************************************************************/
-/* NEON implementations                                                      */
-/*****************************************************************************/
-
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #endif /* __ARM_NEON */
 
-/*****************************************************************************/
-/* Blending helpers                                                          */
-/*****************************************************************************/
-
 #if defined(__SSE2__)
 #endif /* __SSE2__ */
-
-/*****************************************************************************/
-/* Dispatch helpers                                                          */
-/*****************************************************************************/
 
 /*****************************************************************************/
 /* Texture SIMD helpers                                                      */
@@ -640,9 +624,6 @@ static void cybergfx_blend_argb32_batch4_neon(ULONG dst[4], const ULONG src[4],
   /* Compute inverse alpha (255 - alpha) */
   uint8x16_t vinv_alpha = vsubq_u8(vdupq_n_u8(255), valpha);
 
-  /* Blend using: result = (src * alpha + dst * inv_alpha + 128) >> 8
-   * We use the NEON vmull for 8x16->16 multiplication */
-
   /* Split into low and high halves for 16-bit math */
   uint8x8_t src_lo = vget_low_u8(vsrc);
   uint8x8_t src_hi = vget_high_u8(vsrc);
@@ -732,7 +713,7 @@ void cybergfx_blend_argb32_batch8(ULONG dst[8], const ULONG src[8],
     cybergfx_blend_argb32_batch4(dst + 4, src + 4, dl);
 }
 
-/* Row blending - process entire scanlines efficiently */
+/* Row blending */
 void cybergfx_blend_argb32_row(ULONG *dst, const ULONG *src, LONG count,
                                const struct ZunePixelLayout *dl) {
     LONG i = 0;

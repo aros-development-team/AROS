@@ -35,14 +35,13 @@ AROS_LH2(BOOL, ZuneSetClipRegion,
 
 INPUTS
     rctx - RenderContext to set clipping for
-    region - Clipping region to be installed
+    region - Clipping region, in target coordinates
 
 RESULT
-    None
+    TRUE on success, FALSE on failure.
 
 NOTES
-    All subsequent drawing operations will be clipped to this region.
-    The region defines the area where drawing is allowed.
+    A copy of the region is installed; it replaces any earlier one.
 
 SEE ALSO
     ZuneClearClipRegion(), ZuneCombineRegions()

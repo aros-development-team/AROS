@@ -3,9 +3,8 @@
 
     ZuneGfx Library - Unified shape and texture drawing
 
-    The backend already takes fill, border, corner radius and antialiasing in
-    one call per geometry, so these entry points are all the public surface
-    shape drawing needs.
+    One call per shape; the style carries fill, border, radius and
+    antialiasing.
 */
 
 #include <aros/libcall.h>
@@ -19,11 +18,36 @@
 #include "../backends/backend_interface.h"
 #include "../zunegfx_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH3(void, ZuneDrawRect,
+
+/*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(const struct ZuneRect *, rect, A1),
          AROS_LHA(const struct ZuneShapeStyle *, style, A2),
+
+/*  LOCATION */
          struct Library *, ZuneGfxBase, 130, zunegfx)
+
+/*  FUNCTION
+    Draws a rectangle, optionally with rounded corners, filled with
+    style->fill and bordered by a stroke of stroke_width.
+
+INPUTS
+    rctx  - RenderContext
+    rect  - Position and size; nothing is drawn if either side is 0
+    style - fill, stroke_color or stroke, stroke_width (0 = no border),
+            corner_radius, clip and ZUNE_SHAPE_ANTIALIAS
+
+RESULT
+    None
+
+SEE ALSO
+    ZuneDrawCircle(), ZuneDrawEllipse()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 
@@ -61,12 +85,38 @@ AROS_LH3(void, ZuneDrawRect,
     AROS_LIBFUNC_EXIT
 }
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH4(void, ZuneDrawCircle,
+
+/*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(const struct ZunePoint *, center, A1),
          AROS_LHA(UWORD, radius, D0),
          AROS_LHA(const struct ZuneShapeStyle *, style, A2),
+
+/*  LOCATION */
          struct Library *, ZuneGfxBase, 131, zunegfx)
+
+/*  FUNCTION
+    Draws a circle filled with style->fill and bordered by a stroke of
+    stroke_width.
+
+INPUTS
+    rctx   - RenderContext
+    center - Centre of the circle
+    radius - Radius in pixels; 0 draws nothing
+    style  - fill, stroke_color or stroke, stroke_width (0 = no border),
+             clip and ZUNE_SHAPE_ANTIALIAS
+
+RESULT
+    None
+
+SEE ALSO
+    ZuneDrawRect(), ZuneDrawEllipse()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 
@@ -101,11 +151,36 @@ AROS_LH4(void, ZuneDrawCircle,
     AROS_LIBFUNC_EXIT
 }
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH3(void, ZuneDrawEllipse,
+
+/*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(const struct ZuneRect *, rect, A1),
          AROS_LHA(const struct ZuneShapeStyle *, style, A2),
+
+/*  LOCATION */
          struct Library *, ZuneGfxBase, 133, zunegfx)
+
+/*  FUNCTION
+    Draws the ellipse filling rect, filled with style->fill and bordered by
+    a stroke of stroke_width.
+
+INPUTS
+    rctx  - RenderContext
+    rect  - Bounding box; nothing is drawn if either side is 0
+    style - fill, stroke_color or stroke, stroke_width (0 = no border),
+            clip and ZUNE_SHAPE_ANTIALIAS
+
+RESULT
+    None
+
+SEE ALSO
+    ZuneDrawRect(), ZuneDrawCircle()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 
@@ -136,12 +211,35 @@ AROS_LH3(void, ZuneDrawEllipse,
     AROS_LIBFUNC_EXIT
 }
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH4(void, ZuneDrawTextureStyled,
+
+/*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(struct ZuneTexture *, texture, A1),
          AROS_LHA(const struct ZuneRect *, dest, A2),
          AROS_LHA(const struct ZuneTextureStyle *, style, A3),
+
+/*  LOCATION */
          struct Library *, ZuneGfxBase, 132, zunegfx)
+
+/*  FUNCTION
+    Draws a texture, or part of it, into dest: scaled, or tiled with
+    ZUNE_TEXTURE_TILE, optionally tinted, rounded and clipped.
+
+INPUTS
+    rctx    - RenderContext
+    texture - Texture to draw
+    dest    - Destination; a width or height of 0 takes the source's
+    style   - source rectangle, tint, corner_radius, clip and flags
+              (ZUNE_TEXTURE_TILE, ZUNE_TEXTURE_ANTIALIAS); may be NULL
+
+RESULT
+    None
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

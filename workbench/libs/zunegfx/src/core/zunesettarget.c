@@ -29,12 +29,13 @@ AROS_LH2(BOOL, ZuneSetTarget,
 /*  FUNCTION
     Switch the render target of a RenderContext.
 
-    board = NULL: Render to the window's RastPort
+    board = NULL: Render to the window's RastPort, or the RastPort the
+                  context was made for
     board != NULL: Render to the DrawingBoard
 
 INPUTS
     rctx - RenderContext to modify
-    board - Target DrawingBoard, or NULL for window
+    board - Target DrawingBoard, or NULL for the window or RastPort
 
 RESULT
     TRUE if target was switched successfully, FALSE otherwise.

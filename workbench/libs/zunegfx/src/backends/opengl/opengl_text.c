@@ -4,10 +4,10 @@
     ZuneGfx Library - OpenGL Backend Text Rendering
 
     Implements text drawing via a glyph texture atlas approach:
-    - On ZuneSetFont: Build a GL texture atlas containing all glyphs
-    - On ZuneDrawText: Draw textured quads from the atlas
+    - An atlas per TextFont, built at its first draw and cached
+    - Text is drawn as textured quads from the atlas
     - Supports both bitmap (1-bit) and antialiased (8-bit) fonts
-    - Atlas is cached per TextFont* for efficient font switching
+    Also polygon fill, through the rasteriser.
 */
 
 #include "opengl_intern.h"
@@ -467,7 +467,7 @@ void OpenGL_CleanupAtlasCache(void)
 }
 
 /*****************************************************************************/
-/* OpenGL Font Setup (called when ZuneSetFont dispatches)                    */
+/* Glyph Atlas Lookup                                                        */
 /*****************************************************************************/
 
 struct GlyphAtlas *OpenGL_EnsureGlyphAtlas(struct TextFont *font)
@@ -573,7 +573,7 @@ void OpenGLDrawText(struct RenderContext *rctx, WORD x, WORD y,
     }
 
     /* Draw each character as a textured quad.
-     * y parameter is at baseline — convert to top of glyph:
+     * y parameter is at baseline - convert to top of glyph:
      * glyph top = y - baseline, glyph bottom = y - baseline + tf_YSize */
     WORD glyph_top = y - rctx->font->tf_Baseline;
     UWORD glyph_height = rctx->font->tf_YSize;
@@ -588,7 +588,7 @@ void OpenGLDrawText(struct RenderContext *rctx, WORD x, WORD y,
             float gx, u0, v0, u1, v1;
 
             if (glyph->width == 0) {
-                /* Character not in font — advance by average width */
+                /* Character not in font - advance by average width */
                 cur_x += rctx->font->tf_XSize;
                 continue;
             }

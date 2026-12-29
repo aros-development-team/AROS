@@ -67,7 +67,7 @@ BOOL CybergfxDrawTextureTiledFast(struct RenderContext *rctx,
                                   WORD dest_x, WORD dest_y,
                                   UWORD dest_width, UWORD dest_height);
 
-/* Rectangle operations - defined in cybergfx_rectangle.c */
+/* Shapes - cybergfx_shapes.c */
 void CybergfxDrawRectangle(struct RenderContext *rctx, WORD x, WORD y, UWORD width,
                            UWORD height, UBYTE border_width,
                            UBYTE corner_radius,
@@ -75,14 +75,12 @@ void CybergfxDrawRectangle(struct RenderContext *rctx, WORD x, WORD y, UWORD wid
                            struct InternalColor *border_color, BOOL filled,
                            BOOL antialias);
 
-/* Lines - cybergfx_shapes.c */
 void CybergfxDrawLine(struct RenderContext *rctx, WORD startX, WORD startY,
                       WORD endX, WORD endY, UWORD width,
                       struct InternalColor *color, BOOL antialias);
 void CybergfxDrawPolyline(struct RenderContext *rctx, struct ZunePoint *points, UWORD count,
                           UWORD width, struct InternalColor *color, BOOL antialias);
 
-/* Circle operations - defined in cybergfx_circle.c */
 void CybergfxDrawCircle(struct RenderContext *rctx, WORD center_x, WORD center_y,
                         UWORD radius, UBYTE border_width,
                         struct ZuneBrush *fill_brush,

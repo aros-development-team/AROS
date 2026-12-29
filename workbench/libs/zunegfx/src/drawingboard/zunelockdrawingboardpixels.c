@@ -26,12 +26,11 @@ AROS_LH2(APTR, ZuneLockDrawingBoardPixels,
          struct Library *, ZuneGfxBase, 14, zunegfx)
 
 /*  FUNCTION
-    Locks the DrawingBoard for direct pixel buffer access. This is essential
-    for CyberGraphics operations and provides maximum performance for pixel
-    manipulation.
+    Locks the target board's bitmap for direct pixel access. With OpenGL
+    the FBO is synced to the bitmap first.
 
 INPUTS
-    board - DrawingBoard to lock (must not be NULL)
+    rctx - RenderContext whose target board is locked
     pitch - Pointer to store bytes per scanline (may be NULL)
 
 RESULT
@@ -40,10 +39,11 @@ RESULT
 NOTES
     The DrawingBoard must be unlocked with ZuneUnlockDrawingBoardPixels().
     Only one lock is allowed per DrawingBoard at a time.
-    This function only works with CyberGraphics bitmaps.
+    Create the board with ZUNE_DRAWINGBOARD_LINEARMEM for this to work
+    everywhere.
 
 SEE ALSO
-    ZuneUnlockDrawingBoardPixels(), ZuneGetPixel(), ZuneSetPixel(), FastFillRect()
+    ZuneUnlockDrawingBoardPixels(), ZuneGetPixel(), ZuneSetPixel()
 
 *****************************************************************************/
 {

@@ -22,9 +22,31 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH1(struct ZuneTexture *, ZuneCreateTextureTagList,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct TagItem *, tags, A0),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 108, zunegfx)
+
+/*  FUNCTION
+    Creates a texture from a TagItem list: from ZUNE_Texture_SourceFile,
+    _SourceDatatype, _SourceDrawingBoard or _Data, else an empty one.
+
+INPUTS
+    tags - ZUNE_Texture_* tags
+
+RESULT
+    New texture, or NULL on failure.
+
+SEE ALSO
+    ZuneCreateTexture(), ZuneDestroyTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

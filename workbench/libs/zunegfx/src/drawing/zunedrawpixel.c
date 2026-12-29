@@ -32,7 +32,7 @@ AROS_LH3(void, ZuneDrawPixel,
 
 INPUTS
     rctx - RenderContext
-    x, y - Pixel coordinates
+    point - Pixel position
     color - Pixel color in ARGB format
 
 RESULT

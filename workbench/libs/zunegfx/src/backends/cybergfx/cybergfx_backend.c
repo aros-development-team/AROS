@@ -1,12 +1,11 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - CyberGraphics Backend Implementation
+    ZuneGfx Library - CyberGraphics backend
 
-    This file implements the CyberGraphics backend using the new unified
-    backend interface. It provides hardware-accelerated rendering with
-    full antialiasing support for both screen and DrawingBoard targets
-    via RenderContext.
+    Shapes go through the shared rasteriser (src/raster) into a locked
+    DrawingBoard or a RastPort; textures and text through
+    Read/WritePixelArray and Text().
 */
 
 #include "graphics/rastport.h"
@@ -25,7 +24,6 @@
 
 #include "../backend_interface.h"
 #include "clib/cybergraphics_protos.h"
-#include "cybergfx_antialiasing.h"
 #include "cybergfx_backend.h"
 #include "cybergfx_pixel_format.h"
 #include "inline/cybergraphics.h"
@@ -287,7 +285,7 @@ static BOOL CybergfxCopyRegionFromDrawingBoard(struct RenderContext *rctx,
 /*****************************************************************************/
 
 static ZuneBackend cybergfx_backend = {
-    .ops = &cybergfx_backend_ops, .context = NULL, .available = TRUE, .priority = 100 /* High priority - prefer CyberGfx */
+    .ops = &cybergfx_backend_ops, .context = NULL, .available = TRUE, .priority = 100 /* Not registered; see backend_manager.c */
 };
 
 /*****************************************************************************/
@@ -337,7 +335,6 @@ static BOOL CybergfxInitBackend(ZuneBackendContext *ctx) {
     }
     priv->CyberGfxBase = CyberGfxBase;
 
-    /* Check hardware capabilities */
     priv->hardware_available = TRUE;
     /* PIXFMT_* are enumerated values, not bit flags -- the layout derived at
      * lock time decides what we can write directly. */
@@ -404,14 +401,7 @@ static BOOL CybergfxIsCompatible(struct RenderContext *rctx) {
         return TRUE;
     }
 
-    /*
-     * DrawingBoard target: Always compatible if CyberGfxBase is available.
-     *
-     * This is called BEFORE bitmap allocation (lazy allocation), so we can't
-     * check the bitmap yet. CyberGfx can create bitmaps for any DrawingBoard,
-     * so we report compatible here. The actual bitmap will be allocated later
-     * in CreateRenderContextWithDrawingBoard().
-     */
+    /* A board's bitmap is allocated later, by InitDrawingBoard */
     if (rctx->target_board) {
         D(bug("CybergfxIsCompatible: DrawingBoard target - compatible (will allocate bitmap)\n"));
         EXIT_FUNCTION("CybergfxIsCompatible");
@@ -726,7 +716,7 @@ static void CybergfxBlitRenderContexts(struct RenderContext *source, struct Rend
         return;
     }
 
-    /* TODO: Implement RenderContext-to-RenderContext blitting */
+    /* Not called: the library never blits between contexts */
     D(bug("CybergfxBlitRenderContexts: Blitting %dx%d from (%d,%d) to (%d,%d)\n", width, height, src_x, src_y, dest_x, dest_y));
 
     EXIT_FUNCTION("CybergfxBlitRenderContexts");
@@ -741,11 +731,7 @@ static void CybergfxBlitToScreen(struct RenderContext *source, struct RastPort *
         return;
     }
 
-    /* Use existing blitting functions */
-    if (source->target_board) {
-        // BlitDrawingBoardToScreen(source->target_board, screen_rp, src_x, src_y,
-        //                          dest_x, dest_y, width, height);
-    }
+    /* Not called: the library never blits to a screen through the backend */
 
     EXIT_FUNCTION("CybergfxBlitToScreen");
 }
@@ -754,17 +740,7 @@ static void CybergfxBlitToScreen(struct RenderContext *source, struct RastPort *
 /* RastPort Copy Operations */
 /*****************************************************************************/
 
-/*
- * CybergfxCopyFromRastPort - Copy pixels from a RastPort into DrawingBoard
- *
- * This function reads pixels from a source RastPort (e.g., window background)
- * and writes them into the DrawingBoard's pixel buffer. This is used for
- * proper alpha blending when drawing antialiased content over existing
- * background.
- *
- * For CyberGfx backend, this uses ReadPixelArray directly since we have
- * direct pixel access to the DrawingBoard's bitmap.
- */
+/* Reads src_rp into the board, for blending over the window's background */
 static void CybergfxCopyFromRastPort(struct RenderContext *rctx, struct RastPort *src_rp,
                                      WORD src_x, WORD src_y, WORD dst_x, WORD dst_y,
                                      UWORD width, UWORD height)

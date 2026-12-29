@@ -16,10 +16,39 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH6(struct ZuneTexture *, ZuneCreateTexture,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
-         AROS_LHA(UWORD, width, D0), AROS_LHA(UWORD, height, D1), AROS_LHA(UBYTE, depth, D2), AROS_LHA(ULONG, format, D3), AROS_LHA(ULONG, flags, D4),
+         AROS_LHA(UWORD, width, D0),
+         AROS_LHA(UWORD, height, D1),
+         AROS_LHA(UBYTE, depth, D2),
+         AROS_LHA(ULONG, format, D3),
+         AROS_LHA(ULONG, flags, D4),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 70, zunegfx)
+
+/*  FUNCTION
+    Creates an empty texture.
+
+INPUTS
+    rctx - RenderContext whose backend holds the texture (may be NULL)
+    width, height - Size in pixels
+    depth - Bits per pixel
+    format - ZUNE_TEXTURE_FORMAT_*
+    flags - ZUNE_TEXTURE_* flags
+
+RESULT
+    New texture, or NULL on failure.
+
+SEE ALSO
+    ZuneCreateTextureFromData(), ZuneDestroyTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

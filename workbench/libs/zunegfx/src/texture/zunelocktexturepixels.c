@@ -14,11 +14,34 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH3(APTR, ZuneLockTexturePixels,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(struct ZuneTexture *, texture, A1),
          AROS_LHA(ULONG *, pitch, A2),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 78, zunegfx)
+
+/*  FUNCTION
+    Locks a texture's pixels for direct access.
+
+INPUTS
+    rctx - RenderContext the texture was created with (may be NULL)
+    texture - Texture to lock
+    pitch - Receives bytes per row (may be NULL)
+
+RESULT
+    Pointer to the pixels, or NULL on failure.
+
+SEE ALSO
+    ZuneUnlockTexturePixels()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

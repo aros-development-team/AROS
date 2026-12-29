@@ -1,23 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - Fast Pixel Operations Implementation
-
-    This module provides fast pixel manipulation functions for locked
-   DrawingBoards. These operations work directly with pixel buffers to provide
-   maximum performance for graphics operations, especially useful for
-   CyberGraphics backends.
-
-    Key features:
-    - Direct pixel buffer manipulation
-    - Support for multiple pixel formats
-    - Fast blitting operations
-    - Color conversion utilities
-    - Surface operations for DrawingBoards
-    - Optimized inner loops for performance
-
-    The functions in this module require locked DrawingBoards and provide
-    the fastest possible pixel access for graphics operations.
+    ZuneGfx Library - colour conversion and pen/colour caches
 */
 
 #include "aros/macros.h"
@@ -368,7 +352,7 @@ AROS_LH3(void, ZuneInitPenCache,
     performance during rendering.
 
 INPUTS
-    rctx    - RenderContext to initialize cache for
+    rctx  - RenderContext to initialize cache for
     pens  - Array of pen indices to cache
     count - Number of pens in the array
 
@@ -376,7 +360,7 @@ RESULT
     None
 
 SEE ALSO
-    CreateRenderContext()
+    ZuneCreateRenderContextA()
 
 *****************************************************************************/
 {

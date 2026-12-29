@@ -36,16 +36,16 @@ AROS_LH7(void, ZunePresent,
          struct Library *, ZuneGfxBase, 26, zunegfx)
 
 /*  FUNCTION
-    Shows a rectangle of what has been drawn in the window. Drawing into
-    the target's buffer (an OpenGL FBO) is not visible until presented;
-    with CyberGraphics a window target is drawn straight into, and
-    presenting it does nothing.
+    Shows a rectangle of what has been drawn in the window, or in the
+    context's RastPort. Drawing into the target's buffer (an OpenGL FBO) is
+    not visible until presented; with CyberGraphics a window target is
+    drawn straight into, and presenting it does nothing.
 
 INPUTS
     rctx - RenderContext with a DrawingBoard or its window as target
     src_x, src_y - Source coordinates in the DrawingBoard, or for a window
                    target in the window, as drawn
-    dst_x, dst_y - Destination coordinates in the window
+    dst_x, dst_y - Destination coordinates in the window or RastPort
     width, height - Size of area to present
 
 RESULT

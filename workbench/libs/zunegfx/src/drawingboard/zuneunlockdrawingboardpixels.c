@@ -30,7 +30,7 @@ AROS_LH1(void, ZuneUnlockDrawingBoardPixels,
     ZuneLockDrawingBoardPixels().
 
 INPUTS
-    board - DrawingBoard to unlock (must not be NULL)
+    rctx - RenderContext whose target board is locked
 
 RESULT
     None

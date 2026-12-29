@@ -1,10 +1,7 @@
 /*
-    ZuneGfx Library - Software Fallbacks
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Provides basic graphics.library based implementations that are used when
-    no backend (or no specific backend function) is available. These routines
-    intentionally favour correctness over performance; they keep the library
-    functional on systems without CyberGraphics or other accelerators.
+    ZuneGfx Library - RastPort fallbacks for operations a backend lacks
 */
 
 #define DEBUG 0
@@ -453,10 +450,7 @@ void ZuneFallback_DrawText(struct RenderContext *rctx, WORD x, WORD y,
                            CONST_STRPTR string, UWORD count,
                            struct InternalColor *fg_color,
                            struct InternalColor *bg_color) {
-  /*
-   * Software fallback: Draw text via RastPort Text() function.
-   * This works for both bitmap and TrueType/antialiased fonts.
-   */
+  /* RastPort Text() in pens 1 on 0; the colours are not mapped */
   struct RastPort *rp;
 
   if (!rctx || !string || count == 0 || !fg_color || !rctx->font)
@@ -467,7 +461,7 @@ void ZuneFallback_DrawText(struct RenderContext *rctx, WORD x, WORD y,
     return;
 
   SetFont(rp, rctx->font);
-  SetAPen(rp, 1); /* Default foreground pen */
+  SetAPen(rp, 1);
   if (bg_color) {
     SetBPen(rp, 0);
     SetDrMd(rp, JAM2);
@@ -493,10 +487,7 @@ void ZuneFallback_DrawPolyline(struct RenderContext *rctx,
 void ZuneFallback_FillPolygon(struct RenderContext *rctx,
                               struct ZunePoint *points, UWORD count,
                               struct ZuneBrush *brush, BOOL antialias) {
-  /*
-   * Software fallback: Draw polygon outline only using DrawLine fallback.
-   * A proper scanline fill would be better but this prevents crashes.
-   */
+  /* Not drawn without a backend */
   (void)rctx;
   (void)points;
   (void)count;

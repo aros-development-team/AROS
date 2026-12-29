@@ -1,11 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - Simplified AROS Initialization
-
-    This module provides the AROS library initialization and cleanup using
-    the standard AROS conf file system. The initialization follows AROS
-    conventions and integrates with the genmodule build system.
+    ZuneGfx Library - library init and expunge
 */
 
 #include <aros/libcall.h>

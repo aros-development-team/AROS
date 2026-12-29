@@ -1,3 +1,9 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    ZuneGfx Library - OpenGL Backend Framebuffer Objects
+*/
+
 #include "opengl_intern.h"
 
 BOOL OpenGL_LoadFBOFunctions(void)
@@ -220,11 +226,7 @@ BOOL OpenGL_BindFBO(OpenGLFBOData *fbo)
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
 
-    /*
-     * Mark FBO as dirty - any subsequent GL draw calls will modify its contents.
-     * This flag is checked before syncing FBO to bitmap to avoid unnecessary
-     * expensive glReadPixels + WritePixelArray operations.
-     */
+    /* Drawing follows: the bitmap needs a sync */
     fbo->dirty = TRUE;
 
     return TRUE;
@@ -247,13 +249,8 @@ void OpenGL_UnbindFBO(void)
 /*
  * OpenGL_BlitFBOToFBO - Blit from one DrawingBoard's FBO to another
  *
- * This is the key zero-copy compositing function. It renders the source
- * FBO's texture directly onto the destination FBO without any CPU involvement.
- * All data stays on the GPU.
- *
- * Prerequisites:
- * - Both DrawingBoards must have OpenGL FBOs (backend_data != NULL)
- * - For best performance, both should share the same GL context/pipe_screen
+ * Draws src's texture into dst's FBO, all on the GPU. Both boards must
+ * have FBOs (backend_data != NULL).
  *
  * Parameters:
  *   src - Source DrawingBoard (texture will be read from its FBO)
@@ -305,7 +302,7 @@ void OpenGL_BlitFBOToFBO(struct DrawingBoard *src, struct DrawingBoard *dst,
     tex_x2 = (GLfloat)(src_x + width) / (GLfloat)src_fbo->width;
     tex_y2 = (GLfloat)(src_y + height) / (GLfloat)src_fbo->height;
 
-    /* Flip Y for OpenGL texture coordinates (FBO textures are not flipped) */
+    /* FBO rows run bottom up */
     tex_y1 = 1.0f - tex_y1;
     tex_y2 = 1.0f - tex_y2;
 
@@ -329,7 +326,7 @@ void OpenGL_BlitFBOToFBO(struct DrawingBoard *src, struct DrawingBoard *dst,
     /* White color to pass through texture colors unchanged */
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 
-    /* Draw textured quad - all on GPU! */
+    /* Draw textured quad */
     glBegin(GL_QUADS);
     glTexCoord2f(tex_x1, tex_y1); glVertex2i(dst_x, dst_y);
     glTexCoord2f(tex_x2, tex_y1); glVertex2i(dst_x + width, dst_y);

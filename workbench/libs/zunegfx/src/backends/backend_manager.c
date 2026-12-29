@@ -1,12 +1,10 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - Backend Management Implementation (New Interface)
+    ZuneGfx Library - backend management
 
-    This file implements the unified backend management system for ZuneGfx
-    using the new ZuneBackendOps interface. It handles backend registration,
-    detection, selection, and provides the interface between the public API
-    and the specific backend implementations.
+    Registers backends, probes lazy ones at first use, picks one per
+    RenderContext and binds it.
 */
 
 #include <exec/lists.h>
@@ -34,7 +32,7 @@
 struct List ZuneBackendList;
 struct SignalSemaphore ZuneBackendSemaphore;
 
-/* Cached result for ZuneFindBestBackend(NULL) - doesn't change after init */
+/* Cached ZuneFindBestBackend(NULL); reset when a lazy backend is probed */
 static ZuneBackend *g_default_backend_cached = NULL;
 static BOOL g_default_backend_checked = FALSE;
 
@@ -188,11 +186,6 @@ ZuneBackend *ZuneFindBestBackend(struct RenderContext *rctx) {
   ZuneBackend *best_backend = NULL;
   ZuneBackend *current_backend;
 
-  /*
-   * Fast path: Return cached result for NULL rctx.
-   * This is called very frequently from SelectTextureBackend and others.
-   * The result doesn't change after initialization.
-   */
   if (!rctx && g_default_backend_checked) {
     return g_default_backend_cached;
   }
@@ -303,8 +296,7 @@ BOOL ZuneInitBackends(void) {
   NEWLIST(&ZuneBackendList);
   InitSemaphore(&ZuneBackendSemaphore);
 
-  /* Backend registration will happen via external backend modules
-     calling ZuneRegisterBackend() during their initialization */
+  /* Backends are registered by RegisterOpenGLBackend/RegisterCyberGfxBackend */
 
   D(bug("ZuneInitBackends: Backend system initialized\n"));
   return TRUE;
@@ -388,15 +380,7 @@ BOOL ZuneBindRenderContextToBackend(struct RenderContext *rctx, ZuneBackend *bac
   rctx->backend_type = backend->ops->type;
   rctx->backend_vtable = backend; /* Store the whole backend structure */
 
-  /*
-   * Note: We do NOT set rctx->backend_context here!
-   * The backend's InitRenderContext() is responsible for setting up
-   * rctx->backend_context with backend-specific per-RenderContext data.
-   *
-   * For example, the OpenGL backend needs to store per-RenderContext GL
-   * contexts, not the global backend context. Setting backend_context
-   * here would overwrite what the backend sets up.
-   */
+  /* InitRenderContext sets rctx->backend_context */
 
   /* Initialize RenderContext with backend */
   if (backend->ops->InitRenderContext && !backend->ops->InitRenderContext(rctx)) {
@@ -481,10 +465,10 @@ void CleanupDrawingBoardBackend(struct DrawingBoard *board,
 }
 
 /*****************************************************************************/
-/* Backend Registration Functions for Individual Backends */
+/* Built-in Backends */
 /*****************************************************************************/
 
-/* These will be called by the individual backend implementations */
+/* Called from InitializeZuneGfx */
 extern ZuneBackendOps cybergfx_backend_ops;
 extern ZuneBackendOps opengl_backend_ops;
 

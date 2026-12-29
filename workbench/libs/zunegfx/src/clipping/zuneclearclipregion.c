@@ -39,8 +39,7 @@ RESULT
     None
 
 NOTES
-    This function automatically frees the existing region if present.
-    After calling this function, all drawing operations will be unclipped.
+    Frees the installed region. The layer's own clipping still applies.
 
 SEE ALSO
     ZuneSetClipRegion(), ZuneCombineRegions()

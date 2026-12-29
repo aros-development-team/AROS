@@ -6,14 +6,6 @@
     This file implements the core OpenGL rendering backend for ZuneGfx:
     backend lifecycle, availability checks, context switching, pixel access,
     batching, blitting, and DrawingBoard management.
-
-    Drawing primitives are in opengl_drawing.c.
-    Shader management is in opengl_shaders.c.
-    FBO management is in opengl_fbo.c.
-    GL context management is in opengl_context.c.
-    Sync/blit helpers are in opengl_sync.c.
-    Pixel buffer utilities are in opengl_pixel_utils.c.
-    Global variable definitions are in opengl_globals.c.
 */
 
 #include "opengl_intern.h"
@@ -29,8 +21,7 @@ static ULONG OpenGLGetCapabilities(void);
 /*
  * OpenGL_CheckLibrary - Verify GL library is available
  *
- * The gl.library is opened centrally in DetectLibraries() (zunegfx_core.c).
- * This function just checks if it's available and stores a reference.
+ * gl.library is opened by OpenGLIsAvailable() at first use; this records it.
  *
  * Returns TRUE if library is available.
  */
@@ -40,7 +31,6 @@ BOOL OpenGL_CheckLibrary(OpenGLPrivateData *priv)
         return FALSE;
     }
 
-    /* GLBase is opened in DetectLibraries() */
     if (GLBase) {
         priv->GLBase = GLBase;
         priv->gl_available = TRUE;
@@ -69,7 +59,6 @@ static BOOL OpenGLInitBackend(ZuneBackendContext *ctx)
         return FALSE;
     }
 
-    /* Check if GL library is available (opened in DetectLibraries) */
     if (!OpenGL_CheckLibrary(priv)) {
         FreeVec(priv);
         return FALSE;
@@ -181,9 +170,6 @@ static BOOL OpenGLIsAvailable(void)
         return g_opengl_available_cached;
     }
 
-    /*
-     * Check if GLBase was opened in DetectLibraries().
-     */
     g_opengl_available_cached = (GLBase != NULL);
     g_opengl_available_checked = TRUE;
     return g_opengl_available_cached;
@@ -203,25 +189,12 @@ static BOOL OpenGLIsCompatible(struct RenderContext *rctx)
               rctx->target_board->parent_window));
     }
 
-    /*
-     * NEW ARCHITECTURE: OpenGL compatibility is based on having a Window.
-     *
-     * OpenGL requires a Window to create a GL context. The RenderContext should
-     * have rctx->window set (via ZuneCreateRenderContextForWindow) for OpenGL to work.
-     *
-     * With the new architecture:
-     * - RenderContext is bound to a Window (required for GL context)
-     * - DrawingBoards always have BitMap (for legacy compatibility)
-     * - OpenGL adds FBO to DrawingBoard for accelerated rendering
-     * - Switching targets uses glBindFramebuffer() (fast)
-     */
-
-    /* Check if RenderContext has a window - required for GL context */
+    /* OpenGL needs a window for its context; without one, CyberGraphics */
     if (rctx->window) {
         return TRUE;
     }
 
-    /* Legacy path: Check for DrawingBoard with parent_window */
+    /* A board whose parent window can host the context */
     if (rctx->target_board && rctx->target_board->parent_window) {
         return TRUE;
     }
@@ -435,35 +408,16 @@ BOOL OpenGL_SwitchToDrawingBoard(struct RenderContext *rctx)
 
     board = rctx->target_board;
 
-    /*
-     * CRITICAL: Ensure the global context is current before any GL operations.
-     * Another application/compositor may have made a different context current.
-     * FBOs are per-context, so we MUST use the same context that created the FBO.
-     */
+    /* FBOs belong to our context: make it current first */
     if (g_opengl_priv->context_created) {
         OpenGL_MakeCurrent();
     }
 
-    /*
-     * FBO-based DrawingBoard switching
-     *
-     * Instead of using glASetRast (which causes crashes when switching between
-     * targets with different dimensions), we use FBOs:
-     * - Each DrawingBoard gets its own FBO
-     * - Switching is done via glBindFramebuffer (very fast)
-     * - No internal Mesa framebuffer reallocation needed
-     */
     if (board->width == 0 || board->height == 0) {
         return FALSE;
     }
 
-    /*
-     * We need a GL context before we can create/use FBOs.
-     * If no context exists yet, we need to create one first.
-     * This requires a window - check multiple sources:
-     * 1. DrawingBoard's parent_window (set by user)
-     * 2. RenderContext's target_rastport Layer->Window
-     */
+    /* No context yet: create it on the board's parent window or the RastPort's window */
     if (!g_opengl_priv->context_created) {
         struct Window *window = NULL;
 
@@ -489,16 +443,7 @@ BOOL OpenGL_SwitchToDrawingBoard(struct RenderContext *rctx)
 
     /* Check if FBO support is available */
     if (!g_fbo_available) {
-        /*
-         * FBO not available (e.g., SoftPipe renderer).
-         *
-         * The legacy glASetRast method doesn't work reliably for off-screen
-         * DrawingBoards because Mesa/SoftPipe can only render to window
-         * RastPorts, not arbitrary bitmaps.
-         *
-         * Return FALSE to trigger fallback to CyberGfx/software rendering
-         * for DrawingBoard operations. This ensures rendering actually works.
-         */
+        /* Without FBOs a board is drawn by CyberGraphics */
         D(bug("[ZuneGfx:OpenGL] SwitchToDrawingBoard: FBO not available, fallback to CyberGfx\n"));
         return FALSE;
     }
@@ -524,7 +469,6 @@ BOOL OpenGL_SwitchToDrawingBoard(struct RenderContext *rctx)
         D(bug("[ZuneGfx:OpenGL] SwitchToDrawingBoard: Binding FBO %u (was target_type=%d)\n",
               fbo->fbo_id, g_opengl_priv->current_target_type));
 
-        /* Bind the FBO - this is much faster than glASetRast! */
         if (!OpenGL_BindFBO(fbo)) {
             D(bug("[ZuneGfx:OpenGL] SwitchToDrawingBoard: BindFBO FAILED\n"));
             return FALSE;
@@ -540,15 +484,7 @@ BOOL OpenGL_SwitchToDrawingBoard(struct RenderContext *rctx)
         g_opengl_priv->origin_y = 0;
     } else {
         D(bug("[ZuneGfx:OpenGL] SwitchToDrawingBoard: Already on same board, just reset projection\n"));
-        /*
-         * Already on the same DrawingBoard - FBO is already bound.
-         * However, we must ensure viewport and projection are correct,
-         * as they may have been modified by other GL operations
-         * (e.g., ZuneReload's texture drawing or window resize).
-         *
-         * This is a lightweight operation compared to full FBO binding,
-         * but ensures rendering uses correct coordinate system.
-         */
+        /* Same board: reset viewport and projection, other GL code may have changed them */
         glViewport(0, 0, fbo->width, fbo->height);
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
@@ -567,9 +503,8 @@ BOOL OpenGL_SwitchToDrawingBoard(struct RenderContext *rctx)
 }
 
 /*
- * Blending is on with straight alpha unless a draw says otherwise. Only
- * window switches used to set it, so a DrawingBoard inherited whatever the
- * last draw left behind. Pass-through so it wraps the switch result.
+ * Blending is on with straight alpha unless a draw says otherwise. Passes
+ * the switch result through.
  */
 static BOOL OpenGL_SetDefaultBlend(BOOL switched)
 {
@@ -795,12 +730,7 @@ static void OpenGLBlitRenderContexts(struct RenderContext *source,
     src_board = source->target_board;
     dst_board = dest->target_board;
 
-    /*
-     * ZERO-COPY PATH: Both source and destination are DrawingBoards with FBOs
-     *
-     * This is the optimal case - we can blit directly from one FBO texture
-     * to another FBO without involving the CPU at all. All data stays on GPU.
-     */
+    /* Both FBOs current: copy on the GPU */
     if (src_board && src_board->backend_data &&
         dst_board && dst_board->backend_data &&
         g_fbo_available) {
@@ -815,16 +745,8 @@ static void OpenGLBlitRenderContexts(struct RenderContext *source,
         }
     }
 
-    /*
-     * FALLBACK PATH: Use software blitting via CyberGfx
-     *
-     * This handles cases where:
-     * - Source or destination is a Window (not DrawingBoard)
-     * - FBOs are not available
-     * - One or both boards don't have valid FBO data
-     */
-
-    /* Both bitmaps have to be current; the destination's FBO then is not */
+    /* Otherwise through the bitmaps. Both have to be current; the
+     * destination's FBO then is not */
     OpenGL_SyncBoard(src_board);
     OpenGL_SyncBoard(dst_board);
     if (dst_board && dst_board->backend_data) {
@@ -858,16 +780,7 @@ static void OpenGLBlitToScreen(struct RenderContext *source,
 
     board = source->target_board;
 
-    /*
-     * FBO-based software blitting
-     *
-     * If this DrawingBoard has an FBO, we need to:
-     * 1. Bind the FBO to read from it
-     * 2. Read pixels using glReadPixels
-     * 3. Write pixels to the destination RastPort
-     *
-     * If no FBO, just swap buffers (window rendering path).
-     */
+    /* A board with an FBO: read it back and write it to the RastPort */
     if (board && board->backend_data && g_fbo_available) {
         UBYTE *pixelbuffer;
         UBYTE *flipped_buffer;
@@ -928,10 +841,7 @@ static void OpenGLBlitToScreen(struct RenderContext *source,
         FreeVec(flipped_buffer);
         FreeVec(pixelbuffer);
     } else {
-        /*
-         * No FBO: rendering went directly to window's GL buffer.
-         * Just swap buffers to make it visible.
-         */
+        /* Window target: show its canvas */
         if (g_opengl_priv && g_opengl_priv->gl_context) {
             OpenGL_PresentWindow();
         }
@@ -1014,7 +924,6 @@ static void OpenGL_Unlock(BOOL locked)
         ReleaseSemaphore(&g_opengl_priv->lock);
 }
 
-/* rctx is the RenderContext argument, or NULL */
 /*
  * ZunePresent(): (sx, sy, w, h) of the target - a board's FBO, or the
  * window's canvas in window coordinates, as drawn - to (dx, dy) in the
@@ -1110,6 +1019,7 @@ static BOOL OpenGLPresentDrawingBoard(struct RenderContext *rctx, WORD sx, WORD 
     return TRUE;
 }
 
+/* rctx is the RenderContext argument, or NULL */
 #define LOCKED(rctx, name, params, args) \
     static void Locked##name params { BOOL l_ = OpenGL_Lock(rctx); name args; OpenGL_Unlock(l_); }
 #define LOCKED_RET(rctx, type, name, params, args) \

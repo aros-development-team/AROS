@@ -63,7 +63,7 @@ void OpenGL_FlipPixelBufferYCopy(const UBYTE *src, UBYTE *dst, UWORD width, UWOR
  * OpenGL_ReadPixelsToBuffer - Read pixels from current GL framebuffer
  *
  * Allocates a buffer and reads pixels from the current GL framebuffer.
- * The buffer is Y-flipped to match screen coordinates.
+ * With flip_y, rows are flipped to run top down.
  *
  * Returns allocated buffer (caller must FreeVec), or NULL on failure.
  */
@@ -92,7 +92,6 @@ UBYTE *OpenGL_ReadPixelsToBuffer(WORD x, WORD y, UWORD width, UWORD height, BOOL
         D(bug("[ZuneGfx:OpenGL] ReadPixelsToBuffer: glReadPixels ERROR 0x%04x\n", gl_error));
     }
 
-    /* Sample first few pixels to verify we got data */
     D(bug("[ZuneGfx:OpenGL] ReadPixelsToBuffer: first pixel RGBA = %02x %02x %02x %02x\n",
           buffer[0], buffer[1], buffer[2], buffer[3]));
     if (buffer_size > 16) {

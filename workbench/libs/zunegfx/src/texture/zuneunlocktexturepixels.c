@@ -14,10 +14,32 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH2(void, ZuneUnlockTexturePixels,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(struct ZuneTexture *, texture, A1),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 79, zunegfx)
+
+/*  FUNCTION
+    Unlocks pixels locked with ZuneLockTexturePixels().
+
+INPUTS
+    rctx - RenderContext the texture was created with (may be NULL)
+    texture - Texture to unlock
+
+RESULT
+    None
+
+SEE ALSO
+    ZuneLockTexturePixels()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

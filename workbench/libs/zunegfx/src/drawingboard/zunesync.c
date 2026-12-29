@@ -48,9 +48,9 @@ NOTES
 
     Example mixed-mode rendering:
     1. ZuneSetTarget(rctx, board)
-    2. ZuneFillRectangle(...) // OpenGL draws to FBO
+    2. ZuneDrawRect(...)        // OpenGL draws to FBO
     3. ZuneSync(rctx)           // Copy FBO to bitmap
-    4. FillPixelArray(board->rastport, ...) // CyberGfx sees OpenGL content
+    4. FillPixelArray(ZuneGetBoardRastPort(board), ...) // sees OpenGL content
 
 SEE ALSO
     ZuneCreateDrawingBoardForRenderContext(), ZuneSetTarget(), ZunePresent()

@@ -12,12 +12,13 @@ of entry points instead of one per combination.
 
 ## Concepts
 
-**RenderContext** - The central object, created for a Window. It holds the
+**RenderContext** - The central object, created for a Window or a RastPort.
+It holds the
 backend, the current target, the font, the clip region and colour caches.
 Its layout is private; use the accessors.
 
-**Target** - Where drawing goes: the window (`ZuneSetTarget(rctx, NULL)`) or
-a DrawingBoard (`ZuneSetTarget(rctx, board)`).
+**Target** - Where drawing goes: the window or the context's RastPort
+(`ZuneSetTarget(rctx, NULL)`), or a DrawingBoard (`ZuneSetTarget(rctx, board)`).
 
 **DrawingBoard** - An off-screen surface. It always has a BitMap; with the
 OpenGL backend it also has an FBO, and drawing goes to the FBO.
@@ -25,7 +26,7 @@ OpenGL backend it also has an FBO, and drawing goes to the FBO.
 **Presenting** - Drawing is not guaranteed to be visible until presented.
 With OpenGL everything is drawn into a GPU buffer (a board's FBO, or the
 window's canvas) and `ZunePresent()` is the call that puts a rectangle of it
-in the window. With CyberGraphics a window target is drawn straight into, and
+in the window or the context's RastPort. With CyberGraphics a window target is drawn straight into, and
 presenting it does nothing; code written for both backends presents anyway.
 
 **Styles** - `struct ZuneShapeStyle` for shapes and lines,
@@ -107,23 +108,16 @@ through `WritePixelArray()`/`WritePixelArrayAlpha()`.
 
 **OpenGL** - One GL context, shared by every RenderContext, owned by a
 process of the library's own ("zunegfx OpenGL") so it outlives the programs
-that use it. It is created and its shaders compiled when the library opens.
+that use it. It is created on first use (see above).
 
 - A window target is drawn into a canvas of the GPU's and `ZunePresent()`
   copies a rectangle of it into the window's bitmap (`glASwapBuffersRect()`).
   zunegfx never uses display planes or scan-out: what it presents is in the
   window's bitmap and readable like any other drawing.
-
-  *Future change:* scan-out for a window that zunegfx alone draws in, so
-  frames go straight to the display without the copy. It needs a GL context
-  of the window's own (switching windows rebuilds the scan-out buffers),
-  nothing drawn by graphics.library in it and no reading back, and
-  `glASwapBuffersRect()` to bring the damage of earlier swaps into the new
-  back buffer (scan-out now flips the whole buffer and ignores the rectangle).
 - A board is drawn into its FBO; `ZunePresent()` copies from there.
 - Solid rectangles are GPU quads. Antialiased rounded rectangles, circles and
-  ellipses go through an SDF shader, which also paints solid and gradient fills and
-  strokes of up to 8 stops; a texture or pattern fill is uploaded as a
+  ellipses go through an SDF shader, which also paints solid and gradient
+  fills and strokes of up to 8 stops; a texture or pattern fill is uploaded as a
   texture for it. Everything else (lines, polygons, shapes without
   antialiasing, gradients of more stops) is rasterised on the CPU into a
   stage that collects the shapes of a frame and is drawn in one upload. Text
@@ -199,8 +193,8 @@ struct ZuneShapeStyle {
 The stroke lies inside the shape's edge, at full width, and the fill runs
 under it. A `stroke` brush paints it instead of `stroke_color`, with
 coordinates relative to the shape like the fill's; for lines and polylines,
-relative to the points' bounding box. Without `ZUNE_SHAPE_ANTIALIAS` edges are hard; with it they are
-smoothed over one pixel.
+relative to the points' bounding box. Without `ZUNE_SHAPE_ANTIALIAS` edges
+are hard; with it they are smoothed over one pixel.
 
 `clip` draws only the part of the shape inside a rectangle, for that one
 call. It costs nothing extra: the rasteriser simply covers fewer pixels, and
@@ -272,7 +266,7 @@ Other brushes are filled in as structs:
 | Type | Data |
 |------|------|
 | `ZUNE_BRUSH_TYPE_SOLID` | `solid.color` |
-| `ZUNE_BRUSH_TYPE_PEN` | `pen.pen`, `pen.release_pen` |
+| `ZUNE_BRUSH_TYPE_PEN` | `pen.pen` (`pen.release_pen` is reserved, not used) |
 | `ZUNE_BRUSH_TYPE_LINEAR_GRADIENT` | `linear.start`, `linear.end`, `linear.stops`, `linear.stop_count` |
 | `ZUNE_BRUSH_TYPE_RADIAL_GRADIENT` | `radial.center`, `radial.radius`, `radial.stops`, `radial.stop_count` |
 | `ZUNE_BRUSH_TYPE_TEXTURE` | `texture.texture`, `texture.source`, `texture.wrap_u`/`wrap_v`, `texture.tint` |
@@ -410,8 +404,9 @@ There are two ways to clip, and they combine:
 
 - **A style's `clip`** - one rectangle, for one call. Free; use it for parts
   of shapes (tabs, segmented buttons).
-- **A clip region** - any `struct Region`, until cleared. For the window
-  target it also clips what graphics.library draws in the window.
+- **A clip region** - any `struct Region`, until cleared. With CyberGraphics,
+  for the window target it also clips what graphics.library draws in the
+  window.
 
 The window's own layer clip region (the one Zune installs while it draws a
 scrolled group) is always honoured as well.
@@ -455,8 +450,8 @@ shape itself.
 
 ### ZunePresent(rctx, src_x, src_y, dst_x, dst_y, width, height)
 
-Puts a rectangle of what was drawn into the window, at `dst` in window
-coordinates.
+Puts a rectangle of what was drawn into the window, or the context's
+RastPort, at `dst` in its coordinates.
 
 - Board target: `src` is in the board.
 - Window target: `src` is in the window, as drawn; with OpenGL this copies
@@ -482,9 +477,9 @@ ZuneDrawRect(rctx, ...);                         /* sees both */
 
 ### ZuneBlit(src_rctx, dst_rctx, src_x, src_y, dst_x, dst_y, width, height)
 
-Copies between the two contexts' current targets: board to board (on the
-GPU when both have FBOs), board to window, window to board or window to
-window.
+Copies between the two contexts' current targets: board to board, board to
+window, window to board or window to window. Board to board goes through the
+bitmaps; with OpenGL call `ZuneReload()` on the destination afterwards.
 
 ### ZuneCapture(rctx, src_rp, src_x, src_y, dst_x, dst_y, width, height)
 

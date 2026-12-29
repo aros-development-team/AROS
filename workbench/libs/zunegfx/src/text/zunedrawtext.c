@@ -31,15 +31,15 @@ AROS_LH5(void, ZuneDrawText,
          struct Library *, ZuneGfxBase, 113, zunegfx)
 
 /*  FUNCTION
-    Draw text at a position with foreground color, transparent background.
-    Position.y is the TOP of the text line (baseline is added internally).
+    Draw text at a position. Position.y is the TOP of the text line
+    (baseline is added internally).
 
 INPUTS
     rctx     - RenderContext with a font set via ZuneSetFont()
     position - Top-left position of the text
     string   - Text string to draw
     count    - Number of characters to draw
-    color    - Foreground color in ARGB format
+    style    - glyph colour; background 0 = none
 
 RESULT
     None

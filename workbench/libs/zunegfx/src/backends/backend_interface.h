@@ -4,28 +4,16 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    ZuneGfx Library - New Unified Backend Interface
+    ZuneGfx Library - backend interface
 
-    This header defines the new unified backend interface that works directly
-    with ZuneTarget structures. This eliminates the need for dispatch layers
-    and provides optimal performance by removing unnecessary branching.
-
-    Key improvements:
-    - Single interface for all target types
-    - Direct ZuneTarget parameter passing
-    - Consolidated drawing operations
-    - Unified antialiasing support
-    - Performance-optimized function signatures
+    Each backend fills in a ZuneBackendOps; ops left NULL fall back to
+    ZuneFallback_*.
 */
 
 #include "../../include/zunegfx.h"
 #include "../zunegfx_intern.h"
 #include "graphics/gfx.h"
 #include "../raster/zune_raster.h"   /* ZUNE_AA_HALF_BAND, shared with the shaders */
-
-/*****************************************************************************/
-/* Backend Type Enumeration */
-/*****************************************************************************/
 
 /*****************************************************************************/
 /* Backend Capability Flags */
@@ -40,9 +28,7 @@
 #define BACKEND_CAP_BLENDING (1L << 6)     /* Alpha blending */
 #define BACKEND_CAP_BATCHING (1L << 7)     /* Command batching */
 #define BACKEND_CAP_CIRCLES (1L << 8)      /* Native circle support */
-#define BACKEND_CAP_ROUNDED_RECTS                                              \
-  (1L << 9)                                      /* Native rounded rectangles  \
-                                                  */
+#define BACKEND_CAP_ROUNDED_RECTS (1L << 9)     /* Native rounded rectangles */
 #define BACKEND_CAP_TEXTURES (1L << 10)          /* Texture support */
 #define BACKEND_CAP_TEXTURE_FILTERING (1L << 11) /* Texture filtering */
 #define BACKEND_CAP_TEXTURE_MIPMAPS (1L << 12)   /* Texture mipmaps */
@@ -182,7 +168,7 @@ typedef struct ZuneBackendOps {
 
   /* Clipping support */
   BOOL (*SetupClipping)(struct RenderContext *rctx, struct Region *region);
-  void (*ClearClipping)(struct RenderContext *rctx); // For hardware-based backends
+  void (*ClearClipping)(struct RenderContext *rctx);
 
   /* RastPort copy (Sync RastPort into DrawingBoard) */
   void (*CopyFromRastPort)(struct RenderContext *rctx, struct RastPort *src_rp,
@@ -211,7 +197,6 @@ typedef struct ZuneBackendOps {
   void (*FillPolygon)(struct RenderContext *rctx, struct ZunePoint *points,
                       UWORD count, struct ZuneBrush *brush, BOOL antialias);
 
-  /* Future extension slots */
   APTR reserved[0];
 
 } ZuneBackendOps;

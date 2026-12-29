@@ -30,7 +30,15 @@ AROS_LH3(struct RenderContext *, ZuneCreateRenderContextForWindow,
          struct Library *, ZuneGfxBase, 5, zunegfx)
 
 /*  FUNCTION
-    Creates a new RenderContext bound to a Window.
+    Creates a new RenderContext for a Window.
+
+INPUTS
+    window       - Window to draw into
+    colormap     - ColorMap of the window's screen
+    backend_type - BACKEND_BEST_AVAILABLE or a BACKEND_* type
+
+RESULT
+    Pointer to new RenderContext, or NULL on failure.
 
 *****************************************************************************/
 {

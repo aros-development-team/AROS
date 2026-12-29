@@ -35,7 +35,6 @@ void OpenGLCopyFromRastPort(struct RenderContext *rctx, struct RastPort *src_rp,
 
     D(bug("[ZuneGfx:OpenGL] CopyFromRastPort: ENTER, switching to target\n"));
 
-    /* OpenGL_SwitchToTarget -> OpenGL_SwitchToDrawingBoard now handles context switching */
     if (!OpenGL_SwitchToTarget(rctx)) {
         D(bug("[ZuneGfx:OpenGL] CopyFromRastPort: SwitchToTarget FAILED\n"));
         return;
@@ -541,7 +540,7 @@ void OpenGL_SyncFromRastPort(struct RenderContext *rctx)
         return;
     }
 
-    /* Draw the texture as a fullscreen quad */
+    /* Draw the texture over the window's inner area */
     glEnable(GL_TEXTURE_2D);
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     OpenGL_DrawTexturedQuad(0, 0, width, height, TRUE);

@@ -3,7 +3,7 @@
 
     ZuneGfx Library - OpenGL Backend Shader Functions
 
-    This file contains all shader-related code extracted from opengl_backend.c:
+    Shader and VBO setup:
     - GLSL shader source strings
     - Shader function pointer loading
     - VBO function pointer loading
@@ -457,9 +457,7 @@ void OpenGL_DestroyShaders(void)
 /*
  * OpenGL_InitShadersInternal - Actually compile and link shaders
  *
- * This does the actual shader compilation work. Called either from
- * OpenGL_InitShaders() if stack is large enough, or from
- * OpenGL_PreInitializeShaders() during library init.
+ * Called by OpenGL_InitShaders() once the stack is known to be large enough.
  *
  * REQUIRES: GL context must be current, stack must be >= ZUNEGFX_SHADER_SAFESTACK
  */
@@ -513,12 +511,8 @@ BOOL OpenGL_InitShadersInternal(void)
  * OpenGL_InitShaders - Initialize shaders after context creation
  *
  * Call this after the first GL context is created and made current.
- * Checks stack size and only proceeds if large enough.
- *
- * NOTE: We cannot use NewStackSwap/StackSwap to work around small stacks
- * because Mesa's shader compilation uses posixc.library functions (like fprintf
- * in error paths) which have thread-local state tied to the original stack.
- * Swapping stacks corrupts this state and causes crashes.
+ * Checks stack size and only proceeds if large enough. Not with StackSwap:
+ * Mesa's posixc state is tied to the task's stack.
  */
 BOOL OpenGL_InitShaders(void)
 {
@@ -529,15 +523,8 @@ BOOL OpenGL_InitShaders(void)
         return TRUE;
     }
 
-    /*
-     * Check stack size before attempting shader compilation.
-     * Mesa shader compilation (especially with LLVM) requires significant stack.
-     * If we don't have enough stack, shader compilation will crash.
-     *
-     * If stack is too small, shaders should have been pre-initialized during
-     * library init via OpenGL_PreInitializeShaders(). If not, we can't compile
-     * shaders safely and must fall back to non-shader rendering.
-     */
+    /* Mesa's compiler needs a large stack; too small means no shaders.
+     * The owner process (opengl_context.c) has enough. */
     this_task = FindTask(NULL);
     if (this_task) {
         stack_size = (IPTR)this_task->tc_SPUpper - (IPTR)this_task->tc_SPLower;

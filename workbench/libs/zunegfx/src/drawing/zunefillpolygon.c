@@ -36,7 +36,7 @@ INPUTS
     rctx   - RenderContext
     points - Array of ZunePoint structures defining polygon vertices
     count  - Number of vertices (must be >= 3)
-    brush  - Fill brush
+    style  - fill brush (required), clip and ZUNE_SHAPE_ANTIALIAS
 
 RESULT
     None

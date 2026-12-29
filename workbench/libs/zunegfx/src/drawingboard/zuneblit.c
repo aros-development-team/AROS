@@ -39,11 +39,12 @@ AROS_LH8(void, ZuneBlit,
 /*  FUNCTION
     General-purpose blit between two RenderContexts. Handles all combinations:
     - DrawingBoard to DrawingBoard
-    - DrawingBoard to screen RastPort
-    - Screen RastPort to DrawingBoard
-    - Screen RastPort to screen RastPort
+    - DrawingBoard to window (or context RastPort)
+    - Window to DrawingBoard
+    - Window to window
 
-    Automatically syncs OpenGL FBO to bitmap when source is a DrawingBoard.
+    Syncs the source board's OpenGL FBO to its bitmap first. Board to board
+    copies the bitmaps; with OpenGL call ZuneReload() on the destination.
 
 INPUTS
     src_rctx - Source RenderContext

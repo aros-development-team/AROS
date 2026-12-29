@@ -16,11 +16,43 @@
 #include "../zunegfx_intern.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH8(struct ZuneTexture *, ZuneCreateTextureFromData,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
-         AROS_LHA(APTR, data, A1), AROS_LHA(UWORD, width, D0), AROS_LHA(UWORD, height, D1), AROS_LHA(UBYTE, depth, D2), AROS_LHA(ULONG, format, D3),
-         AROS_LHA(ULONG, pitch, D4), AROS_LHA(ULONG, flags, D5),
+         AROS_LHA(APTR, data, A1),
+         AROS_LHA(UWORD, width, D0),
+         AROS_LHA(UWORD, height, D1),
+         AROS_LHA(UBYTE, depth, D2),
+         AROS_LHA(ULONG, format, D3),
+         AROS_LHA(ULONG, pitch, D4),
+         AROS_LHA(ULONG, flags, D5),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 71, zunegfx)
+
+/*  FUNCTION
+    Creates a texture from a copy of pixel data.
+
+INPUTS
+    rctx - RenderContext whose backend holds the texture (may be NULL)
+    data - Pixel data in the given format
+    width, height - Size in pixels
+    depth - Bits per pixel
+    format - ZUNE_TEXTURE_FORMAT_*
+    pitch - Bytes per row of data
+    flags - ZUNE_TEXTURE_* flags
+
+RESULT
+    New texture, or NULL on failure.
+
+SEE ALSO
+    ZuneCreateTexture(), ZuneDestroyTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

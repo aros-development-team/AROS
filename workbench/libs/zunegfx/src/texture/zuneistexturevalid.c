@@ -13,9 +13,30 @@
 #include "../../include/zunegfx.h"
 #include "texture_intern.h"
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH1(BOOL, ZuneIsTextureValid,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct ZuneTexture *, texture, A0),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 91, zunegfx)
+
+/*  FUNCTION
+    Checks that a pointer is a usable texture.
+
+INPUTS
+    texture - Texture to check
+
+RESULT
+    TRUE if the texture is valid.
+
+SEE ALSO
+    ZuneCreateTexture()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

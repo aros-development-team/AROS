@@ -1,3 +1,9 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    ZuneGfx Library - ZuneFlushBatch
+*/
+
 #include <aros/debug.h>
 #include <aros/libcall.h>
 #include <exec/types.h>

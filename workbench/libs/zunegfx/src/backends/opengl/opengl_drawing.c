@@ -3,7 +3,7 @@
 
     ZuneGfx Library - OpenGL Backend Drawing Primitives
 
-    Drawing operations: pixel, line, rectangle, circle, clear.
+    Drawing operations: pixel, line, polyline, rectangle, circle, ellipse, clear.
     Also includes RenderContext and color management.
 */
 
@@ -320,7 +320,7 @@ void OpenGLDrawRectangle(struct RenderContext *rctx, WORD x, WORD y,
     {
         OpenGL_RasterShape(rctx, &shape, fill_brush, border_color, antialias);
     }
-    /* A square, borderless, solid fill is a quad, and can join the batch */
+    /* A square-cornered, borderless, solid fill is a quad, and can join the batch */
     else if (corner_radius == 0 && !border_color && fill_brush &&
         fill_brush->type == ZUNE_BRUSH_TYPE_SOLID)
     {

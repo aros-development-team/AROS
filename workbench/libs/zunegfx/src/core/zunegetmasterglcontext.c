@@ -24,6 +24,7 @@ AROS_LH0(APTR, ZuneGetMasterGLContext,
 
 /*  FUNCTION
     Returns the master OpenGL context used by zunegfx for context sharing.
+    Starts the OpenGL backend if it is not running yet.
 
 INPUTS
     None

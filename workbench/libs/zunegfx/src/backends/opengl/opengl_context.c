@@ -1,3 +1,9 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    ZuneGfx Library - OpenGL Backend Context and its Owner Process
+*/
+
 #include "opengl_intern.h"
 
 #include <dos/dostags.h>
@@ -122,14 +128,6 @@ void OpenGL_StopOwner(void)
     DOSBase = NULL;
 }
 
-/*
- * OpenGL_CreateMasterContext - Create the master GL context
- *
- * The master context is created once against the first window that needs
- * GL rendering. It is published through ZuneGetMasterGLContext().
- *
- * Returns TRUE if the master context was created successfully.
- */
 static BOOL master_job(APTR arg)
 {
     struct Window *window = arg;
@@ -175,6 +173,10 @@ static BOOL master_job(APTR arg)
     return TRUE;
 }
 
+/*
+ * OpenGL_CreateMasterContext - Fallback when pre-init failed: creates the
+ * context against window, in the owner process. Returns TRUE on success.
+ */
 BOOL OpenGL_CreateMasterContext(struct Window *window)
 {
     if (!window || !GLBase) {
@@ -193,13 +195,6 @@ BOOL OpenGL_CreateMasterContext(struct Window *window)
     return OpenGL_InOwner(master_job, window);
 }
 
-/*
- * OpenGL_PreInitializeShaders - Initialize shaders during library init
- *
- * Creates a small off-screen layer and compiles the shaders against its GL
- * context. The context is kept alive for the library lifetime since GL
- * shader objects are bound to the context that created them.
- */
 /* The pre-init layer as a GL target, in 4 tags */
 static void preinit_tags(struct TagItem *tags)
 {
@@ -213,6 +208,11 @@ static void preinit_tags(struct TagItem *tags)
     tags[3].ti_Data = 0;
 }
 
+/*
+ * OpenGL_PreInitializeShaders - At the backend's first use, in the owner
+ * process: creates the context against a small off-screen layer and compiles
+ * the shaders. The context is kept for the library's lifetime.
+ */
 static BOOL preinit_job(APTR unused)
 {
     GLAContext preinit_ctx;
@@ -262,7 +262,7 @@ static BOOL preinit_job(APTR unused)
     /* Load FBO functions */
     OpenGL_LoadFBOFunctions();
 
-    /* Compile shaders - this is the slow part that benefits from pre-init */
+    /* Compile the shaders */
     if (OpenGL_InitShaders()) {
         D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: Shaders compiled successfully\n"));
         g_shaders_available = TRUE;
@@ -321,15 +321,12 @@ void OpenGL_MakeCurrentForCleanup(void)
  * OpenGL_CleanupPreInit - Clean up pre-init resources
  *
  * Called during library cleanup to free the pre-init layer and
- * release the public screen lock.
+ * release the public screen lock. The context itself is destroyed by
+ * OpenGLCleanupBackend().
  */
 void OpenGL_CleanupPreInit(void)
 {
     D(bug("[ZuneGfx:OpenGL] CleanupPreInit: Cleaning up pre-init resources\n"));
-
-    /* Note: We don't destroy the GL context here because it's stored as master_context
-     * and may be in use. It will be cleaned up when the library is expunged.
-     */
 
     if (g_preinit_layer) {
         DeleteLayer(0, g_preinit_layer);
@@ -352,9 +349,8 @@ void OpenGL_CleanupPreInit(void)
 }
 
 /*
- * OpenGL_GetMasterContext - Get the master GL context
- *
- * Public function - can be called from outside the backend.
+ * OpenGL_GetMasterContext - Get the master GL context, for
+ * ZuneGetMasterGLContext()
  */
 APTR OpenGL_GetMasterContext(void)
 {
@@ -380,7 +376,6 @@ APTR OpenGL_GetMasterContext(void)
  * OpenGL_EnsureMasterContext - Ensure master context exists
  *
  * Creates the master GL context if it doesn't exist, using the given window.
- * Public function - can be called from outside the backend.
  */
 APTR OpenGL_EnsureMasterContext(struct Window *window)
 {
@@ -547,13 +542,7 @@ void OpenGL_MakeCurrent(void)
 }
 
 /*
- * OpenGL_SwapBuffers - Swap the OpenGL framebuffer to screen
- *
- * This function is called from zunegfx_drawingboard.c when blitting
- * an OpenGL DrawingBoard to screen. For OpenGL, we don't do traditional
- * bitmap blitting - we just swap the GL framebuffer.
- *
- * This is an exported function that can be called from other modules.
+ * OpenGL_SwapBuffers - Swap the whole GL framebuffer
  */
 void OpenGL_SwapBuffers(void)
 {

@@ -69,7 +69,7 @@ BOOL AllocateDrawingBoardBitmap(struct DrawingBoard *board, ZuneBackend *backend
   } else {
     board->bitmap = AllocBitMap(board->width, board->height, board->depth, BMF_CLEAR,
                                 (board->flags & ZUNE_DRAWINGBOARD_LINEARMEM) ? NULL : window_bitmap);
-    board->pixel_format = 0; /* Not applicable for graphics.library */
+    board->pixel_format = 0; /* Unknown without a backend */
   }
 
   if (!board->bitmap) {
@@ -161,11 +161,7 @@ void CleanupDrawingBoard(struct RenderContext *rctx, struct DrawingBoard *board)
   /* Mark as invalid */
   board->valid = FALSE;
 
-  /*
-   * Cleanup backend-specific data (e.g., OpenGL FBO)
-   * This must be done before freeing the bitmap.
-   * Use the backend interface for proper abstraction.
-   */
+  /* Backend data (the OpenGL FBO) goes before the bitmap */
   if (board->backend_data) {
     backend = rctx ? ZuneGetRenderContextBackend(rctx) : ZuneFindBackendByType(BACKEND_OPENGL);
     if (backend && backend->ops && backend->ops->CleanupDrawingBoard) {
@@ -334,7 +330,7 @@ struct DrawingBoard *CreateDrawingBoardForRenderContextInternal(
     return NULL;
   }
 
-  /* Store colormap from RenderContext for legacy pen-based drawing. */
+  /* Colormap for pen brushes */
   if (rctx->colormap) {
     board->colormap = rctx->colormap;
     D(bug("ZuneGfx: DrawingBoard colormap set from RenderContext: %p\n", board->colormap));
@@ -342,12 +338,7 @@ struct DrawingBoard *CreateDrawingBoardForRenderContextInternal(
 
   D(bug("ZuneGfx: DrawingBoard bitmap allocated: %p\n", board->bitmap));
 
-  /*
-   * For OpenGL backend: FBO will be created lazily when the DrawingBoard
-   * is first used as a render target. The FBO is stored in backend_data.
-   *
-   * This happens in OpenGL_SwitchToDrawingBoard() when ZuneSetTarget() is called.
-   */
+  /* OpenGL creates the FBO (backend_data) when the board is first targeted */
 
   /* Add to tracking list */
   AddDrawingBoardToList(base, board);
@@ -371,12 +362,6 @@ BOOL ValidateDrawingBoard(struct DrawingBoard *board) {
   if (!board->valid) {
     return FALSE;
   }
-
-  /*
-   * Note: board->bitmap may be NULL for OpenGL backend!
-   * OpenGL uses its own framebuffer and doesn't need a bitmap.
-   * We only check dimensions here - bitmap is optional.
-   */
 
   if (board->width == 0 || board->height == 0) {
     return FALSE;
@@ -462,11 +447,8 @@ void BlitDrawingBoardInternal(struct DrawingBoard *src,
   D(bug("ZuneGfx: Blitting between DrawingBoards (%d,%d)->(%d,%d) %dx%d\n",
         src_x, src_y, dst_x, dst_y, width, height));
 
-  /*
-   * OpenGL to OpenGL: Not directly supported - would need texture copy
-   * OpenGL to Bitmap: Would need glReadPixels (not implemented yet)
-   * Bitmap to OpenGL: Would need texture upload (not implemented yet)
-   */
+  /* Bitmaps only: the caller syncs the source FBO, the destination FBO is
+   * not updated */
 
   /* Use fast blit if both surfaces are locked */
   if (src->pixels_locked && dst->pixels_locked) {

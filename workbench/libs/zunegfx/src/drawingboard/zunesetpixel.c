@@ -27,8 +27,8 @@ AROS_LH3(void, ZuneSetPixel,
     Sets the pixel value at the specified coordinates in a locked DrawingBoard.
 
 INPUTS
-    board - DrawingBoard (must be locked)
-    x, y - Pixel coordinates
+    rctx - RenderContext with a locked target board
+    point - Pixel position
     color - Pixel color in ARGB format
 
 RESULT
@@ -39,7 +39,7 @@ NOTES
     Coordinates are not bounds-checked for performance.
 
 SEE ALSO
-    ZuneGetPixel(), ZuneLockDrawingBoardPixels(), FastFillRect()
+    ZuneGetPixel(), ZuneLockDrawingBoardPixels()
 
 *****************************************************************************/
 {

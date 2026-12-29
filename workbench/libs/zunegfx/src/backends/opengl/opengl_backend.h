@@ -75,11 +75,7 @@ typedef struct OpenGLFBOData {
 /*
  * Global OpenGL backend state
  * Stored in ZuneBackendContext->private_data
- *
- * ARCHITECTURE:
- * - One global GL context, retargeted between windows with glASetRast()
- * - Each DrawingBoard gets its own FBO within that context
- * - Switching between DrawingBoards only requires glBindFramebuffer() (fast)
+ * One context, retargeted between windows with glASetRast(); an FBO per board.
  */
 struct OpenGLBatchState;
 
@@ -101,9 +97,9 @@ typedef struct OpenGLPrivateData {
      * only place geometry waits between ZuneBeginBatch and ZuneEndBatch. */
     struct OpenGLBatchState *gl_batch;
 
-    /* A window is drawn into its own FBO, a canvas kept between frames, and
-     * each swap shows all of it: a swap may flip to a buffer that holds an
-     * older frame (scan-out), so the back buffer cannot be drawn on directly */
+    /* A window is drawn into its own FBO, a canvas kept between frames;
+     * ZunePresent() copies a rectangle of it into GL's back buffer and
+     * swaps only that */
     struct MinList canvases;            /* struct OpenGLCanvas, per window */
     OpenGLFBOData *canvas;              /* bound while a window is the target */
 
@@ -131,12 +127,11 @@ typedef struct OpenGLPrivateData {
 /*
  * OpenGL_PreInitializeShaders - Pre-initialize shaders
  *
- * Called when the backend is first used, in the GL owner process. It
- * creates a GL context (which becomes the master context) and compiles
- * shaders.
+ * Called when the backend is first used; the work runs in the GL owner
+ * process. It creates a GL context (which becomes the master context) and
+ * compiles shaders.
  *
- * IMPORTANT: The window and GL context are kept alive for the library lifetime
- * because GL shader objects are bound to the context that created them.
+ * The context is kept for the library's lifetime: shader objects belong to it.
  *
  * Returns TRUE if shaders were compiled successfully, FALSE otherwise.
  */
@@ -145,8 +140,8 @@ BOOL OpenGL_PreInitializeShaders(void);
 /*
  * OpenGL_CleanupPreInit - Cleanup pre-initialization resources
  *
- * Called during library expunge to cleanup the master GL context,
- * window, and screen that were created during shader pre-initialization.
+ * Called during library expunge: frees the pre-init layer and bitmap and
+ * unlocks the public screen.
  */
 void OpenGL_CleanupPreInit(void);
 

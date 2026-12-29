@@ -3,9 +3,7 @@
 
     ZuneGfx Library - Internal Definitions
 
-    Clean internal interface for the unified target system and backend
-    architecture. This header defines the structures and functions used
-    internally by the library but not exposed in the public API.
+    Private object layouts and internal helpers.
 */
 
 #ifndef ZUNEGFX_INTERN_H
@@ -59,7 +57,6 @@ struct ColorCache;
 struct PenColorCache;
 struct ZuneTexture;
 
-/* Drawing Board - Off-screen rendering surface */
 /* Where each component sits inside a locked pixel. Derived from the pixel
  * format the driver reports at lock time, so direct writes land in the
  * order that bitmap actually uses. */
@@ -70,11 +67,12 @@ struct ZunePixelLayout {
   BOOL valid; /* FALSE = do not write this buffer directly */
 };
 
+/* Drawing Board - Off-screen rendering surface */
 struct DrawingBoard {
   struct Node node; /* For linking in lists */
 
   /* Surface properties */
-  struct BitMap *bitmap; /* Underlaying bitmap */
+  struct BitMap *bitmap; /* Underlying bitmap */
   struct RastPort *rastport;
   UWORD width, height;       /* Surface dimensions */
   UBYTE depth;               /* Color depth */
@@ -94,23 +92,23 @@ struct DrawingBoard {
   APTR backend_data;     /* Backend-specific data (e.g., FBO for OpenGL) */
 
   /* Parent window for OpenGL FBO support */
-  struct Window *parent_window; /* Window this DrawingBoard belongs to (for GL context) */
+  struct Window *parent_window; /* rctx->window at creation; NULL without one */
 
   /* State */
   BOOL valid; /* Surface is ready for use */
 };
 
-/* Render Port - Rendering context */
+/* RenderContext */
 struct RenderContext {
   struct Node node; /* For linking in lists */
 
-  /* Window binding (required for OpenGL context) */
-  struct Window *window;             /* Window this RenderContext belongs to */
+  /* Window binding */
+  struct Window *window;             /* NULL for a RastPort context; OpenGL needs one */
   struct RastPort *rastport;         /* Without a window: the RastPort it was made for */
 
   /* Target surfaces */
-  struct RastPort *target_rastport;        /* Target RastPort (screen/window) */
-  struct DrawingBoard *target_board; /* Current target DrawingBoard (or NULL for window) */
+  struct RastPort *target_rastport;        /* Current target: the window's, the RastPort's or the board's */
+  struct DrawingBoard *target_board; /* Current target DrawingBoard (NULL = window or RastPort) */
   struct ColorMap *colormap;         /* Color mapping */
   ULONG pixel_format;                /* Pixel format identifier */
 
@@ -118,7 +116,7 @@ struct RenderContext {
   ULONG backend_type;   /* Active backend */
   APTR backend_context; /* Backend-specific context (GL context, etc.) */
   APTR backend_vtable;  /* Backend function table */
-  struct PenCache *pen_cache; /* Backend-specific pen cache (graphics) */
+  struct PenCache *pen_cache; /* Pens for the RastPort fallbacks */
   struct ColorCache *color_cache;     /* Per-RenderContext color cache */
   struct PenColorCache *pen_color_cache; /* Per-RenderContext pen color cache */
 
@@ -173,14 +171,8 @@ struct ZuneTexture {
   BOOL valid;      /* Texture is ready for use */
   ULONG ref_count; /* Reference counting for cleanup */
 
-  /* Pre-tiled cache for optimized tiled rendering.
-   * When a texture is used for tiled rendering (e.g., backgrounds),
-   * we create a larger pre-tiled version (e.g., 256x256) on first use.
-   * This avoids repeatedly tiling small textures across large areas.
-   * Similar to the legacy BackFillInfo system in datatypescache.c.
-   *
-   * We store both a native BitMap (for hardware BltBitMap) and ARGB32 pixels
-   * (for software fallback). The BitMap path is preferred when available. */
+  /* Texture pre-tiled to a larger size for tiled draws: a bitmap for
+   * BltBitMap, ARGB32 pixels for the CPU path */
   struct BitMap *tiled_cache_bitmap;  /* Native pre-tiled bitmap for BltBitMap */
   APTR tiled_cache_pixels;            /* Pre-tiled pixel data (ARGB32) for software path */
   UWORD tiled_cache_width;            /* Width of pre-tiled cache (e.g., 256) */
@@ -209,10 +201,6 @@ struct ZuneTexture {
 
 /* Library base casting macro */
 #define ZRB(base) ((struct IntZuneGfxBase *)(base))
-
-/*****************************************************************************/
-/* Internal Color Structure */
-/*****************************************************************************/
 
 /*****************************************************************************/
 /* Library Base Structure */
@@ -313,7 +301,7 @@ void ZuneRasterDrawStroke(struct RenderContext *rctx, const struct ZuneRasterSur
 BOOL ZuneBrushToInternalColor(struct RenderContext *rctx,
                               const struct ZuneBrush *brush,
                               struct InternalColor *out_color);
-/* Drawingboard managment */
+/* DrawingBoard management */
 struct ZuneBackend;
 BOOL AllocateDrawingBoardBitmap(struct DrawingBoard *board,
                                 struct ZuneBackend *backend,
@@ -325,7 +313,6 @@ void UnlockDrawingBoardPixelsInternal(struct RenderContext *rctx);
 void CleanupZuneGfx(struct IntZuneGfxBase *base);
 BOOL InitializeZuneGfx(struct IntZuneGfxBase *base);
 
-/* Utilities */
 
 /* Texture management */
 void AddTextureToList(struct IntZuneGfxBase *base,
@@ -347,7 +334,7 @@ CreateTextureFromDataInternal(APTR data,
 
 extern struct List ZuneBackendList;
 
-/* Library bases - declared in zunegfx_init.c or backend files */
+/* CyberGfxBase/GLBase: zunegfx_init.c; GfxBase: autoinit */
 extern struct GfxBase *GfxBase;
 extern struct Library *CyberGfxBase;
 extern struct Library *GLBase;

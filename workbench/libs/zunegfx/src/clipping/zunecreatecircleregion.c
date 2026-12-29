@@ -34,8 +34,7 @@ AROS_LH2(struct Region *, ZuneCreateCircleRegion,
     Creates a circular region for clipping operations.
 
 INPUTS
-    center_x - X coordinate of circle center
-    center_y - Y coordinate of circle center
+    center - Circle centre
     radius - Radius of the circle in pixels
 
 RESULT

@@ -28,10 +28,10 @@ AROS_LH2(void, ZuneClearDrawingBoard,
          struct Library *, ZuneGfxBase, 12, zunegfx)
 
 /*  FUNCTION
-    Clears the entire DrawingBoard with the specified color.
+    Clears the RenderContext's target board with the specified color.
 
 INPUTS
-    board - DrawingBoard to clear (must not be NULL)
+    rctx - RenderContext whose target board is cleared
     color - Clear color in ARGB format (0xAARRGGBB)
 
 RESULT
@@ -42,7 +42,7 @@ NOTES
     based on the backend and whether pixels are currently locked.
 
 SEE ALSO
-    ZuneClearRenderContext(), FastFillRect()
+    ZuneClearRenderContext()
 
 *****************************************************************************/
 {
@@ -58,11 +58,7 @@ SEE ALSO
     return;
   }
 
-  /*
-   * Use ZuneClearRenderContext which is more efficient than DrawRectangle:
-   * - OpenGL: Uses glClear() which is hardware-optimized
-   * - CyberGfx: Uses optimized fill operations
-   */
+  /* The backend's clear: glClear() on OpenGL */
   struct InternalColor internal_color =
       ZuneColorToInternal(rctx, color, rctx->pixel_format);
   ZUNE_BACKEND_CALL(rctx, ClearRenderContext, &internal_color);

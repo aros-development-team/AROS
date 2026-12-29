@@ -64,7 +64,6 @@ void InitializeTexture(struct ZuneTexture *texture, UWORD width, UWORD height, U
     texture->valid = TRUE;
 }
 
-/* Get bits per pixel for a texture format */
 ULONG ConvertCyberGfxFormatToZuneFormat(ULONG cybergfx_format) {
     /* Convert CyberGraphics pixel format to Zune texture format */
     switch (cybergfx_format) {
@@ -82,6 +81,7 @@ ULONG ConvertCyberGfxFormatToZuneFormat(ULONG cybergfx_format) {
     }
 }
 
+/* Bits per pixel for a texture format */
 ULONG GetTextureFormatBPP(ULONG format) {
     switch (format) {
     case ZUNE_TEXTURE_FORMAT_ARGB32:
@@ -310,23 +310,17 @@ struct ZuneTexture *CreateTextureFromDatatypeInternal(APTR dt_handle, ULONG flag
           (ULONG)pixels[0], (ULONG)pixels[1],
           (ULONG)pixels[2], (ULONG)pixels[3]));
 
-    /*
-     * Fix alpha channel for images without alpha.
-     * PDTM_READPIXELARRAY with PBPAFMT_ARGB returns 32-bit pixels, but for
-     * images without alpha the alpha byte is undefined (often 0x00 = fully
-     * transparent). We must set it to 0xFF (fully opaque) to render correctly.
-     * This matches the behavior in datatypescache.c GetImageFromFile().
-     */
+    /* Without a mask the alpha byte is undefined: make it opaque */
     if (mask != mskHasAlpha)
     {
         ULONG pixel_count = (ULONG)tex_w * (ULONG)tex_h;
         ULONG i;
 #if !AROS_BIG_ENDIAN
         for (i = 0; i < pixel_count; i++)
-            pixels[i] |= 0x000000ff;  /* Set alpha to 0xFF (little-endian: BGRA in memory) */
+            pixels[i] |= 0x000000ff;  /* alpha is byte 0 (A,R,G,B in memory) */
 #else
         for (i = 0; i < pixel_count; i++)
-            pixels[i] |= 0xff000000;  /* Set alpha to 0xFF (big-endian: ARGB in memory) */
+            pixels[i] |= 0xff000000;  /* alpha is byte 0 (A,R,G,B in memory) */
 #endif
     }
 
@@ -369,7 +363,7 @@ struct ZuneTexture *CreateTextureFromDataInternal(APTR data, UWORD width, UWORD 
         return NULL;
     }
 
-    /* Copy pixel data row by row with endian conversion if needed */
+    /* Copy row by row */
     src_ptr = (UBYTE *)data;
     dst_ptr = (UBYTE *)texture->pixel_data;
     copy_width = MIN(pitch, texture->pitch);
@@ -381,14 +375,7 @@ struct ZuneTexture *CreateTextureFromDataInternal(APTR data, UWORD width, UWORD 
         dst_ptr += texture->pitch;
     }
 
-    /*
-     * Detect opaque textures for rendering optimization.
-     * If all pixels have alpha == 0xFF, we can skip alpha blending entirely
-     * in the rendering path, which is significantly faster.
-     *
-     * Only check ARGB32 format textures that have the ALPHA flag set,
-     * as those are the ones where this optimization matters.
-     */
+    /* An ARGB32 texture whose alpha is all 0xFF is drawn without blending */
     if (format == ZUNE_TEXTURE_FORMAT_ARGB32 && (flags & ZUNE_TEXTURE_ALPHA)) {
         BOOL is_opaque = TRUE;
         ULONG pixel_count = (ULONG)width * (ULONG)height;
@@ -396,7 +383,7 @@ struct ZuneTexture *CreateTextureFromDataInternal(APTR data, UWORD width, UWORD 
         ULONG i;
 
 #if !AROS_BIG_ENDIAN
-        /* Little-endian: alpha is in the low byte (BGRA memory layout) */
+        /* Little-endian: alpha (byte 0) is the low byte */
         for (i = 0; i < pixel_count; i++) {
             if ((pixels[i] & 0x000000FF) != 0xFF) {
                 is_opaque = FALSE;
@@ -404,7 +391,7 @@ struct ZuneTexture *CreateTextureFromDataInternal(APTR data, UWORD width, UWORD 
             }
         }
 #else
-        /* Big-endian: alpha is in the high byte (ARGB memory layout) */
+        /* Big-endian: alpha (byte 0) is the high byte */
         for (i = 0; i < pixel_count; i++) {
             if ((pixels[i] & 0xFF000000) != 0xFF000000) {
                 is_opaque = FALSE;
@@ -464,8 +451,6 @@ struct ZuneTexture *CreateTextureFromDrawingBoardInternal(
 
     return texture;
 }
-
-/* Texture rendering implemented directly in library functions */
 
 /*****************************************************************************/
 /* Texture Management Functions */

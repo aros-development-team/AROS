@@ -116,7 +116,7 @@ BOOL CybergfxSetupClipping(struct RenderContext *rctx, struct Region *region)
             DisposeRegion(install);
         return FALSE;
     }
-    /* Never wider than what clipped the layer before, Zune's scrolling say */
+    /* Never wider than the region already on the layer (e.g. Zune's scrolling) */
     outer = rctx->clipping_installed ? rctx->saved_clip_region : layer->ClipRegion;
     if (outer)
         AndRegionRegion(outer, install);
@@ -134,8 +134,8 @@ BOOL CybergfxSetupClipping(struct RenderContext *rctx, struct Region *region)
 /*****************************************************************************
  * CybergfxClipPixel
  *
- * Validates that a pixel write stays inside a DrawingBoard. When rendering
- * to a RastPort we trust the OS clipping and therefore always return TRUE.
+ * FALSE if the pixel lies outside the board, or outside the layer's or the
+ * context's clip region.
  *****************************************************************************/
 BOOL CybergfxClipPixel(struct RenderContext *rctx, WORD x, WORD y) {
     struct Layer *layer;
@@ -217,8 +217,7 @@ BOOL CybergfxClipRectangle(struct RenderContext *rctx, WORD x, WORD y, WORD widt
 /*****************************************************************************
  * CybergfxClearClipping
  *
- * Restores the previous clip region on the Layer (saved during SetupClipping).
- * For DrawingBoard targets, this is a no-op.
+ * Puts back the layer's previous region and frees a board's clip layer.
  *****************************************************************************/
 void CybergfxClearClipping(struct RenderContext *rctx) {
     if (!rctx)
@@ -229,8 +228,6 @@ void CybergfxClearClipping(struct RenderContext *rctx) {
 }
 
 /*****************************************************************************
- * CybergfxGetClipBounds
- *
  * CybergfxGetClipBounds
  *
  * Returns the buffer bounds for DrawingBoards; RastPorts report infinite
@@ -261,8 +258,6 @@ BOOL CybergfxGetClipBounds(struct RenderContext *rctx, WORD *min_x, WORD *min_y,
 /*****************************************************************************
  * CybergfxClipFillPixelArray
  *
- * CybergfxClipFillPixelArray
- *
  * Ensures FillPixelArray stays inside DrawingBoard bounds; RastPorts are
  * left to AROS clipping, but coordinates are still validated for boards.
  *****************************************************************************/
@@ -286,8 +281,6 @@ void CybergfxClipFillPixelArray(struct RenderContext *rctx, struct RastPort *ras
 }
 
 /*****************************************************************************
- * CybergfxClipFillPixelArrayDirect
- *
  * CybergfxClipFillPixelArrayDirect
  *
  * Performs a buffer-safe fill for locked DrawingBoards by clamping to the
@@ -324,9 +317,7 @@ void CybergfxClipFillPixelArrayDirect(struct RenderContext *rctx, ULONG *pixels,
 /*****************************************************************************
  * CybergfxWritePixelClamped
  *
- * Writes a single ARGB pixel into a locked DrawingBoard buffer while enforcing
- * buffer bounds. Intended for tight loops that previously repeated the same
- * bounds checks.
+ * Writes one packed pixel to a locked board, dropping it outside the buffer.
  *****************************************************************************/
 void CybergfxWritePixelClamped(ULONG *pixels, UWORD pitch_pixels,
                                UWORD buffer_width, UWORD buffer_height,

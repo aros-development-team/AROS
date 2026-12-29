@@ -21,11 +21,34 @@
 #endif
 
 
+/*****************************************************************************
+
+    NAME */
 AROS_LH3(ULONG, ZuneGetTexturePixel,
+
+         /*  SYNOPSIS */
          AROS_LHA(struct RenderContext *, rctx, A0),
          AROS_LHA(struct ZuneTexture *, texture, A1),
          AROS_LHA(struct ZunePoint *, point, A2),
+
+         /*  LOCATION */
          struct Library *, ZuneGfxBase, 80, zunegfx)
+
+/*  FUNCTION
+    Reads one pixel of a texture.
+
+INPUTS
+    rctx - RenderContext the texture was created with (may be NULL)
+    texture - Texture to read
+    point - Pixel position
+
+RESULT
+    The pixel as 0xAARRGGBB, or 0 if out of bounds or locked.
+
+SEE ALSO
+    ZuneSetTexturePixel(), ZuneLockTexturePixels()
+
+*****************************************************************************/
 {
     AROS_LIBFUNC_INIT
 

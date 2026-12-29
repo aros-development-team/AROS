@@ -34,10 +34,7 @@ AROS_LH2(struct Region *, ZuneCreateRoundedRectRegion,
     Creates a rounded rectangle region for clipping operations.
 
 INPUTS
-    x - Left edge of rectangle
-    y - Top edge of rectangle
-    w - Width of rectangle
-    h - Height of rectangle
+    rect_input - Rectangle
     corner_radius - Radius of rounded corners
 
 RESULT
@@ -111,7 +108,7 @@ SEE ALSO
       return NULL;
     }
 
-    /* Top and bottom strips */
+    /* Full-width band between the corners */
     rect.MinX = x;
     rect.MaxX = x + w - 1;
     rect.MinY = y + effective_radius;

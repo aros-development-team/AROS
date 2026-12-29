@@ -31,8 +31,8 @@ AROS_LH2(ULONG, ZuneGetPixel,
 DrawingBoard.
 
 INPUTS
-    board - DrawingBoard (must be locked)
-    x, y - Pixel coordinates
+    rctx - RenderContext with a locked target board
+    point - Pixel position
 
 RESULT
     Pixel value in ARGB format, or 0 if failed.
