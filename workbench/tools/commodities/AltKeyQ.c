@@ -4,50 +4,27 @@
     AltKeyQ -- Enter characters by their ANSI number.
 */
 
-/******************************************************************************
-
+/****** AltKeyQ
     NAME
-
-        AltKeyQ
+        AltKeyQ -- Enter characters by their decimal code.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K
+        AltKeyQ [CX_PRIORITY <n>]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Enter characters by pressing the ALT key and ANSI number of
-        the character. It's a clone of a Commodity which you can
-        find under the same name in Aminet.
+        Hold down the left Alt key and enter a decimal character code on the
+        numeric keypad. Release Alt to insert the character. For example,
+        enter 120 to insert x. Use codes 1 through 255. The character must be representable in
+        the current keymap. Code 0 does not insert a character.
+        Use Exchange to enable, disable or remove the commodity.
 
     INPUTS
-
-        CX_PRIORITY  --  The priority of the commodity
-
-    RESULT
-
-    NOTES
-
-    EXAMPLE
-
-        <Alt> 1 2 0 inserts 'x' into the input stream.
-
-    BUGS
-
-        You can only enter characters which are defined
-        in the keymap of your keyboard.
-
-    SEE ALSO
-
-    INTERNALS
-
-    HISTORY
-
-******************************************************************************/
+        CX_PRIORITY - Commodity priority (default 0).
+        The Shell also accepts PRI.
+*******/
 
 #define DEBUG 0
 #include <aros/debug.h>

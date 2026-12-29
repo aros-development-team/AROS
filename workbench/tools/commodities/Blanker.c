@@ -19,6 +19,8 @@
         SECONDS     - Inactivity interval in seconds (default 30).
         STARS       - Number of stars (default 200). Use 0 through 1000.
 
+        Use a positive inactivity interval.
+
         The Shell also accepts PRI, SEC and ST as aliases. The full names
         can be used as Workbench icon tooltypes.
 *******/

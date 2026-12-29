@@ -4,43 +4,34 @@
     ASCIITable -- Insert characters to clipboard from GUI.
  */
 
-/******************************************************************************
-
+/****** ASCIITable
     NAME
-
-        ASCIITable
+        ASCIITable -- Copy characters to the clipboard.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K,CX_POPKEY/K,CX_POPUP/S
+        ASCIITable [CX_PRIORITY <n>] [CX_POPKEY <expression>] [CX_POPUP]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Insert characters to clipboard from GUI
+        Open the character table with the popup shortcut. Select characters to
+        append them to the editable text field, which holds up to 60 characters.
+        Copy the text to clipboard unit 0, or clear the field to start again.
+        The table displays character codes 32 through 127 and 160 through 255.
+        Point to a character to see its decimal and hexadecimal codes.
+        Use Exchange to enable, disable or remove the commodity.
 
     INPUTS
-
-        CX_PRIORITY  --  Priority of the ASCIITable broker
-        CX_POPKEY    --  Hotkey combination for ASCIITable
-        CX_POPUP     --  Appear at startup
-
-    RESULT
+        CX_PRIORITY - Commodity priority (default 0).
+        CX_POPKEY   - Popup shortcut (default ctrl alt a).
+        CX_POPUP    - Open the window at startup (default off).
+        Use CX_POPUP=YES in the Workbench icon tooltypes.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
-
-******************************************************************************/
+        An error opening the clipboard is reported in a requester.
+        Clipboard write failures are not reported by the copy action.
+*******/
 
 #define MUIMASTER_YES_INLINE_STDARG
 

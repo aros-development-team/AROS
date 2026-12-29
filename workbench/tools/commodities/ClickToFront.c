@@ -4,47 +4,31 @@
     ClickToFront commodity -- puts windows to front when clicked in.
 */
 
-/******************************************************************************
-
+/****** ClickToFront
     NAME
-
-        ClickToFront
+        ClickToFront -- Bring a window to the front by clicking in it.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K, QUALIFIER/K, NUMCLICKS/N/K
+        ClickToFront [CX_PRIORITY <n>] [QUALIFIER <name>] [NUMCLICKS <n>]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Automatically raises and activates a window when clicking in it.
+        Click in a window with the configured keyboard qualifier to bring it
+        to the front and activate it. Multiple clicks must fall within the
+        system double-click interval.
+        Use Exchange to enable, disable or remove the commodity.
 
     INPUTS
-
-        CX_PRIORITY  --  The priority of the commodity
-        
-        QUALIFIER    --  Qualifier to match the clicks (LEFT_ALT, RIGHT_ALT,
-                         CTRL or NONE).
-        
-        NUMCLICKS    --  Number of clicks to bring window to front. Value
-                         must be greater than 0.
-
-    RESULT
-
-    NOTES
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
-
-******************************************************************************/
+        CX_PRIORITY - Commodity priority (default 0).
+        QUALIFIER - LEFT_ALT, RIGHT_ALT, CTRL or NONE (default NONE).
+            Names are case-sensitive; unrecognized names select NONE.
+            The low eight qualifier bits must match the selected qualifier
+            exactly; additional modifiers in those bits prevent activation.
+        NUMCLICKS - Number of clicks (default 2). Use a positive number.
+        The Shell also accepts PRI and CLICKS.
+*******/
 
 #include <aros/symbolsets.h>
 #include <workbench/startup.h>

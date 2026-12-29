@@ -3,7 +3,7 @@
         FKey -- Assign actions to keyboard shortcuts.
 
     SYNOPSIS
-        FKey [CX_PRIORITY <n>] [CX_POPKEY <expression>] [CX_POPUP]
+        FKey [CX_PRIORITY <n>] [CX_POPKEY <expression>] [CX_POPUP] [PORT <name>] [QUIET]
 
     LOCATION
         SYS:Tools/Commodities
@@ -33,6 +33,9 @@
         CX_PRIORITY - Commodity priority (default 0).
         CX_POPKEY   - Popup key expression (default ctrl alt f).
         CX_POPUP    - Open the configuration window at startup.
+            Off by default from the Shell; on by default from Workbench.
+        PORT - Accepted by the Shell parser but not used.
+        QUIET - Accepted by the Shell parser but not used.
 
         Workbench tooltypes use the same names; set CX_POPUP=YES to open
         the window at startup.
