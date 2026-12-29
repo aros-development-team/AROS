@@ -15,7 +15,7 @@
         updates that preference when the IControl settings change.
 
         During resizing, Opaque may defer updates while an application has
-        an unprocessed size notification. This wait is bounded.
+        an unprocessed size notification. The wait is limited to 25 update cycles.
         Use Exchange to enable, disable or remove the commodity.
 
     INPUTS

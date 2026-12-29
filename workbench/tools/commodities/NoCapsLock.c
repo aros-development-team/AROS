@@ -4,45 +4,28 @@
     NoCapsLock commodity -- Renders the CAPS LOCK key ineffective
 */
 
-/******************************************************************************
-
+/****** NoCapsLock
     NAME
-
-        NoCapsLock
+        NoCapsLock -- Suppress the Caps Lock qualifier.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K
+        NoCapsLock [CX_PRIORITY <n>]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Renders the CAPS LOCK key ineffective.
+        NoCapsLock removes the Caps Lock qualifier from matching keyboard
+        input events. It does not change the keyboard hardware state.
+        Use Exchange to enable, disable or remove the commodity.
 
     INPUTS
-
-        CX_PRIORITY  --  The priority of the commodity
-
-    RESULT
-
-    NOTES
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
+        CX_PRIORITY - Commodity priority (default 0).
+        The Shell also accepts PRI.
 
     HISTORY
-
-    05.03.2000  SDuvan   implemented
-
-******************************************************************************/
+        05.03.2000  SDuvan   implemented
+*******/
 
 #include <aros/symbolsets.h>
 #include <intuition/intuition.h>
