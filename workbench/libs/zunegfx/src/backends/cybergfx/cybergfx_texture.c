@@ -680,7 +680,9 @@ ULONG CybergfxGetTexturePixel(struct ZuneTexture *texture, WORD x, WORD y) {
 
   switch (bytes_per_pixel) {
   case 4:
-    pixel = *(ULONG *)pixel_ptr;
+    /* ARGB32 texels are bytes A,R,G,B */
+    pixel = ((ULONG)pixel_ptr[0] << 24) | ((ULONG)pixel_ptr[1] << 16) |
+            ((ULONG)pixel_ptr[2] << 8) | pixel_ptr[3];
     break;
   case 3:
     pixel = (pixel_ptr[0] << 16) | (pixel_ptr[1] << 8) | pixel_ptr[2];
@@ -1114,6 +1116,7 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
   UWORD cache_height = texture->tiled_cache_height;
   ULONG *dest_pixels = (ULONG *)board->pixels;
   ULONG dest_pitch_pixels = board->pitch / 4;
+  UWORD ox = 0, oy = 0;
 
   if (!cache_pixels || !board->pixel_layout.valid) {
     D(bug("RenderTiledCacheToDrawingBoard: No pixel cache or 32-bit layout\n"));
@@ -1128,8 +1131,9 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
   {
     LONG cw = (LONG)dest_width, ch = (LONG)dest_height;
 
-    if (dest_x < 0) { cw += dest_x; dest_x = 0; }
-    if (dest_y < 0) { ch += dest_y; dest_y = 0; }
+    /* Clipped off the left or top: the tiling keeps its phase */
+    if (dest_x < 0) { cw += dest_x; ox = -dest_x; dest_x = 0; }
+    if (dest_y < 0) { ch += dest_y; oy = -dest_y; dest_y = 0; }
     if (dest_x + cw > board->width)  cw = board->width - dest_x;
     if (dest_y + ch > board->height) ch = board->height - dest_y;
     if (cw <= 0 || ch <= 0)
@@ -1143,7 +1147,7 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
 
   /* Process each destination row */
   for (UWORD dy = 0; dy < dest_height; dy++) {
-    UWORD cache_y = dy % cache_height;
+    UWORD cache_y = (dy + oy) % cache_height;
     ULONG *cache_row = cache_pixels + (cache_y * cache_width);
     ULONG *dest_row = dest_pixels + ((dest_y + dy) * dest_pitch_pixels) + dest_x;
 
@@ -1151,7 +1155,7 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
       /* Alpha blending path - use SIMD-accelerated blending */
       UWORD dx = 0;
       while (dx < dest_width) {
-        UWORD cache_x = dx % cache_width;
+        UWORD cache_x = (dx + ox) % cache_width;
         UWORD copy_width = cache_width - cache_x;
         if (dx + copy_width > dest_width)
           copy_width = dest_width - dx;
@@ -1165,7 +1169,7 @@ static BOOL RenderTiledCacheToDrawingBoard(struct RenderContext *rctx,
       /* Opaque path: copy in the board's component order */
       UWORD dx = 0;
       while (dx < dest_width) {
-        UWORD cache_x = dx % cache_width;
+        UWORD cache_x = (dx + ox) % cache_width;
         UWORD copy_width = cache_width - cache_x;
         if (dx + copy_width > dest_width)
           copy_width = dest_width - dx;
@@ -1217,6 +1221,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
   ULONG src_pitch_pixels = texture->pitch / 4;
   ULONG *dest_pixels = (ULONG *)board->pixels;
   ULONG dest_pitch_pixels = board->pitch / 4;
+  UWORD ox = 0, oy = 0;
 
   D(bug("CybergfxDrawTextureTiledToDrawingBoard: Tiling %dx%d to %dx%d, needs_alpha=%d (flags=0x%x)\n",
         tex_width, tex_height, dest_width, dest_height, needs_alpha_blend, texture->flags));
@@ -1226,8 +1231,8 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
   {
     LONG cw = (LONG)dest_width, ch = (LONG)dest_height;
 
-    if (dest_x < 0) { cw += dest_x; dest_x = 0; }
-    if (dest_y < 0) { ch += dest_y; dest_y = 0; }
+    if (dest_x < 0) { cw += dest_x; ox = -dest_x; dest_x = 0; }
+    if (dest_y < 0) { ch += dest_y; oy = -dest_y; dest_y = 0; }
     if (dest_x >= board->width || dest_y >= board->height)
       return TRUE; /* Nothing to draw, but not an error */
     if (dest_x + cw > board->width)  cw = board->width - dest_x;
@@ -1240,7 +1245,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
 
   /* Process each destination row */
   for (UWORD dy = 0; dy < dest_height; dy++) {
-    UWORD src_y = dy % tex_height;
+    UWORD src_y = (dy + oy) % tex_height;
     ULONG *src_row = src_pixels + (src_y * src_pitch_pixels);
     ULONG *dest_row = dest_pixels + ((dest_y + dy) * dest_pitch_pixels) + dest_x;
 
@@ -1248,7 +1253,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
       /* Alpha blending path - use SIMD-accelerated row blending */
       UWORD dx = 0;
       while (dx < dest_width) {
-        UWORD src_x = dx % tex_width;
+        UWORD src_x = (dx + ox) % tex_width;
         UWORD copy_width = tex_width - src_x;
         if (dx + copy_width > dest_width)
           copy_width = dest_width - dx;
@@ -1262,7 +1267,7 @@ static BOOL CybergfxDrawTextureTiledToDrawingBoard(struct RenderContext *rctx,
       /* Opaque path: copy in the board's component order */
       UWORD dx = 0;
       while (dx < dest_width) {
-        UWORD src_x = dx % tex_width;
+        UWORD src_x = (dx + ox) % tex_width;
         UWORD copy_width = tex_width - src_x;
         if (dx + copy_width > dest_width)
           copy_width = dest_width - dx;

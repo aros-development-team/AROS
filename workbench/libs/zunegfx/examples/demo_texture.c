@@ -8,7 +8,6 @@
     - ZuneCreateTextureFromDrawingBoard, ZuneCreateTextureFromFile
     - ZuneDestroyTexture, ZuneIsTextureValid
     - ZuneUpdateTextureData
-    - ZuneLockTexturePixels, ZuneUnlockTexturePixels
     - ZuneGetTexturePixel, ZuneSetTexturePixel
     - ZuneDrawTextureStyled: position, scaling, source region, tint, tiling
 
@@ -16,6 +15,8 @@
 */
 
 #include "demo_common.h"
+
+#include <aros/macros.h>
 
 static void RunTextureDemo(struct DemoContext *ctx)
 {
@@ -34,7 +35,7 @@ static void RunTextureDemo(struct DemoContext *ctx)
         return;
     }
 
-    /* Create gradient pattern */
+    /* Gradient; ARGB32 texels are bytes A,R,G,B */
     {
         ULONG *px = (ULONG *)pixel_data;
         ULONG i, j;
@@ -43,7 +44,7 @@ static void RunTextureDemo(struct DemoContext *ctx)
                 UBYTE r = (UBYTE)(255 * j / tex_w);
                 UBYTE b = (UBYTE)(255 * i / tex_h);
                 UBYTE g = (UBYTE)(128 + 127 * ((i + j) & 1));
-                px[i * tex_w + j] = ZUNE_COLOR_ARGB32(255, r, g, b);
+                px[i * tex_w + j] = AROS_LONG2BE(ZUNE_COLOR_ARGB32(255, r, g, b));
             }
     }
 
@@ -103,30 +104,26 @@ static void RunTextureDemo(struct DemoContext *ctx)
     ZuneDrawTextAt(rctx, 250, 190, "Pixel manipulation:", 19,
                    ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
     {
-        ULONG pitch = 0;
-        APTR lock = ZuneLockTexturePixels(rctx, tex, &pitch);
-        if (lock) {
-            struct ZunePoint p;
-            /* Draw a white cross at center */
-            for (int i = 0; i < 10; i++) {
-                p.x = 27 + i; p.y = 32;
-                ZuneSetTexturePixel(rctx, tex, &p, ZUNE_WHITE);
-                p.x = 32; p.y = 27 + i;
-                ZuneSetTexturePixel(rctx, tex, &p, ZUNE_WHITE);
-            }
+        struct ZunePoint p;
+        ULONG sampled;
 
-            p.x = 10; p.y = 10;
-            ULONG sampled = ZuneGetTexturePixel(rctx, tex, &p);
-            printf("  GetTexturePixel(10,10) = 0x%08X\n", (unsigned int)sampled);
-
-            ZuneUnlockTexturePixels(rctx, tex);
-
-            ZuneDrawTextureStyled(rctx, tex, ZUNE_RECT_PTR(250, 205, 0, 0), NULL);
+        /* A white cross at the centre; texels can't be set while locked */
+        for (int i = 0; i < 10; i++) {
+            p.x = 27 + i; p.y = 32;
+            ZuneSetTexturePixel(rctx, tex, &p, ZUNE_WHITE);
+            p.x = 32; p.y = 27 + i;
+            ZuneSetTexturePixel(rctx, tex, &p, ZUNE_WHITE);
         }
+
+        p.x = 10; p.y = 10;
+        sampled = ZuneGetTexturePixel(rctx, tex, &p);
+        printf("  GetTexturePixel(10,10) = 0x%08X\n", (unsigned int)sampled);
+
+        ZuneDrawTextureStyled(rctx, tex, ZUNE_RECT_PTR(250, 205, 0, 0), NULL);
     }
 
     /* UpdateTextureData */
-    ZuneDrawTextAt(rctx, 350, 190, "Updated data:", 13,
+    ZuneDrawTextAt(rctx, 420, 190, "Updated data:", 13,
                    ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
     {
         ULONG *px = (ULONG *)pixel_data;
@@ -134,12 +131,12 @@ static void RunTextureDemo(struct DemoContext *ctx)
         for (i = 0; i < tex_h; i++)
             for (j = 0; j < tex_w; j++) {
                 UBYTE v = (UBYTE)(255 * ((i + j) % 16) / 15);
-                px[i * tex_w + j] = ZUNE_COLOR_ARGB32(255, v, v, v);
+                px[i * tex_w + j] = AROS_LONG2BE(ZUNE_COLOR_ARGB32(255, v, v, v));
             }
         struct ZuneRect rect = {0, 0, tex_w, tex_h};
         ZuneUpdateTextureData(rctx, tex, pixel_data, &rect);
 
-        ZuneDrawTextureStyled(rctx, tex, ZUNE_RECT_PTR(350, 205, 0, 0), NULL);
+        ZuneDrawTextureStyled(rctx, tex, ZUNE_RECT_PTR(420, 205, 0, 0), NULL);
     }
 
     /* CreateTextureFromFile */
