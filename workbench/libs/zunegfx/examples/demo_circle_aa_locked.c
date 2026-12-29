@@ -3,10 +3,8 @@
 
     ZuneGfx Library - AA Circle Demo (Locked DrawingBoard)
 
-    Tests antialiased circle functions with locked pixel access:
-    - ZuneFillCircleAA
-    - ZuneFillCircleStyledAA (fill + border)
-    - ZuneDrawCircleOutlineStyledAA
+    ZuneDrawCircle() with ZUNE_SHAPE_ANTIALIAS: fills, outlines, fill +
+    border, with locked pixel access.
 
     Usage: demo_circle_aa_locked [cybergfx|opengl]
 */

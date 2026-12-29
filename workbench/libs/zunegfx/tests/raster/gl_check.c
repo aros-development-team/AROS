@@ -1,7 +1,10 @@
 /*
-    Draws antialiased shapes through the real GLSL rounded-rect shader, set up
-    as opengl_drawing.c sets it up, and compares the result with the CPU
-    rasteriser pixel for pixel. macOS only: it needs a legacy OpenGL context
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Draws antialiased shapes through the real GLSL rounded-rect shader (set
+    up as opengl_drawing.c does) and polygons through the stage (as
+    opengl_raster.c does), and compares the result with the CPU rasteriser
+    pixel for pixel. macOS only: it needs a legacy OpenGL context
     for #version 110 and the fixed-function built-ins. Run with "make gl".
 */
 

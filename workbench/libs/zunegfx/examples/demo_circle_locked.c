@@ -3,10 +3,8 @@
 
     ZuneGfx Library - Circle Demo (Locked DrawingBoard)
 
-    Tests non-AA circle functions with locked pixel access:
-    - ZuneDrawCircle (solid brush)
-    - ZuneDrawCircleOutline
-    - ZuneDrawCircleOutlineStyled
+    ZuneDrawCircle(): fills, outlines of several widths, translucent
+    overlap, with locked pixel access.
 
     Usage: demo_circle_locked [cybergfx|opengl]
 */

@@ -1,12 +1,14 @@
 /*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
     Host test for the zunegfx shape rasteriser (src/raster/zune_raster.c).
-    Polygons are checked against a brute-force evaluation of every edge.
 
     Every case is drawn into a memory surface and checked against the GLSL
     shader's formula, so the CPU and GPU backends are held to one result,
     and against properties any shape must have: each pixel produced at most
     once, nothing outside the clip, crisp pixel-aligned edges, exact border
-    widths, mirror symmetry. Build and run with "make".
+    widths, mirror symmetry. Polygons and strokes are checked against a
+    brute-force evaluation of every edge instead. Build and run with "make".
 */
 
 #include <stdlib.h>

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
 """Pull the rounded-rect shaders out of opengl_shaders.c for gl_check.
 
 The C sources splice ZUNE_AA_HALF_BAND into the GLSL with ZUNE_STR; the value

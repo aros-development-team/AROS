@@ -3,11 +3,8 @@
 
     ZuneGfx Library - AA Rectangle Demo (Locked DrawingBoard)
 
-    Tests antialiased rectangle functions with locked pixel access:
-    - ZuneFillRectangleRoundedAA
-    - ZuneFillRectangleRoundedStyledAA (fill + border)
-    - ZuneDrawRectangleRoundedOutlineAA
-    - ZuneDrawRectangleRoundedOutlineStyledAA
+    ZuneDrawRect() with ZUNE_SHAPE_ANTIALIAS: rounded fills, outlines, fill
+    + border, gradients, with locked pixel access.
 
     Usage: demo_rect_aa_locked [cybergfx|opengl]
 */

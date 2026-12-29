@@ -3,8 +3,8 @@
 
     ZuneGfx Library - Polygon Demo (Locked DrawingBoard)
 
-    Tests polygon fill with locked pixel access:
-    - ZuneFillPolygon with solid, gradient, and texture brushes
+    ZuneFillPolygon() with solid, gradient and texture brushes, with locked
+    pixel access.
 
     Usage: demo_polygon_locked [cybergfx|opengl]
 */

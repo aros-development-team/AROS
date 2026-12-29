@@ -3,14 +3,8 @@
 
     ZuneGfx Library - Rectangle Demo (Locked DrawingBoard)
 
-    Tests all non-AA rectangle functions with locked pixel access:
-    - ZuneDrawRectangle (solid, gradient, texture brush)
-    - ZuneDrawRectangleOutline
-    - ZuneDrawRectangleOutlineStyled
-    - ZuneDrawRectangleRounded (solid, gradient, texture brush)
-    - ZuneDrawRectangleRoundedOutline
-    - ZuneDrawRectangleRoundedOutlineStyled
-    - ZuneDrawRectangleRoundedStyled (fill + border)
+    Draws with ZuneDrawRect(): solid, outlined, rounded, translucent,
+    gradient and texture fills, fill + border, with locked pixel access.
 
     Usage: demo_rect_locked [cybergfx|opengl]
 */

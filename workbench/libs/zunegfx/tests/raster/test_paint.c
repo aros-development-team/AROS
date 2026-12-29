@@ -1,7 +1,9 @@
 /*
- * Host test for ZunePaint_Row: gradients, textures and patterns sampled the
- * way both backends now see them.
- */
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Host test for ZunePaint_Row: gradients, textures and patterns, sampled
+    as both backends sample them.
+*/
 
 #include <stdio.h>
 #include <string.h>

@@ -1,4 +1,6 @@
 /*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
     Host test for the GPU staging surface (src/raster/zune_stage.c).
 
     Each shape is drawn twice: onto a canvas the way the CPU backend draws it,

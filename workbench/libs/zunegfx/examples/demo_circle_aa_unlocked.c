@@ -3,10 +3,8 @@
 
     ZuneGfx Library - AA Circle Demo (Unlocked DrawingBoard)
 
-    Tests antialiased circle functions with standard rastport operations:
-    - ZuneFillCircleAA
-    - ZuneFillCircleStyledAA (fill + border)
-    - ZuneDrawCircleOutlineStyledAA
+    ZuneDrawCircle() with ZUNE_SHAPE_ANTIALIAS: fills, outlines, fill +
+    border, on an unlocked DrawingBoard.
 
     Usage: demo_circle_aa_unlocked [cybergfx|opengl]
 */

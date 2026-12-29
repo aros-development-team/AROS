@@ -3,11 +3,8 @@
 
     ZuneGfx Library - Text Demo (Locked DrawingBoard)
 
-    Tests text functions with locked pixel access:
-    - ZuneSetFont
-    - ZuneTextLength
-    - ZuneTextFit
-    - ZuneDrawText / ZuneDrawTextAt
+    ZuneSetFont, ZuneTextLength, ZuneTextFit, ZuneDrawText /
+    ZuneDrawTextAt, with locked pixel access.
 
     Usage: demo_text_locked [cybergfx|opengl]
 */
@@ -47,22 +44,22 @@ static void DrawText(struct DemoContext *ctx)
                    ZUNE_TEXTSTYLE(.color = ZUNE_COLOR_ARGB32(255, 255, 128, 0)));
     y += 25;
 
-    /* Text with background (JAM2) */
-    ZuneDrawTextAt(rctx, 20, y, "=== Text With Background (JAM2) ===", 36,
+    /* Text with a background colour */
+    ZuneDrawTextAt(rctx, 20, y, "=== Text With Background ===", 28,
                    ZUNE_TEXTSTYLE(.color = ZUNE_WHITE));
     y += 20;
 
     ZuneDrawTextAt(rctx, 20, y, "White on Blue", 13,
-                   ZUNE_TEXTSTYLE(.color = ZUNE_TEXTSTYLE(.color = ZUNE_WHITE, .background = ZUNE_BLUE)));
+                   ZUNE_TEXTSTYLE(.color = ZUNE_WHITE, .background = ZUNE_BLUE));
     y += 16;
     ZuneDrawTextAt(rctx, 20, y, "Black on Yellow", 15,
-                   ZUNE_TEXTSTYLE(.color = ZUNE_TEXTSTYLE(.color = ZUNE_BLACK, .background = ZUNE_YELLOW)));
+                   ZUNE_TEXTSTYLE(.color = ZUNE_BLACK, .background = ZUNE_YELLOW));
     y += 16;
     ZuneDrawTextAt(rctx, 20, y, "Red on Lightgray", 16,
-                   ZUNE_TEXTSTYLE(.color = ZUNE_TEXTSTYLE(.color = ZUNE_RED, .background = ZUNE_LIGHTGRAY)));
+                   ZUNE_TEXTSTYLE(.color = ZUNE_RED, .background = ZUNE_LIGHTGRAY));
     y += 16;
     ZuneDrawTextAt(rctx, 20, y, "Green on Darkgray", 17,
-                   ZUNE_TEXTSTYLE(.color = ZUNE_TEXTSTYLE(.color = ZUNE_GREEN, .background = ZUNE_DARKGRAY)));
+                   ZUNE_TEXTSTYLE(.color = ZUNE_GREEN, .background = ZUNE_DARKGRAY));
     y += 25;
 
     /* Text measurement */

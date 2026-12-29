@@ -3,8 +3,8 @@
 
     ZuneGfx Library - Polygon Demo (Unlocked DrawingBoard)
 
-    Tests polygon fill with standard rastport operations:
-    - ZuneFillPolygon with solid, gradient, and texture brushes
+    ZuneFillPolygon() with solid, gradient and texture brushes, on an
+    unlocked DrawingBoard.
 
     Usage: demo_polygon_unlocked [cybergfx|opengl]
 */

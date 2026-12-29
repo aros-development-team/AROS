@@ -3,14 +3,8 @@
 
     ZuneGfx Library - Rectangle Demo (Unlocked DrawingBoard)
 
-    Tests all non-AA rectangle functions with standard rastport operations:
-    - ZuneDrawRectangle (solid, gradient, texture brush)
-    - ZuneDrawRectangleOutline
-    - ZuneDrawRectangleOutlineStyled
-    - ZuneDrawRectangleRounded (solid, gradient, texture brush)
-    - ZuneDrawRectangleRoundedOutline
-    - ZuneDrawRectangleRoundedOutlineStyled
-    - ZuneDrawRectangleRoundedStyled (fill + border)
+    Draws with ZuneDrawRect(): solid, outlined, rounded, translucent,
+    gradient and texture fills, fill + border, on an unlocked DrawingBoard.
 
     Usage: demo_rect_unlocked [cybergfx|opengl]
 */

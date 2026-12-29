@@ -108,7 +108,7 @@ struct Build
     struct Library *base;
     struct RenderContext *rctx;
     struct DrawingBoard *linear;    /* locked target */
-    struct DrawingBoard *plain;     /* unlocked target, drawn through its RastPort */
+    struct DrawingBoard *plain;     /* unlocked target */
 };
 
 static BOOL build_open(struct Build *b, struct Window *win)
@@ -248,6 +248,7 @@ int main(void)
         PrintFault(IoErr(), "zunegfx_bench");
         return RETURN_FAIL;
     }
+    memset(builds, 0, sizeof builds);
     if (args[2])
         samples = *(LONG *)args[2];
     if (samples < 5 || samples > MAX_SAMPLES)
@@ -274,7 +275,6 @@ int main(void)
     if (!win)
         goto out;
 
-    memset(builds, 0, sizeof builds);
     builds[0].name = (const char *)args[0];
     builds[1].name = (const char *)args[1];
     builds[0].backend = builds[1].backend = BACKEND_CYBERGFX;

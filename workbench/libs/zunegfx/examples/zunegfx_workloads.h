@@ -1,12 +1,12 @@
-#ifndef ZUNEGFX_WORKLOADS_H
-#define ZUNEGFX_WORKLOADS_H
-
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     The shape workloads zunegfx_bench times and zunegfx_glcheck compares:
     40 shapes per workload in a 640 x 400 area, offset by origin_x/origin_y.
 */
+
+#ifndef ZUNEGFX_WORKLOADS_H
+#define ZUNEGFX_WORKLOADS_H
 
 #include <libraries/zunegfx.h>
 #include <proto/zunegfx.h>

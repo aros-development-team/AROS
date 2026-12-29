@@ -37,33 +37,29 @@ static void RunPixelDemo(struct DemoContext *ctx)
         }
     }
 
-    /* GetPixel - sample back and display */
+    /* GetPixel - sample back and display; the board must be locked */
     ZuneDrawTextAt(rctx, 250, 10, "ZuneGetPixel samples:", 21,
                    ZUNE_TEXTSTYLE(.color = ZUNE_WHITE));
     {
-        struct ZunePoint p;
+        static const WORD at[3][2] = { { 20, 30 }, { 120, 80 }, { 219, 129 } };
+        ULONG got[3];
+        ULONG pitch;
         char buf[60];
-        int y = 30;
+        int i;
 
-        p.x = 20; p.y = 30;
-        ULONG c1 = ZuneGetPixel(rctx, &p);
-        snprintf(buf, sizeof(buf), "(20,30) = 0x%08X", (unsigned int)c1);
-        ZuneDrawTextAt(rctx, 250, y, buf, strlen(buf),
-                   ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
-        y += 16;
+        if (ZuneLockDrawingBoardPixels(rctx, &pitch)) {
+            for (i = 0; i < 3; i++) {
+                struct ZunePoint p = { at[i][0], at[i][1] };
+                got[i] = ZuneGetPixel(rctx, &p);
+            }
+            ZuneUnlockDrawingBoardPixels(rctx);
 
-        p.x = 120; p.y = 80;
-        ULONG c2 = ZuneGetPixel(rctx, &p);
-        snprintf(buf, sizeof(buf), "(120,80) = 0x%08X", (unsigned int)c2);
-        ZuneDrawTextAt(rctx, 250, y, buf, strlen(buf),
+            for (i = 0; i < 3; i++) {
+                snprintf(buf, sizeof(buf), "(%d,%d) = 0x%08X", at[i][0], at[i][1], (unsigned int)got[i]);
+                ZuneDrawTextAt(rctx, 250, 30 + i * 16, buf, strlen(buf),
                    ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
-        y += 16;
-
-        p.x = 219; p.y = 129;
-        ULONG c3 = ZuneGetPixel(rctx, &p);
-        snprintf(buf, sizeof(buf), "(219,129) = 0x%08X", (unsigned int)c3);
-        ZuneDrawTextAt(rctx, 250, y, buf, strlen(buf),
-                   ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
+            }
+        }
     }
 
     /* Locked pixel access - Mandelbrot set */
@@ -113,37 +109,31 @@ static void RunPixelDemo(struct DemoContext *ctx)
         }
     }
 
-    /* SetPixel + GetPixel verification */
+    /* SetPixel + GetPixel verification, on the locked board */
     ZuneDrawTextAt(rctx, 350, 145, "SetPixel + verify:", 18,
                    ZUNE_TEXTSTYLE(.color = ZUNE_WHITE));
     {
-        struct ZunePoint p;
+        static const ULONG set[3] = { ZUNE_RED, ZUNE_GREEN, ZUNE_BLUE };
+        static const char *names[3] = { "RED", "GREEN", "BLUE" };
+        ULONG got[3];
+        ULONG pitch;
         char buf[60];
-        int y = 165;
+        int i;
 
-        /* Set specific pixels and read them back */
-        p.x = 350; p.y = 165;
-        ZuneSetPixel(rctx, &p, ZUNE_RED);
-        ULONG got = ZuneGetPixel(rctx, &p);
-        snprintf(buf, sizeof(buf), "Set RED, got 0x%08X", (unsigned int)got);
-        ZuneDrawTextAt(rctx, 360, y, buf, strlen(buf),
-                   ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
-        y += 16;
+        if (ZuneLockDrawingBoardPixels(rctx, &pitch)) {
+            for (i = 0; i < 3; i++) {
+                struct ZunePoint p = { 350, (WORD)(165 + i * 20) };
+                ZuneSetPixel(rctx, &p, set[i]);
+                got[i] = ZuneGetPixel(rctx, &p);
+            }
+            ZuneUnlockDrawingBoardPixels(rctx);
 
-        p.x = 350; p.y = 185;
-        ZuneSetPixel(rctx, &p, ZUNE_GREEN);
-        got = ZuneGetPixel(rctx, &p);
-        snprintf(buf, sizeof(buf), "Set GREEN, got 0x%08X", (unsigned int)got);
-        ZuneDrawTextAt(rctx, 360, y, buf, strlen(buf),
+            for (i = 0; i < 3; i++) {
+                snprintf(buf, sizeof(buf), "Set %s, got 0x%08X", names[i], (unsigned int)got[i]);
+                ZuneDrawTextAt(rctx, 360, 165 + i * 16, buf, strlen(buf),
                    ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
-        y += 16;
-
-        p.x = 350; p.y = 205;
-        ZuneSetPixel(rctx, &p, ZUNE_BLUE);
-        got = ZuneGetPixel(rctx, &p);
-        snprintf(buf, sizeof(buf), "Set BLUE, got 0x%08X", (unsigned int)got);
-        ZuneDrawTextAt(rctx, 360, y, buf, strlen(buf),
-                   ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
+            }
+        }
     }
 }
 

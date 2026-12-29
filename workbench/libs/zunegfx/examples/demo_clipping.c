@@ -7,7 +7,7 @@
     - ZuneSetClipRegion / ZuneClearClipRegion
     - ZuneCreateCircleRegion
     - ZuneCreateRoundedRectRegion
-    - ZuneCombineRegions
+    - OrRegionRegion to combine regions
 
     Usage: demo_clipping [cybergfx|opengl]
 */

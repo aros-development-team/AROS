@@ -7,7 +7,7 @@
     - ZuneBeginBatch / ZuneEndBatch
     - ZuneFlushBatch
     - ZuneIsBatchingEnabled
-    - ZuneGetBatchCount
+    - ZuneGetBatchCount (always 0; shown for API coverage)
 
     Usage: demo_batch [cybergfx|opengl]
 */

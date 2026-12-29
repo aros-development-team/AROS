@@ -6,7 +6,7 @@
 
 #include "demo_common.h"
 
-/* These globals are required by the AROS library auto-open mechanism */
+/* Library bases for the proto calls, opened in DemoInit() */
 struct Library *ZuneGfxBase = NULL;
 struct Library *CyberGfxBase = NULL;
 struct IntuitionBase *IntuitionBase = NULL;
@@ -71,7 +71,7 @@ BOOL DemoInit(struct DemoContext *ctx, const char *title, UWORD width, UWORD hei
     /* Lock public screen */
     ctx->screen = LockPubScreen(NULL);
     if (!ctx->screen) {
-        printf("ERROR: Cannot lock Workbench screen\n");
+        printf("ERROR: Cannot lock the default public screen\n");
         return FALSE;
     }
 

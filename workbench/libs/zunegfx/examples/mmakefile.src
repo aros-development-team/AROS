@@ -36,7 +36,7 @@ TARGETDIR := $(AROSDIR)/Developer/Debug/Tests/Graphics/zunegfx
 
 %build_progs mmake=workbench-libs-zunegfx-examples \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="zunegfx muimaster mui GL"
+    uselibs="zunegfx"
 
 #MM
 workbench-libs-zunegfx-examples : $(TARGETDIR)/testimage.png

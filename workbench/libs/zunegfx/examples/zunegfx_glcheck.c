@@ -187,8 +187,8 @@ static BOOL render(struct RenderContext *rctx, struct DrawingBoard *board, struc
  * Whether GL itself draws into the target, or hands the draw to
  * CyberGraphics: a batched rectangle is not there yet until the batch ends,
  * unless the CPU drew it straight away. Matching pixels alone cannot tell.
- * GL may also show a window by other means than its bitmap; then nothing
- * of it can be read back, and comparing would read stale pixels.
+ * If the GL driver ignores GLA_NoScanout and shows the window as a plane,
+ * nothing of it can be read back.
  */
 enum { P_CPU, P_GL, P_UNREADABLE, P_FAILED };
 static const char *probe_names[] = { "CyberGraphics", "GL", "GL, but not readable", "nothing (probe failed)" };
@@ -283,12 +283,12 @@ int main(void)
     px[1] = AllocVec(W * H * 4, MEMF_ANY);
     if (!win || !px[0] || !px[1])
     {
-        printf("cannot open the window\n");
+        printf("cannot open the window or allocate buffers\n");
         goto out;
     }
 
-    /* Partly covered, the window cannot be a display overlay: GL blits it
-     * into the bitmap, where it can be read back */
+    /* Partly covered, in case the GL driver ignores GLA_NoScanout: then it
+     * still has to blit the window into its bitmap */
     cover = OpenWindowTags(NULL, WA_Left, win->LeftEdge + win->BorderLeft + W + COVER / 4,
                            WA_Top, win->TopEdge + win->BorderTop + 20, WA_Width, COVER / 2,
                            WA_Height, 40, WA_Borderless, TRUE, TAG_DONE);

@@ -1,7 +1,11 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    The AROS types the rasteriser uses, so it builds on the host unchanged.
+*/
+
 #ifndef EXEC_TYPES_H
 #define EXEC_TYPES_H
-
-/* The AROS types the rasteriser uses, so it builds on the host unchanged */
 
 #include <stdint.h>
 

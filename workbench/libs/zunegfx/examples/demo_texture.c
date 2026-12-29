@@ -4,7 +4,7 @@
     ZuneGfx Library - Texture Demo
 
     Tests all texture management and rendering functions:
-    - ZuneCreateTexture, ZuneCreateTextureFromData
+    - ZuneCreateTextureFromData
     - ZuneCreateTextureFromDrawingBoard, ZuneCreateTextureFromFile
     - ZuneDestroyTexture, ZuneIsTextureValid
     - ZuneUpdateTextureData
@@ -143,7 +143,7 @@ static void RunTextureDemo(struct DemoContext *ctx)
     }
 
     /* CreateTextureFromFile */
-    ZuneDrawTextAt(rctx, 20, 320, "FromFile (testimage.png):", 24,
+    ZuneDrawTextAt(rctx, 20, 320, "FromFile (testimage.png):", 25,
                    ZUNE_TEXTSTYLE(.color = ZUNE_LIGHTGRAY));
     {
         struct ZuneTexture *ftex = ZuneCreateTextureFromFile(rctx,

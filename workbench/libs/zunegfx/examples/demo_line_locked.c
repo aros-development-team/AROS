@@ -3,8 +3,7 @@
 
     ZuneGfx Library - Line Demo (Locked DrawingBoard)
 
-    Tests non-AA line functions with locked pixel access:
-    - ZuneDrawLine: width and antialiasing are style fields
+    ZuneDrawLine(): 1 px and thick lines, with locked pixel access.
 
     Usage: demo_line_locked [cybergfx|opengl]
 */
@@ -39,25 +38,25 @@ static void DrawLines(struct DemoContext *ctx)
 
     /* Thick horizontal lines */
     ZuneDrawLinePoints(rctx, 50, 250, 300, 250,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_RED, .stroke_width = 2), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_RED, .stroke_width = 2));
     ZuneDrawLinePoints(rctx, 50, 270, 300, 270,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_GREEN, .stroke_width = 3), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_GREEN, .stroke_width = 3));
     ZuneDrawLinePoints(rctx, 50, 295, 300, 295,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_BLUE, .stroke_width = 5), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_BLUE, .stroke_width = 5));
 
     /* Thick vertical lines */
     ZuneDrawLinePoints(rctx, 350, 250, 350, 350,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_YELLOW, .stroke_width = 2), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_YELLOW, .stroke_width = 2));
     ZuneDrawLinePoints(rctx, 370, 250, 370, 350,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_MAGENTA, .stroke_width = 3), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_MAGENTA, .stroke_width = 3));
     ZuneDrawLinePoints(rctx, 390, 250, 390, 350,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_CYAN, .stroke_width = 10), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_CYAN, .stroke_width = 10));
 
     /* Thick diagonal lines */
     ZuneDrawLinePoints(rctx, 450, 250, 550, 350,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_WHITE, .stroke_width = 3), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_WHITE, .stroke_width = 3));
     ZuneDrawLinePoints(rctx, 450, 350, 550, 250,
-                       ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_YELLOW, .stroke_width = 6), .stroke_width = 1));
+                       ZUNE_STYLE(.stroke_color = ZUNE_YELLOW, .stroke_width = 6));
 }
 
 int main(int argc, char **argv)

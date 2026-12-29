@@ -3,8 +3,8 @@
 
     ZuneGfx Library - Polyline Demo (Locked DrawingBoard)
 
-    Tests polyline functions with locked pixel access:
-    - ZuneDrawPolyline: width and antialiasing are style fields
+    ZuneDrawPolyline(): open and closed shapes, several widths, with locked
+    pixel access.
 
     Usage: demo_polyline_locked [cybergfx|opengl]
 */
@@ -58,28 +58,28 @@ static void DrawPolylines(struct DemoContext *ctx)
     {
         struct ZunePoint pts[] = {{30, 250}, {100, 280}, {170, 250}, {240, 280}, {310, 250}};
         ZuneDrawPolyline(rctx, pts, 5,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_CYAN, .stroke_width = 1), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_CYAN, .stroke_width = 1));
         ZuneDrawTextAt(rctx, 320, 260, "w=1", 3,
                    ZUNE_TEXTSTYLE(.color = ZUNE_CYAN));
     }
     {
         struct ZunePoint pts[] = {{30, 290}, {100, 320}, {170, 290}, {240, 320}, {310, 290}};
         ZuneDrawPolyline(rctx, pts, 5,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_MAGENTA, .stroke_width = 2), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_MAGENTA, .stroke_width = 2));
         ZuneDrawTextAt(rctx, 320, 300, "w=2", 3,
                    ZUNE_TEXTSTYLE(.color = ZUNE_MAGENTA));
     }
     {
         struct ZunePoint pts[] = {{30, 330}, {100, 360}, {170, 330}, {240, 360}, {310, 330}};
         ZuneDrawPolyline(rctx, pts, 5,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_COLOR_ARGB32(255, 255, 128, 0), .stroke_width = 3), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_COLOR_ARGB32(255, 255, 128, 0), .stroke_width = 3));
         ZuneDrawTextAt(rctx, 320, 340, "w=3", 3,
                    ZUNE_TEXTSTYLE(.color = ZUNE_COLOR_ARGB32(255, 255, 128, 0)));
     }
     {
         struct ZunePoint pts[] = {{30, 380}, {100, 410}, {170, 380}, {240, 410}, {310, 380}};
         ZuneDrawPolyline(rctx, pts, 5,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_COLOR_ARGB32(255, 128, 255, 0), .stroke_width = 5), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_COLOR_ARGB32(255, 128, 255, 0), .stroke_width = 5));
         ZuneDrawTextAt(rctx, 320, 390, "w=5", 3,
                    ZUNE_TEXTSTYLE(.color = ZUNE_COLOR_ARGB32(255, 128, 255, 0)));
     }
@@ -100,7 +100,7 @@ static void DrawPolylines(struct DemoContext *ctx)
         }
         star[10] = star[0];
         ZuneDrawPolyline(rctx, star, 11,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_YELLOW, .stroke_width = 2), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_YELLOW, .stroke_width = 2));
     }
 
     /* Spiral */
@@ -125,7 +125,7 @@ static void DrawPolylines(struct DemoContext *ctx)
             sine[i].y = 250 + (WORD)(40.0f * sinf((float)i * 0.15f));
         }
         ZuneDrawPolyline(rctx, sine, 60,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_COLOR_ARGB32(255, 255, 100, 200), .stroke_width = 2), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_COLOR_ARGB32(255, 255, 100, 200), .stroke_width = 2));
     }
 
     /* Hexagon */
@@ -139,7 +139,7 @@ static void DrawPolylines(struct DemoContext *ctx)
         }
         hex[6] = hex[0];
         ZuneDrawPolyline(rctx, hex, 7,
-                     ZUNE_STYLE(.stroke_color = ZUNE_STYLE(.stroke_color = ZUNE_GREEN, .stroke_width = 3), .stroke_width = 1));
+                     ZUNE_STYLE(.stroke_color = ZUNE_GREEN, .stroke_width = 3));
     }
 }
 

@@ -3,11 +3,8 @@
 
     ZuneGfx Library - AA Rectangle Demo (Unlocked DrawingBoard)
 
-    Tests antialiased rectangle functions with standard rastport operations:
-    - ZuneFillRectangleRoundedAA
-    - ZuneFillRectangleRoundedStyledAA (fill + border)
-    - ZuneDrawRectangleRoundedOutlineAA
-    - ZuneDrawRectangleRoundedOutlineStyledAA
+    ZuneDrawRect() with ZUNE_SHAPE_ANTIALIAS: rounded fills, outlines, fill
+    + border, gradients, on an unlocked DrawingBoard.
 
     Usage: demo_rect_aa_unlocked [cybergfx|opengl]
 */

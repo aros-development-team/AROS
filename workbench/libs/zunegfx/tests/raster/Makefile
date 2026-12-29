@@ -1,7 +1,9 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+#
 # Host tests for the zunegfx rasteriser and paint. Not part of the AROS build.
 #
-#   make        build and run the rasteriser and paint tests
-#   make gl     also draw through the real GLSL shaders (macOS OpenGL)
+#   make        build and run the rasteriser, paint and stage tests
+#   make gl     draw through the real GLSL shaders and compare (macOS OpenGL)
 
 CC     ?= cc
 CFLAGS  = -O2 -std=c99 -Wall -Wextra -Wno-missing-field-initializers -Istubs -I../../src/raster

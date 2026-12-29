@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
 #
 # Builds zunegfx as it was at an earlier commit, as zunegfxbefore.library
 # beside zunegfx_bench, so the bench can load it next to the current build

@@ -3,10 +3,8 @@
 
     ZuneGfx Library - Circle Demo (Unlocked DrawingBoard)
 
-    Tests non-AA circle functions with standard rastport operations:
-    - ZuneDrawCircle (solid brush)
-    - ZuneDrawCircleOutline
-    - ZuneDrawCircleOutlineStyled
+    ZuneDrawCircle(): fills, outlines of several widths, translucent
+    overlap, on an unlocked DrawingBoard.
 
     Usage: demo_circle_unlocked [cybergfx|opengl]
 */

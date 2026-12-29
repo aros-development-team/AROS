@@ -78,7 +78,7 @@ void DemoCleanup(struct DemoContext *ctx);
  */
 const char *DemoBackendName(ULONG backend);
 
-/* Include the implementation — each demo is a standalone program */
+/* Each demo is a standalone program: include the implementation */
 #include "demo_common.c"
 
 #endif /* DEMO_COMMON_H */

@@ -1,10 +1,12 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Shared by the rasteriser tests: a memory surface for ZuneRaster_Shape, and
+    the GLSL rounded-rect shader transcribed to C as the reference.
+*/
+
 #ifndef RASTER_TEST_H
 #define RASTER_TEST_H
-
-/*
- * Shared by the rasteriser tests: a memory surface for ZuneRaster_Shape, and
- * the GLSL rounded-rect shader transcribed to C as the reference.
- */
 
 #include <math.h>
 #include <stdio.h>
