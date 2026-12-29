@@ -5,6 +5,9 @@
     SYNOPSIS
         QuickPart
 
+    LOCATION
+        SYS:Tools/QuickPart
+
     FUNCTION
         Inspect detected disks, their capacities, partition tables and
         graphical representations of partitions and free space.

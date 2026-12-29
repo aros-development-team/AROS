@@ -5,6 +5,9 @@
     SYNOPSIS
         AHIRecord [parameter=value ...]
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Select an audio mode, input and recording format. Prepare a file,
         then use Record to start or pause recording. Use Stop to finish

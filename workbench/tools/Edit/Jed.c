@@ -1,9 +1,12 @@
-/****** Edit
+/****** Editor
     NAME
-        Edit -- Edit text files in a graphical editor.
+        Editor -- Edit text files in a graphical editor.
 
     SYNOPSIS
-        Edit [file ...]
+        Editor [file ...]
+
+    LOCATION
+        SYS:Tools
 
     FUNCTION
         Open one or more text files from the Shell or Workbench. Without

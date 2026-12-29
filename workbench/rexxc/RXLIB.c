@@ -71,6 +71,9 @@ void cleanup(void)
     RXLIB name priority
     RXLIB name priority offset [argument]
 
+    LOCATION
+    SYS:Rexxc
+
     FUNCTION
     Lists, removes, or registers Rexx function hosts and libraries
     through the REXX message port.

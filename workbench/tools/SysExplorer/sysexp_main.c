@@ -5,6 +5,9 @@
     SYNOPSIS
         SysExplorer
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Browse the hierarchy of hardware objects reported by AROS.
         Select an entry and choose Properties from the Project menu, or

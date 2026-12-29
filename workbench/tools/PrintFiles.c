@@ -5,6 +5,9 @@
     SYNOPSIS
         PrintFiles [-f] [-u N] file [file...]
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Prints files in argument order using their DataTypes print methods.
         The file format must be supported by a datatype that can print it.

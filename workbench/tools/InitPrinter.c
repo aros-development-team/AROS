@@ -5,6 +5,9 @@
     TEMPLATE
         UNIT/N
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Opens printer.device and sends the printer initialization command.
         Waits for the command to complete before closing the device.

@@ -5,6 +5,9 @@
     SYNOPSIS
         FKey [CX_PRIORITY <n>] [CX_POPKEY <expression>] [CX_POPUP]
 
+    LOCATION
+        SYS:Tools/Commodities
+
     FUNCTION
         Open the configuration window with the popup shortcut. Create or
         delete key assignments, select an action and supply its parameter

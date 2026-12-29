@@ -5,6 +5,9 @@
     SYNOPSIS
         Opaque [CX_PRIORITY <n>]
 
+    LOCATION
+        SYS:Tools/Commodities
+
     FUNCTION
         Opaque updates window position or size while dragging a window's
         drag or sizing gadget. Release the mouse button to finish the action.

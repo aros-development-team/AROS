@@ -5,6 +5,9 @@
     SYNOPSIS
         PrintQueue
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Displays jobs managed by printspool.device, with their title,
         printer unit, size and state. The list refreshes every second.

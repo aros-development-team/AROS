@@ -5,6 +5,9 @@
     TEMPLATE
         SIZE/K,TINY/S,SMALL/S,MEDIUM/S,LARGE/S,DELAY/N/K,UNIT/N/K,DOTS
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         After a delay, GraphicDump prints the frontmost screen if it is
         public and can be locked. Fractional sizes preserve aspect ratio.

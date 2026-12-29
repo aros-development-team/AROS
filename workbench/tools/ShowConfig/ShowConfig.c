@@ -5,6 +5,9 @@
     SYNOPSIS
         ShowConfig
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         ShowConfig prints a report with six sections:
 

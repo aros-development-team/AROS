@@ -5,6 +5,9 @@
     SYNOPSIS
         KeyShow
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         KeyShow displays the current default keymap in a graphical keyboard.
         Use Shift, Alt and Control to examine supported modifier combinations.

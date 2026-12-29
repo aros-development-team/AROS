@@ -5,6 +5,9 @@
     SYNOPSIS
         Blanker [CX_PRIORITY <n>] [SECONDS <n>] [STARS <n>]
 
+    LOCATION
+        SYS:Tools/Commodities
+
     FUNCTION
         Blanker displays moving stars in a borderless window after a period
         without keyboard or mouse input. Keyboard or mouse input dismisses

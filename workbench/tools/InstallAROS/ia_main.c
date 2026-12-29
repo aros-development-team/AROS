@@ -5,6 +5,9 @@
     SYNOPSIS
         InstallAROS
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Select the destination device and unit, partitioning method and
         installation components. Review the selected targets before proceeding.

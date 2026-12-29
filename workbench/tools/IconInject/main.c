@@ -1,9 +1,12 @@
-/****** IconInject
+/****** InjectIcon
     NAME
-        IconInject -- Copy classic icon imagery to another icon.
+        InjectIcon -- Copy classic icon imagery to another icon.
 
     SYNOPSIS
-        IconInject SOURCE TARGET [IMAGE] [VERBOSE]
+        InjectIcon SOURCE TARGET [IMAGE] [VERBOSE]
+
+    LOCATION
+        SYS:Tools
 
     FUNCTION
         Read the source and target icons. With IMAGE specified, replace

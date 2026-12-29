@@ -5,6 +5,9 @@
     SYNOPSIS
         HDToolBox
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Select a device and partition table in the graphical interface.
         Inspect nested tables and select a partition to edit its attributes.

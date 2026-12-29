@@ -5,6 +5,9 @@
     SYNOPSIS
         Calculator [PUBSCREEN] [TAPE <filename>]
 
+    LOCATION
+        SYS:Tools
+
     FUNCTION
         Enter the first number, select an arithmetic operator (+, -, *, /),
         enter the second number, and select =. Repeated use of = repeats
