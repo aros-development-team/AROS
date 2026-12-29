@@ -29,6 +29,8 @@
         options as available. Extras may be directed to the work volume;
         if that volume is unavailable, the system volume is used instead.
         Core installation may also run an external post-install script.
+        The installer does not check the script return code. A successful
+        installation status does not confirm that the script succeeded.
 
     NOTES
         Back up important data and verify the destination device and unit.
