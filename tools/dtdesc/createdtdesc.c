@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2000-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 2000-2026, The AROS Development Team. All rights reserved.
 
     Desc: DataTypesDescriptorCreator
 */
@@ -533,7 +533,7 @@ int HandleID(struct DTDesc *TheDTDesc)
 *       Clears dth_Flags, scans the data after Flags= for the supported flag
 *       names, and ORs the corresponding values into dth_Flags. Normal creation
 *       skips other text. Check-only mode requires exact comma-separated flag
-*       names and rejects duplicates.
+*       names and rejects duplicates or conflicting type names.
 *
 *   INPUTS
 *       TheDTDesc - Descriptor state whose ReadBuffer contains the input line.
@@ -601,6 +601,7 @@ int HandleFlags(struct DTDesc *TheDTDesc)
  {
   const uint8_t *FlagPtr=DataPtr;
   unsigned int SeenFlags=0;
+  int SeenType=FALSE;
 
   while(*FlagPtr)
   {
@@ -639,6 +640,15 @@ int HandleFlags(struct DTDesc *TheDTDesc)
     return(FALSE);
    }
    SeenFlags |= (1U << Match);
+
+   if(Match<=3)
+   {
+    if(SeenType)
+    {
+     return(FALSE);
+    }
+    SeenType=TRUE;
+   }
 
    if(!*EndPtr)
    {
