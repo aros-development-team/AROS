@@ -1370,8 +1370,7 @@ static void DisposeCustomFrames(struct MUI_RenderInfo *mri)
 /* Obtain the base render pens and derived halfshine/halfshadow pens for the
  * current live screen, then expose the instance pen array through mri_Pens.
  * Temporary pen-spec allocations and obtain results are not fully checked.
- * MPEN_MARK is not acquired here. Return no status; cleanup owns release of
- * acquired pens.
+ * Return no status; cleanup owns release of acquired pens.
  */
 static void InitRenderInfoPens(struct MUI_RenderInfo *mri, struct MUI_WindowData *data) {
     ULONG rgbtable[3 * 3];
@@ -1380,6 +1379,7 @@ static void InitRenderInfoPens(struct MUI_RenderInfo *mri, struct MUI_WindowData
     mri->mri_PensStorage[MPEN_SHADOW] = MUI_ObtainPen(mri, &MUIMB(MUIMasterBase)->defaultPens[MPEN_SHADOW], 0);
     mri->mri_PensStorage[MPEN_TEXT] = MUI_ObtainPen(mri, &MUIMB(MUIMasterBase)->defaultPens[MPEN_TEXT], 0);
     mri->mri_PensStorage[MPEN_FILL] = MUI_ObtainPen(mri, &MUIMB(MUIMasterBase)->defaultPens[MPEN_FILL], 0);
+    mri->mri_PensStorage[MPEN_MARK] = MUI_ObtainPen(mri, &MUIMB(MUIMasterBase)->defaultPens[MPEN_MARK], 0);
 
     GetRGB32(mri->mri_Colormap, mri->mri_DrawInfo->dri_Pens[SHINEPEN], 1,
         rgbtable);
@@ -1596,12 +1596,9 @@ static BOOL SetupRenderInfo(Object *obj, struct MUI_WindowData *data,
 }
 
 /* Release render pens for an established render-info setup; no status is
- * returned. The current sequence releases MPEN_MARK twice although setup
- * does not acquire that slot. This is a source limitation, not a balanced
- * resource contract.
+ * returned.
  */
 static void CleanupRenderInfoPens(struct MUI_RenderInfo *mri, struct MUI_WindowData *data) {
-    MUI_ReleasePen(mri, mri->mri_PensStorage[MPEN_MARK]);
     MUI_ReleasePen(mri, mri->mri_PensStorage[MPEN_HALFSHADOW]);
     if (data->hshadowpec) {
         FreeMem(data->hshadowpec, sizeof(struct MUI_PenSpec));
@@ -5526,10 +5523,8 @@ IPTR Window__MUIM_Setup(struct IClass *cl, Object *obj, Msg msg)
 *       render-info pointers become invalid.
 *
 *   BUGS
-*       CleanupRenderInfoPens releases MPEN_MARK twice, although
-*       InitRenderInfoPens does not acquire that entry. Custom-screen closure is
-*       conditioned on an empty application window list, not on the number of
-*       open native windows.
+*       Custom-screen closure is conditioned on an empty application window
+*       list, not on the number of open native windows.
 *
 */
 IPTR Window__MUIM_Cleanup(struct IClass *cl, Object *obj, Msg msg)

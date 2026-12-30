@@ -38,6 +38,7 @@ FILES  := test             \
           gaugeclip        \
           listdrag         \
           listsort         \
+          markpen          \
           stepslider       \
           linktext
 
