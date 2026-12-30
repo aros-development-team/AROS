@@ -7,6 +7,9 @@
     pattern that is also kept in a bitmap of its own. Every blit is done twice:
     from the separate bitmap, where nothing can overlap, and within the layer.
     Both must leave the same pixels.
+
+    On a truecolor bitmap, a colour set with RPTAG_FgColor must also survive a
+    blit that clears.
 */
 
 #include <cybergraphx/cybergraphics.h>
@@ -14,6 +17,7 @@
 #include <graphics/gfx.h>
 #include <graphics/layers.h>
 #include <graphics/rastport.h>
+#include <graphics/rpattr.h>
 #include <intuition/screens.h>
 #include <proto/cybergraphics.h>
 #include <proto/graphics.h>
@@ -136,6 +140,39 @@ static void exercise(struct RastPort *pattern, struct RastPort *rp, BOOL truecol
         }
 }
 
+/* With the pens disabled the colour exists only in the RastPort itself */
+static void clear_keeps_colour(struct RastPort *rp)
+{
+    struct TagItem tags[] =
+    {
+        { RPTAG_PenMode, FALSE },
+        { RPTAG_FgColor, 0xFFC04080 },
+        { TAG_DONE, 0 }
+    };
+    BOOL okay;
+
+    SetAPen(rp, 0);
+    RectFill(rp, 0, 0, WIDTH - 1, HEIGHT - 1);
+    okay = readback(rp, TRUE, before);
+
+    SetRPAttrsA(rp, tags);
+    RectFill(rp, 0, 0, WIDTH - 1, HEIGHT - 1);
+    okay &= readback(rp, TRUE, want);
+
+    BltBitMapRastPort(rp->BitMap, 0, 0, rp, 0, 0, WIDTH, HEIGHT, 0x0A);
+    RectFill(rp, 0, 0, WIDTH - 1, HEIGHT - 1);
+    okay &= readback(rp, TRUE, got);
+
+    check(okay, "cannot read the pixels", 0x0A, 0, 0);
+    if (okay)
+    {
+        check(memcmp(before, want, sizeof(want)) != 0,
+              "the colour cannot be told from pen 0", 0x0A, 0, 0);
+        check(!memcmp(want, got, sizeof(got)),
+              "the clear replaced the foreground colour", 0x0A, 0, 0);
+    }
+}
+
 int main(void)
 {
     struct Screen *screen = LockPubScreen(NULL);
@@ -168,6 +205,8 @@ int main(void)
         pattern.BitMap = patbm;
         draw_pattern(&pattern);
         exercise(&pattern, layer->rp, depth > 8);
+        if (depth > 8)
+            clear_keeps_colour(&pattern);
     }
     else
     {

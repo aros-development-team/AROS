@@ -856,6 +856,7 @@ BOOL int_bltbitmap(struct BitMap *srcBitMap, OOP_Object *srcbm_obj, WORD xSrc, W
 
             frtags[0].ti_Data = old_fg;
             frtags[1].ti_Data = old_drmd;
+            OOP_SetAttrs(gc, frtags);
 
         } else if ((srcflags & FLG_TRUECOLOR) == 0
                    && (dstflags & (FLG_TRUECOLOR | FLG_HASCOLMAP))
@@ -895,7 +896,7 @@ BOOL int_bltbitmap(struct BitMap *srcBitMap, OOP_Object *srcbm_obj, WORD xSrc, W
                              , gc
                             );
 
-            cbtags[0].ti_Data = drmd;
+            cbtags[0].ti_Data = old_drmd;
             OOP_SetAttrs(gc, cbtags);
         }
 
