@@ -28,6 +28,9 @@
  */
 
 #include <aros/debug.h>
+#include <aros/symbolsets.h>
+
+#include <exec/semaphores.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -84,7 +87,20 @@ struct TiffSeekGap
 	LONG pos;
 };
 
+/* One list for all tasks that use the library. */
 static struct TiffSeekGap *_tiffSeekGaps;
+static struct SignalSemaphore _tiffSeekGapLock;
+
+static int
+_tiffInitSeekGaps(struct Library *lh)
+{
+	(void) lh;
+
+	InitSemaphore(&_tiffSeekGapLock);
+	return TRUE;
+}
+
+ADD2INITLIB(_tiffInitSeekGaps, 0)
 
 static BOOL
 _tiffAddGap(BPTR fh, LONG pos)
@@ -95,10 +111,10 @@ _tiffAddGap(BPTR fh, LONG pos)
 		return FALSE;
 	gap->fh = fh;
 	gap->pos = pos;
-	Forbid();
+	ObtainSemaphore(&_tiffSeekGapLock);
 	gap->next = _tiffSeekGaps;
 	_tiffSeekGaps = gap;
-	Permit();
+	ReleaseSemaphore(&_tiffSeekGapLock);
 	return TRUE;
 }
 
@@ -107,13 +123,13 @@ _tiffHasGap(BPTR fh)
 {
 	struct TiffSeekGap *gap;
 
-	Forbid();
+	ObtainSemaphoreShared(&_tiffSeekGapLock);
 	for (gap = _tiffSeekGaps; gap; gap = gap->next)
 	{
 		if (gap->fh == fh)
 			break;
 	}
-	Permit();
+	ReleaseSemaphore(&_tiffSeekGapLock);
 	return gap != NULL;
 }
 
@@ -124,7 +140,7 @@ _tiffTakeGap(BPTR fh)
 	struct TiffSeekGap **link, *gap;
 	LONG pos = -1;
 
-	Forbid();
+	ObtainSemaphore(&_tiffSeekGapLock);
 	for (link = &_tiffSeekGaps; (gap = *link) != NULL; link = &gap->next)
 	{
 		if (gap->fh == fh)
@@ -133,7 +149,7 @@ _tiffTakeGap(BPTR fh)
 			break;
 		}
 	}
-	Permit();
+	ReleaseSemaphore(&_tiffSeekGapLock);
 	if (gap)
 	{
 		pos = gap->pos;
