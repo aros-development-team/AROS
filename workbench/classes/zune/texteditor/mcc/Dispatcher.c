@@ -659,9 +659,13 @@ IPTR mInsertText(struct IClass *cl, Object *obj, struct MUIP_TextEditor_InsertTe
   block.startx = data->CPos_X;
   block.startline = data->actualline;
   result = InsertText(data, msg->text, TRUE);
-  block.stopx = data->CPos_X;
-  block.stopline = data->actualline;
-  AddToUndoBuffer(data, ET_PASTEBLOCK, &block);
+  // nothing was inserted if the import hook rejected the text
+  if(result == TRUE)
+  {
+    block.stopx = data->CPos_X;
+    block.stopline = data->actualline;
+    AddToUndoBuffer(data, ET_PASTEBLOCK, &block);
+  }
 
   RETURN(result);
   return result;
