@@ -160,6 +160,8 @@ struct PosixCIntBase {
 
 /* __threadhook.c: picks the malloc pool of the stdc bases this task opens */
 void __posixc_inherit_mempool(struct StdCBase *StdCBase, int inherit);
+struct PosixCIntBase *__posixc_thread_base(void);
+int __posixc_thread_opening(void);
 
 /* __upath.c: frees the path buffers of other Tasks (upath_others) */
 void __upath_free_others(struct PosixCIntBase *PosixCBase);

@@ -78,7 +78,6 @@
 {
     pid_t ret = -1;
     struct ETask *et;
-    int nochild;
 
     D(bug("wait()\n"));
 
@@ -91,11 +90,7 @@
     }
 
     /* POSIX: no child to wait for is an error, not a wait without end. */
-    Forbid();
-    nochild = IsListEmpty(&et->et_Children)
-        && IsListEmpty(&et->et_TaskMsgPort.mp_MsgList);
-    Permit();
-    if (nochild)
+    if (ChildStatus(0) == CHILD_NOTFOUND)
     {
         errno = ECHILD;
         return -1;

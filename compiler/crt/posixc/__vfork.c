@@ -128,6 +128,17 @@ static void parent_createchild(struct vfork_data *udata);
 
 static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork_data *udata);
 
+/* __stdc_set_exitjmp_owner() came with stdc.library 0.56. */
+static struct Task *__vfork_set_exitjmp_owner(struct Task *task)
+{
+    struct Library *base = (struct Library *)__aros_getbase_StdCBase();
+
+    if (base && (base->lib_Version > 0 || base->lib_Revision >= 56))
+        return __stdc_set_exitjmp_owner(task);
+
+    return NULL;
+}
+
 LONG launcher()
 {
     D(bug("launcher: Entered child launcher, ThisTask=%p\n", FindTask(NULL)));
@@ -192,19 +203,25 @@ LONG launcher()
 
     if (setjmp(exec_exitjmp) == 0)
     {
+        APTR exec_id = NULL;
+
         /* Setup complete, signal parent */
         D(bug("launcher: Signaling parent that we finished setup\n"));
         SETCHILDSTATE(CHILD_STATE_SETUP_FINISHED);
         Signal(udata->parent, 1 << udata->parent_signal);
 
-        D(bug("launcher: Child waiting for exec or exit\n"));
-        Wait(1 << udata->child_signal);
-        ASSERTPARENTSTATE(PARENT_STATE_EXEC_CALLED | PARENT_STATE_EXIT_CALLED);
-        PRINTSTATE;
-
-        if (udata->child_executed)
+        /* The parent may call exec any number of times before one succeeds
+           or it exits: an exec that fails returns to the caller, which goes
+           on running as the child. */
+        for (;;)
         {
-            APTR exec_id;
+            D(bug("launcher: Child waiting for exec or exit\n"));
+            Wait(1 << child_signal);
+            ASSERTPARENTSTATE(PARENT_STATE_EXEC_CALLED | PARENT_STATE_EXIT_CALLED);
+            PRINTSTATE;
+
+            if (!udata->child_executed)
+                break;
 
             child_takeover(udata);
 
@@ -229,9 +246,17 @@ LONG launcher()
             SETCHILDSTATE(CHILD_STATE_EXEC_PREPARE_FINISHED);
             Signal(udata->parent, 1 << udata->parent_signal);
 
+            if (exec_id)
+                break;
+
+            D(bug("launcher: __exec_prepare returned with an error\n"));
+        }
+
+        if (exec_id)
+        {
             /* Wait 'till __exec_do() is called on parent process */
             D(bug("launcher: Waiting parent to get the result\n"));
-            Wait(1 << udata->child_signal);
+            Wait(1 << child_signal);
             ASSERTPARENTSTATE(PARENT_STATE_EXEC_DO_FINISHED);
             PRINTSTATE;
 
@@ -240,26 +265,19 @@ LONG launcher()
             SETCHILDSTATE(CHILD_STATE_UDATA_NOT_USED);
             Signal(udata->parent, 1 << udata->parent_signal);
 
+            /* udata may be freed from here on: the parent frees it once it
+               has stopped pretending, which it may do before this process
+               gets to wait. */
             D(bug("launcher: waiting for parent to be after _exit()\n"));
-            Wait(1 << udata->child_signal);
-            ASSERTPARENTSTATE(PARENT_STATE_STOPPED_PRETENDING);
-            PRINTSTATE;
+            Wait(1 << child_signal);
 
-            if (exec_id)
-            {
-                D(bug("launcher: catch _exit()\n"));
-                __stdc_program_startup(exec_exitjmp, &exec_error);
+            D(bug("launcher: catch _exit()\n"));
+            __stdc_program_startup(exec_exitjmp, &exec_error);
 
-D(bug("launcher: executing command\n"));
-                __exec_do(exec_id);
+            D(bug("launcher: executing command\n"));
+            __exec_do(exec_id);
 
-                assert(0); /* Should not be reached */
-            }
-            else
-            {
-                D(bug("launcher: __exec_prepare returned with an error\n"));
-                ret = -1;
-            }
+            assert(0); /* Should not be reached */
         }
         else /* !udata->child_executed */
         {
@@ -345,6 +363,9 @@ pid_t __vfork(jmp_buf env)
            jmp_buf storage area, but no program-result pointer to inherit. */
         udata->child_error = udata->parent_olderrorptr
             ? *udata->parent_olderrorptr : 0;
+        /* __stdc_set_exitjmp() makes this task the one exit() jumps in;
+           remember which it was, to put it back with the jmp_buf. */
+        udata->parent_oldexitjmp_owner = __vfork_set_exitjmp_owner(udata->parent);
         __stdc_set_exitjmp(udata->parent_newexitjmp, udata->parent_oldexitjmp);
 
         parent_enterpretendchild(udata);
@@ -448,6 +469,7 @@ static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork
     /* Restore parent errorptr and startup buffer */
     __stdc_set_errorptr(udata->parent_olderrorptr);
     __stdc_set_exitjmp(udata->parent_oldexitjmp, dummy);
+    __vfork_set_exitjmp_owner(udata->parent_oldexitjmp_owner);
 
     /* Save some data from udata before udata is being freed */
     _VFORK_COPYENV(env,udata->vfork_jmp);
@@ -467,6 +489,7 @@ static void parent_createchild(struct vfork_data *udata)
     jmp_buf vfork_jmp;
     struct Task *self = FindTask(NULL);
     struct Process *parent = (struct Process *)self;
+    struct PosixCIntBase *fPosixCBase = PosixCBase;
 
     /* Inherit the parent's stack size for the child process.  An exec*()ed
      * child runs via RunCommand() using the child CLI's cli_DefaultStack,
@@ -511,7 +534,12 @@ static void parent_createchild(struct vfork_data *udata)
         vfork_longjmp(vfork_jmp, -1);
     }
 
-    PosixCBase->flags |= VFORK_PARENT;
+    /* The child's base takes the base of the task that creates it as its
+       parent. For a pthread worker that is the base the worker opened, not
+       the program's base this call came through. */
+    if (__posixc_thread_base())
+        fPosixCBase = __posixc_thread_base();
+    fPosixCBase->flags |= VFORK_PARENT;
 
     D(bug("__vfork: Parent: Creating child\n"));
     udata->child = (struct Task*) CreateNewProc(tags);
@@ -539,7 +567,7 @@ static void parent_createchild(struct vfork_data *udata)
         vfork_longjmp(vfork_jmp, -1);
     }
 
-    PosixCBase->flags &= ~VFORK_PARENT;
+    fPosixCBase->flags &= ~VFORK_PARENT;
 }
 
 static void parent_enterpretendchild(struct vfork_data *udata)
@@ -580,6 +608,7 @@ static void parent_enterpretendchild(struct vfork_data *udata)
     udata->parent_fd_task = PosixCBase->fd_pretend_task;
     PosixCBase->fd_pretend_owner = udata->child_posixcbase;
     PosixCBase->fd_pretend_task = udata->parent;
+    __fd_thread_attach(udata->child);
     
     /* Remember and switch chdir fields */
     udata->parent_cd_changed = PosixCBase->cd_changed;
@@ -632,6 +661,7 @@ static void parent_leavepretendchild(struct vfork_data *udata)
 
     /* Stop using the child's descriptor table (see parent_enterpretendchild) */
     PosixCBase->fd_pretend_task = udata->parent_fd_task;
+    __fd_thread_attach(NULL);
     PosixCBase->fd_pretend_owner = udata->parent_fd_owner;
 
     /* Switch to currentdir from before vfork() call */

@@ -40,6 +40,22 @@ static int __fdlib_available(struct PosixCIntBase *PosixCBase)
     return PosixCBase->PosixCFDBase != NULL;
 }
 
+/* Descriptor numbers belong to a program. A task that works on the table
+   of a program it is about to start attaches itself to it as a thread;
+   parent is a task of that program, or NULL to detach again. */
+void __fd_thread_attach(struct Task *parent)
+{
+    struct PosixCIntBase *PosixCBase =
+        (struct PosixCIntBase *)__aros_getbase_PosixCBase();
+
+    if (__fdlib_available(PosixCBase))
+    {
+        struct Library *FDBase = PosixCBase->PosixCFDBase;
+
+        FD_ThreadAttach(parent);
+    }
+}
+
 /*
     errno is the calling thread's (__stdc_geterrnoptr()), which need not be
     the errno of the stdc base this posixc base holds. While the library is
@@ -84,6 +100,16 @@ static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
    record that they are taken. */
 static fdesc __fd_reserved;
 #define FD_RESERVED (&__fd_reserved)
+
+/* The same, for a number that another subsystem holds in fd.library: this
+   table uses it without a reservation of its own (see __getfdslot()). That
+   is decided once, when the slot is taken. Whoever holds the number in
+   fd.library can change before the descriptor is set, and asking again then
+   would make this table treat another table's reservation as its own. */
+static fdesc __fd_reserved_local;
+#define FD_RESERVED_LOCAL (&__fd_reserved_local)
+
+#define FD_IS_RESERVED(desc) ((desc) == FD_RESERVED || (desc) == FD_RESERVED_LOCAL)
 
 /* TODO: Add locking to make filedesc usage thread safe
    Using vfork()+exec*() filedescriptors may be shared between different
@@ -140,7 +166,7 @@ fdesc *__getfdesc(register int fd)
                 FD_ARRAY(PosixCBase)[fd] : NULL;
     FD_UNLOCK(PosixCBase);
 
-    if (local == FD_RESERVED)
+    if (FD_IS_RESERVED(local))
         local = NULL;
 
     /* Standard streams (0..2) are always process-local. */
@@ -219,10 +245,13 @@ void __setfdesc(register int fd, fdesc *desc)
         {
             /* Not reserved for posixc: the number is held by another
                subsystem and the descriptor is local to this table. */
-            if (FD_SetData(fd, FD_OWNER_POSIXC, desc) != 0)
+            if (old == FD_RESERVED_LOCAL)
+                desc->fdlocal = 1;
+            else if (FD_SetData(fd, FD_OWNER_POSIXC, desc) != 0)
                 desc->fdlocal = 1;
         }
-        else if (!(old && old != FD_RESERVED && old->fdlocal))
+        else if (!(old == FD_RESERVED_LOCAL
+                   || (old && old != FD_RESERVED && old->fdlocal)))
             FD_Free(fd, FD_OWNER_POSIXC);
     }
 }
@@ -249,6 +278,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
     struct PosixCIntBase *PosixCBase =
         (struct PosixCIntBase *)__aros_getbase_PosixCBase();
     LONG error;
+    int local_only = 0;
 
     /* Hold the table guard across the grow/close below: the realloc+free
        must not run while another Task is indexing the array. close() and
@@ -292,7 +322,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
         __set_errno(PosixCBase, EINVAL);
         return -1;
     }
-    else if (FD_ARRAY(PosixCBase)[wanted_fd] == FD_RESERVED)
+    else if (FD_IS_RESERVED(FD_ARRAY(PosixCBase)[wanted_fd]))
     {
         /* Another Task is opening this number */
         FD_UNLOCK(PosixCBase);
@@ -347,6 +377,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
                    target. The descriptor then lives in this table only
                    (fdesc.fdlocal, set in __setfdesc()). */
                 error = 0;
+                local_only = 1;
                 break;
             }
 
@@ -362,7 +393,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
         }
     }
 
-    FD_ARRAY(PosixCBase)[wanted_fd] = FD_RESERVED;
+    FD_ARRAY(PosixCBase)[wanted_fd] = local_only ? FD_RESERVED_LOCAL : FD_RESERVED;
 
     FD_UNLOCK(PosixCBase);
     return wanted_fd;
@@ -418,6 +449,22 @@ LONG __oflags2amode(int flags)
     return openmode;
 }
 
+/* The descriptor that /dev/stdin, /dev/stdout or /dev/stderr names, or -1 */
+static int __devstdfd(const char *path)
+{
+    if (strncmp(path, "/dev/std", 8) == 0)
+    {
+        if (strcmp(path + 8, "in") == 0)
+            return STDIN_FILENO;
+        if (strcmp(path + 8, "out") == 0)
+            return STDOUT_FILENO;
+        if (strcmp(path + 8, "err") == 0)
+            return STDERR_FILENO;
+    }
+
+    return -1;
+}
+
 int __open(int wanted_fd, const char *pathname, int flags, int mode)
 {
     struct PosixCIntBase *PosixCBase =
@@ -435,6 +482,19 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
         /* On *nix "" is not really a valid file name.  */
         __set_errno(PosixCBase, ENOENT);
         return -1;
+    }
+
+    /*
+     * /dev/stdin, /dev/stdout and /dev/stderr are the caller's own
+     * descriptors 0, 1 and 2, whatever they are open on: opening one
+     * gives another descriptor for the same open file.
+     */
+    if (PosixCBase->doupath)
+    {
+        int stdfd = __devstdfd(pathname);
+
+        if (stdfd >= 0)
+            return (wanted_fd == __FD_FIRSTFREE) ? __dupfd_from(stdfd, 0) : dup2(stdfd, wanted_fd);
     }
 
     pathname = __path_u2a(pathname);
@@ -788,16 +848,22 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     
     for(i = fd_slots - 1; i >= 0; i--)
     {
-        if(__src_fd_array[i] && __src_fd_array[i] != FD_RESERVED)
+        if(__src_fd_array[i] && !FD_IS_RESERVED(__src_fd_array[i]))
         {
+            int local_only;
+
             if(__getfdslot(i) != i)
                 return 0;
+
+            /* whether this table holds a reservation of its own for the
+               number is this table's matter, not the source's */
+            local_only = (FD_ARRAY(PosixCBase)[i] == FD_RESERVED_LOCAL);
 
             if((FD_ARRAY(PosixCBase)[i] = __alloc_fdesc()) == NULL)
                 return 0;
 
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
-            FD_ARRAY(PosixCBase)[i]->fdlocal = __src_fd_array[i]->fdlocal;
+            FD_ARRAY(PosixCBase)[i]->fdlocal = local_only;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
             /* The source (parent) may still be using this fcb, a thread of
                it even waiting in a read on it: count the new descriptor
@@ -831,11 +897,15 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
        seen for pthread workers under load. */
     InitSemaphore(&PosixCBase->fd_sem);
 
+    /* A worker that says it is one is one, whatever its creator's base is
+       flagged with: another task of the program may be in vfork() while the
+       worker is created. */
     if (pPosixCBase &&
-        !(pPosixCBase->flags & (VFORK_PARENT | EXEC_PARENT)) &&
-        (task->tc_Node.ln_Type == NT_TASK ||
-         (task->tc_Node.ln_Type == NT_PROCESS &&
-          ((struct Process *)task)->pr_CLI == BNULL)))
+        (__posixc_thread_opening() ||
+         (!(pPosixCBase->flags & (VFORK_PARENT | EXEC_PARENT)) &&
+          (task->tc_Node.ln_Type == NT_TASK ||
+           (task->tc_Node.ln_Type == NT_PROCESS &&
+            ((struct Process *)task)->pr_CLI == BNULL)))))
     {
         /*
          * pthread workers are implemented by CreateNewProcTags(NP_Entry) and
@@ -858,16 +928,18 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
     if (pPosixCBase && (pPosixCBase->flags & (VFORK_PARENT | EXEC_PARENT)))
     {
         /* VFORK_PARENT use case - child manipulates file descriptors prior to calling exec* */
-        int res = __copy_fdarray(pPosixCBase->fd_array, pPosixCBase->fd_slots);
+        /* The argument line of an exec()ed program is not in the buffer of
+           this standard input: exec() runs the program with an input stream
+           structure of its own. */
+        /* A pthread worker that called vfork() has no table of its own: the
+           descriptors are in the table of the Process that created it. */
+        struct PosixCIntBase *oPosixCBase = __fd_owner(pPosixCBase);
+        int copied;
 
-        if (res && (pPosixCBase->flags & EXEC_PARENT) &&
-            FD_SLOTS(PosixCBase) > STDIN_FILENO &&
-            FD_ARRAY(PosixCBase)[STDIN_FILENO] != NULL)
-            /* RunCommand injected parameters into Input(). An intentionally
-               closed stdin has no fcb to mark and must remain closed. */
-            FD_ARRAY(PosixCBase)[STDIN_FILENO]->fcb->privflags |= _FCB_FLUSHONREAD;
-
-        return res;
+        ObtainSemaphore(&oPosixCBase->fd_sem);
+        copied = __copy_fdarray(oPosixCBase->fd_array, oPosixCBase->fd_slots);
+        ReleaseSemaphore(&oPosixCBase->fd_sem);
+        return copied;
     }
     else
         return __init_stdfiles(PosixCBase);

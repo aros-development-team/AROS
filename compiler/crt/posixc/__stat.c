@@ -85,6 +85,13 @@ int __stat(BPTR lock, struct stat *sb, BOOL filehandle)
             return -1;
         }
 
+        /* A file handle on NIL: belongs to no handler and has no name */
+        if (filehandle && ((struct FileHandle *)BADDR(lock))->fh_Type == BNULL)
+        {
+            buffer[0] = '\0';
+            break;
+        }
+
         GotName = filehandle
                 ? NameFromFH(lock, buffer, buffersize)
                 : NameFromLock(lock, buffer, buffersize);
@@ -178,6 +185,13 @@ int __stat64(BPTR lock, struct stat64 *sb, BOOL filehandle)
             errno = ENOMEM;
             FreeVec(fib);
             return -1;
+        }
+
+        /* A file handle on NIL: belongs to no handler and has no name */
+        if (filehandle && ((struct FileHandle *)BADDR(lock))->fh_Type == BNULL)
+        {
+            buffer[0] = '\0';
+            break;
         }
 
         GotName = filehandle

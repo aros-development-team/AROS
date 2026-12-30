@@ -61,28 +61,18 @@ static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); 
 /* Count the descriptors on an fcb. io_lock is not taken for this: a Task
    that waits in a read holds it for as long as the read takes, and a
    descriptor must be dup'd, inherited or closed meanwhile (a child started
-   while a thread of the program reads a pipe inherits that pipe). Both
-   return the new count. */
+   while a thread of the program reads a pipe inherits that pipe). The
+   descriptors of one fcb belong to several programs, which run on
+   different CPUs: the count is changed atomically. Both return the new
+   count. */
 static inline unsigned int __fcb_retain(fcb *f)
 {
-    unsigned int count;
-
-    Forbid();
-    count = ++f->opencount;
-    Permit();
-
-    return count;
+    return __atomic_add_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
 }
 
 static inline unsigned int __fcb_release(fcb *f)
 {
-    unsigned int count;
-
-    Forbid();
-    count = --f->opencount;
-    Permit();
-
-    return count;
+    return __atomic_sub_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
 }
 
 /* privflags */
@@ -148,5 +138,7 @@ void __flock_release(fcb *f);
    file descriptor (handled locally) or when fd.library is unavailable. */
 struct fd_hooks;
 const struct fd_hooks *__getfdhooks(int fd, APTR *datap);
+
+void __fd_thread_attach(struct Task *parent);
 
 #endif /* ___FDESC_H */
