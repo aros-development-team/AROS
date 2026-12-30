@@ -46,7 +46,13 @@ HOST_GNU89_INLINE        := @gnu89_inline@
 
 HOST_AR                  := @aros_host_ar@
 HOST_RANLIB              := @aros_host_ranlib@
+# A program built on AROS for AROS is the same kind of file as one built for
+# the target: it is loaded with its relocations, and is stripped the same way.
+ifeq ($(AROS_HOST_ARCH),aros)
+HOST_DEF_STRIP           := $(strip @aros_host_strip@ @aros_target_strip_flags@)
+else
 HOST_DEF_STRIP           := @aros_host_strip@
+endif
 HOST_EXE_SUFFIX          := @aros_host_exe_suffix@
 HOST_LIB_SUFFIX          := @aros_host_lib_suffix@
 
@@ -72,6 +78,7 @@ TEST                     := @TEST@
 CMP                      := @CMP@
 CAT                      := @CAT@
 BISON                    := @BISON@
+FLEX                     := @FLEX@
 PNGTOPNM                 := @PNGTOPNM@
 PPMTOILBM                := @PPMTOILBM@
 SED                      := @SED@
