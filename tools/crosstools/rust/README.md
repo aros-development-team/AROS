@@ -75,6 +75,31 @@ tree, as for the other crosstools.
   that std's shared unix code links. This crate is the only one that
   defines these symbols; the libc crate in `crates/`, which programs build
   against, declares them.
+* Processes (`std::process::Command`): the C library's `vfork()` runs the
+  child's side on the calling task up to `execve()`, so that side is kept to
+  the descriptor moves and `chdir()`; one task spawns at a time. A program
+  named without a directory is looked for in `PATH`, then in the command
+  path of the shell the program was started from, then in `C:`. `PATH` and
+  other path lists are in the C library's form (`/Volume/directory`, colon
+  separated): `std::env::split_paths()` and `join_paths()` convert to and
+  from AROS paths. The output of a child is read with a thread per pipe.
+  `std::env::current_exe()` asks dos.library, and a program started from a
+  shell that aborts (a panic) ends with return code 20 instead of the C
+  library's requester.
+* What a compiler that runs on AROS needs (`contrib/development/compilers/rust`
+  builds it from this tree): the Cranelift code generator can be linked into
+  rustc (`cranelift` feature of rustc, `builtin` feature of
+  `rustc_codegen_cranelift`), and emits non-PIC code with absolute data
+  references for AROS; a proc macro crate is linked as a program, which the
+  compiler runs and exchanges the proc macro bridge's messages with over
+  pipes (`library/proc_macro/src/bridge/remote.rs`); rustc finds its sysroot
+  from its own path, runs the compilation on the program's task on a stack
+  of its own (`__stack`), and grows that stack through exec's
+  `NewStackSwap()` (the `stacker` crate); the jobserver's tokens stay inside
+  the process. On AROS itself the default linker is `<cpu>-aros-gcc`.
+* Sections: one for all code and one per kind of data in each object
+  (`function_sections` is off). The loader allocates every section
+  separately and nothing is garbage collected at link time.
 * std as a unix-family target: errno through `__stdc_geterrnoptr()`, the
   environment through `__stdcio_get_environptr()`, `arc4random_buf` for
   randomness, `pthread_setname_np` for thread names, `T:` as the temporary
@@ -84,8 +109,11 @@ tree, as for the other crosstools.
 
 ## Known limitations
 
-* `std::process::Command` compiles but fails at run time (there is no
-  `fork`).
+* `std::process::Command` starts programs with the C library's `vfork()`
+  and `execve()`: `pre_exec` closures and `chroot` are refused, a child
+  always counts as having exited (there are no signals to end it), and a
+  program that exits while one of its threads is blocked reading a pipe
+  waits for that thread.
 * bsdsocket.library accepts calls on a base only from the task that opened
   it, and finds a socket only through the base that holds it: a socket works
   on the thread that created or accepted it, and another thread gets EBADF.
