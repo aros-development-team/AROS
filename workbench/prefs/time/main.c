@@ -70,6 +70,11 @@ static void KillGUI(void);
 
 /*********************************************************************************************/
 
+/*
+ * Display an EasyRequestArgs requester without a parent window. The caller
+ * supplies the title and format strings; no formatting arguments are
+ * supplied. Return the requester result converted to WORD.
+ */
 WORD ShowMessage(STRPTR title, STRPTR text, STRPTR gadtext)
 {
     struct EasyStruct es;
@@ -85,6 +90,12 @@ WORD ShowMessage(STRPTR title, STRPTR text, STRPTR gadtext)
 
 /*********************************************************************************************/
 
+/*
+ * Report a non-NULL diagnostic through a requester for a Workbench process
+ * with Intuition available, or through Printf otherwise. Release GUI,
+ * argument, timer and locale state, then terminate with prog_exitcode; never
+ * returns.
+ */
 void Cleanup(STRPTR msg)
 {
     if (msg)
@@ -109,6 +120,11 @@ void Cleanup(STRPTR msg)
 
 /*********************************************************************************************/
 
+/*
+ * Allocate a message port and timer request, then open timer.device
+ * UNIT_VBLANK. Store the device base on success; report failure and
+ * terminate through Cleanup otherwise.
+ */
 static void OpenTimerDev(void)
 {
     if ((TimerMP = CreateMsgPort()))
@@ -131,6 +147,11 @@ static void OpenTimerDev(void)
 
 /*********************************************************************************************/
 
+/*
+ * Release the timer request and message port if present. The current
+ * implementation calls CloseDevice whenever TimerIO exists, even after an
+ * unsuccessful open; this is a pre-existing cleanup limitation.
+ */
 static void CloseTimerDev(void)
 {
     if (TimerIO)
@@ -147,6 +168,10 @@ static void CloseTimerDev(void)
 
 /*********************************************************************************************/
 
+/*
+ * Obtain the battclock.resource base for preference operations. Report
+ * failure and terminate through Cleanup if the resource is unavailable.
+ */
 static void OpenBattClockRes(void)
 {
     BattClockBase = OpenResource("battclock.resource");
@@ -160,6 +185,11 @@ static void OpenBattClockRes(void)
 
 /*********************************************************************************************/
 
+/*
+ * For nonzero argc, parse the CLI arguments into the global args array and
+ * retain the RDArgs handle. On failure, format IoErr and terminate through
+ * Cleanup. argv is unused; zero argc skips parsing.
+ */
 static void GetArguments(int argc, char **argv)
 {
 
@@ -177,6 +207,10 @@ static void GetArguments(int argc, char **argv)
 
 /*********************************************************************************************/
 
+/*
+ * Release the retained ReadArgs allocation if present. Used during final
+ * cleanup, not as a reusable reset operation.
+ */
 static void FreeArguments(void)
 {
     if (myargs) FreeArgs(myargs);
@@ -188,6 +222,13 @@ static void FreeArguments(void)
 
 /*********************************************************************************************/
 
+/*
+ * Handle the optional button-row layout hook. For MUILM_MINMAX, derive equal
+ * button widths and a fixed height from child minima and return zero. For
+ * MUILM_LAYOUT, distribute children across the supplied width and return
+ * TRUE. Other message types return MUILM_UNKNOWN. The layout assumes the
+ * configured button row; hook and obj are unused.
+ */
 static ULONG ButtonLayoutFunc(struct Hook *hook, Object *obj, struct MUI_LayoutMsg *msg)
 {
     IPTR retval = MUILM_UNKNOWN;
@@ -269,6 +310,12 @@ static ULONG ButtonLayoutFunc(struct Hook *hook, Object *obj, struct MUI_LayoutM
 
 /*********************************************************************************************/
 
+/*
+ * Read the year from obj and apply the signed hook argument (-1 or +1), or
+ * acknowledge the existing value with zero. Clamp to 1978..2099, update the
+ * string without notification when needed, and set the calendar year without
+ * notification. hook is unused.
+ */
 static void YearFunc(struct Hook *hook, Object *obj, IPTR *param)
 {
     IPTR year=1978;
@@ -305,6 +352,12 @@ static void YearFunc(struct Hook *hook, Object *obj, IPTR *param)
 
 /*********************************************************************************************/
 
+/*
+ * Read the active object pointer from param. If it identifies an hour,
+ * minute or second field, retain that object and select the corresponding
+ * clock hand. Other objects leave the previous selection unchanged. hook and
+ * obj are unused.
+ */
 static void ActiveFunc(struct Hook *hook, Object *obj, IPTR *param)
 {
     Object *active;
@@ -334,6 +387,14 @@ static void ActiveFunc(struct Hook *hook, Object *obj, IPTR *param)
 
 /*********************************************************************************************/
 
+/*
+ * Synchronize time fields from the clock on a zero hook argument when no
+ * time field is selected. Otherwise edit the selected field: 100
+ * acknowledges its value, other values are signed increments. Freeze the
+ * clock, wrap the edited component at its limits, and update the field and
+ * clock. Requires initialized GUI objects and a valid clock time pointer.
+ * hook is unused.
+ */
 static void ClockFunc(struct Hook *hook, Object *obj, IPTR *param)
 {
     struct ClockData *cd=NULL;
@@ -416,6 +477,11 @@ static void ClockFunc(struct Hook *hook, Object *obj, IPTR *param)
 
 /*********************************************************************************************/
 
+/*
+ * Reload the current system date through RestorePrefs, update the calendar,
+ * month and year controls, and unfreeze the clock. The hook arguments are
+ * unused.
+ */
 static void RestoreFunc(struct Hook *hook, Object *obj, APTR msg)
 {
     RestorePrefs();
@@ -428,6 +494,13 @@ static void RestoreFunc(struct Hook *hook, Object *obj, APTR msg)
 
 /*********************************************************************************************/
 
+/*
+ * Initialize layout and notification hooks, localize month labels, construct
+ * the application and initialize its controls from clockdata. Return the
+ * locked requested public screen, or NULL if none was locked; HandleAll
+ * releases the lock. Application creation failure terminates through
+ * Cleanup.
+ */
 static struct Screen *MakeGUI(void)
 {
     extern struct NewMenu nm;
@@ -658,6 +731,10 @@ static struct Screen *MakeGUI(void)
 
 /*********************************************************************************************/
 
+/*
+ * Dispose the application object and its owned GUI children. Used by final
+ * cleanup.
+ */
 static void KillGUI(void)
 {
     DisposeObject(app);
@@ -665,6 +742,12 @@ static void KillGUI(void)
 
 /*********************************************************************************************/
 
+/*
+ * Open the window, release a supplied public-screen lock and process
+ * application input until quit, Use, Save or Ctrl-C. On Use or Save, combine
+ * the selected calendar date with frozen clock time or current system time
+ * and invoke the corresponding preference operation.
+ */
 static void HandleAll(struct Screen *pScreen)
 {
     ULONG sigs = 0;
@@ -738,6 +821,11 @@ static void HandleAll(struct Screen *pScreen)
 
 /*********************************************************************************************/
 
+/*
+ * Initialize locale, menus, timer and battery-clock access, parse arguments
+ * and initialize preferences. CLI Use or Save may terminate during
+ * InitPrefs; otherwise create and run the GUI and terminate through Cleanup.
+ */
 int main(int argc, char **argv)
 {
     InitLocale("System/Prefs/Time.catalog", CATALOG_VERSION);
