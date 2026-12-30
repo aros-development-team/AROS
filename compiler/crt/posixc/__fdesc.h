@@ -144,7 +144,9 @@ int __getfdslot(int wanted_fd);
 #define __FD_FIRSTFREE (-2)
 /* The same for the lowest free fd that is not below startfd */
 int __getfreefdslot(int startfd);
-int __dupfd_from(int oldfd, int minimum);
+/* Duplicate oldfd to the lowest free fd not below minimum; fdflags are the
+   descriptor flags (FD_CLOEXEC) of the new one */
+int __dupfd_from(int oldfd, int minimum, int fdflags);
 int __getfirstfd(register int startfd);
 int __open(int wanted_fd, const char *pathname, int flags, int mode);
 void __updatestdio(void);
