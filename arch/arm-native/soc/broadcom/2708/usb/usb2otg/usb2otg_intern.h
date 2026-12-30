@@ -398,7 +398,7 @@ struct USB2OTGUnit
     struct SignalSemaphore hu_IsoSem;           /* RT handler commands vs. completions */
     struct Task         *hu_WorkerTask;
     struct MsgPort      *hu_WorkerPort;
-    cpumask_t           hu_WorkerAffinity;
+    void                *hu_WorkerAffinity;     /* the worker task's, once it runs */
     ULONG               hu_WorkFlags;
 
     UBYTE               hu_OperatingMode;       /* HOST/DEVICE mode */
