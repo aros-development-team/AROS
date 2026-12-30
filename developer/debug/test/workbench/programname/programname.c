@@ -55,14 +55,15 @@ static int create_drawer(const char *name)
 
 static int copy_program(void)
 {
-    char name[256], path[280];
+    char name[256];
     UBYTE *buffer = AllocVec(65536, MEMF_ANY);
     BPTR in = BNULL, out = BNULL;
     LONG len = -1;
 
     if (buffer && GetProgramName((STRPTR)name, sizeof(name)))
     {
-        strcpy(path, "PROGDIR:");
+        char path[280] = "PROGDIR:";
+
         AddPart((STRPTR)path, FilePart((STRPTR)name), sizeof(path));
         in = Open((STRPTR)path, MODE_OLDFILE);
         out = Open((STRPTR)tool, MODE_NEWFILE);
