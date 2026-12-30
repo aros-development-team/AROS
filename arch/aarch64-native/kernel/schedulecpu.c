@@ -22,20 +22,8 @@ AROS_LH1(void, KrnScheduleCPU,
 #if defined(__AROSEXEC_SMP__)
     if (cpu_mask && __arm_arosintern.ARMI_SendIPI)
     {
-        /* One word covers every core. TASKAFFINITY_ANY and
-         * TASKAFFINITY_ALL_BUT_SELF are sentinels, not pointers. */
-        int srcCpu = GetCPUNumber();
-        uint32_t mask;
-
-        if ((IPTR)cpu_mask == TASKAFFINITY_ANY)
-            mask = __arm_arosintern.ARMI_AffinityMask;      /* the online cores */
-        else if ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF)
-            mask = __arm_arosintern.ARMI_AffinityMask & ~(1U << srcCpu);
-        else
-            mask = *(uint32_t *)cpu_mask;
-
         /* A core that has the request pending already is not interrupted again */
-        core_SendIPI(IPI_SCHEDULE, mask);
+        core_SendIPI(IPI_SCHEDULE, cpu_mask);
     }
 #else
     (void)cpu_mask;

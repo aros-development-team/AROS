@@ -19,6 +19,7 @@
 #if defined(__AROSEXEC_SMP__)
 #include "etask.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 #endif
 
 #include <proto/kernel.h>
@@ -119,7 +120,16 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
         return (intptr_t)__arm_arosintern.ARMI_PeripheralBase;
 
     case KATTR_AffinityMask:
-        return (intptr_t)__arm_arosintern.ARMI_AffinityMask;
+    {
+        /* IPTR-wide, so it describes at most the first 64 */
+        const uint32_t *online = __arm_arosintern.ARMI_AffinityMask;
+        IPTR mask = online[0];
+
+        if (krnCPUMaskWords() > 1)
+            mask |= (IPTR)online[1] << 32;
+
+        return (intptr_t)mask;
+    }
 
     case KATTR_FrameBuffer:
         return (intptr_t)krn_fb_base();

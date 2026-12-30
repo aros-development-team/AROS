@@ -156,3 +156,23 @@ int dt_get_prop_len(void *prop)
     else
         return -1;
 }
+
+/* The CPUs the tree describes, at least the one this runs on */
+unsigned int dt_count_cpus(void)
+{
+    of_node_t *cpus = root ? dt_find_node("/cpus") : NULL;
+    of_node_t *node;
+    unsigned int count = 0;
+
+    if (cpus)
+    {
+        struct List *l = (struct List *)&cpus->on_children;
+        ForeachNode(l, node)
+        {
+            if (!my_strcmp(dt_get_prop_value(dt_find_property(node, "device_type")), "cpu"))
+                count++;
+        }
+    }
+
+    return count ? count : 1;
+}

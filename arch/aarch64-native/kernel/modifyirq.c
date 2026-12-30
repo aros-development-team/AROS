@@ -15,13 +15,14 @@
 
 #include "kernel_intern.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 
 #include <proto/kernel.h>
 
 /* A core that never came up is counted out of ARMI_AffinityMask */
 static int a64_IRQCPUUsable(struct KernelBase *KernelBase, unsigned int cpu)
 {
-    return (__arm_arosintern.ARMI_AffinityMask & (1U << cpu)) != 0;
+    return (cpu < aarch64_CPUCount) && krnCPUInMask(cpu, __arm_arosintern.ARMI_AffinityMask);
 }
 
 /*****************************************************************************

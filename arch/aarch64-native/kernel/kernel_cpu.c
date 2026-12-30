@@ -23,6 +23,7 @@
 #include "kernel_intern.h"
 #include "kernel_debug.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 #include <kernel_objects.h>
 #include "kernel_syscall.h"
 #include "kernel_scheduler.h"
@@ -168,7 +169,7 @@ void cpu_Register()
     if (__tls->ThisTask == NULL)
     {
         /* cpu_Init counted it as running, but it will never schedule */
-        __atomic_and_fetch(&__arm_arosintern.ARMI_AffinityMask, ~(1U << cpunum), __ATOMIC_RELEASE);
+        krnCPUMaskUnset(__arm_arosintern.ARMI_AffinityMask, cpunum);
         bug("[Kernel:%02d] FATAL : no bootstrap task - core parked\n", cpunum);
         KrnSpinUnLock(&startup_lock);
         for (;;)
@@ -332,6 +333,7 @@ void cpu_Probe(struct ARM_Implementation *krnARMImpl)
     krnARMImpl->ARMI_Delay = &cpu_Delay;
 }
 
+uint32_t aarch64_CPUCount = 1;
 uint64_t aarch64_CPUHwID[AARCH64_MAXCPUS];
 
 void cpu_Init(struct ARM_Implementation *krnARMImpl, struct TagItem *msg)
@@ -349,7 +351,8 @@ void cpu_Init(struct ARM_Implementation *krnARMImpl, struct TagItem *msg)
 
     core_SetupMMU(msg);
 
-    __arm_arosintern.ARMI_AffinityMask |= (1 << cpunum);
+    /* One core starts at a time, under startup_lock */
+    krnCPUMaskSet(__arm_arosintern.ARMI_AffinityMask, cpunum);
 
     /* Enable FP/NEON access via CPACR_EL1 */
     {

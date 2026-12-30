@@ -15,7 +15,7 @@ struct ARM_Implementation
     IPTR                ARMI_Family;
     IPTR                ARMI_Platform;
     APTR                ARMI_PeripheralBase;
-    cpumask_t           ARMI_AffinityMask;
+    cpumask_t           ARMI_AffinityMask; // the cores that run, see kernel_cpumask.h
     void                (*ARMI_Init) (APTR, APTR);
     void                (*ARMI_InitCore) (APTR, APTR);
     void                (*ARMI_SendIPI) (uint32_t, uint32_t, uint32_t);

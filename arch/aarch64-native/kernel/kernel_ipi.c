@@ -25,6 +25,7 @@
 #include "etask.h"
 
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 #include "kernel_intern.h"
 #include "kernel_debug.h"
 #include "kernel_scheduler.h"
@@ -92,12 +93,33 @@ void krnIPIPortServe(void)
     krnIPIPortIntrRestore(flags);
 }
 
-void core_SendIPI(ULONG msg, uint32_t mask)
+/* Copy a mask to one that is sure to be a bitmap: the sentinels become the
+ * running cores. On the caller's stack, as interrupts cannot allocate. */
+static void core_IPIResolveMask(void *cpu_mask, ULONG *mask)
 {
-    int cpu;
+    const ULONG *from = cpu_mask;
+    ULONG i;
 
-    for (cpu = 0; cpu < KRN_IPICALL_MAXCPUS; cpu++)
-        if (mask & (1U << cpu))
+    if (((IPTR)cpu_mask == TASKAFFINITY_ANY) ||
+        ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF))
+        from = __arm_arosintern.ARMI_AffinityMask;
+
+    for (i = 0; i < krnCPUMaskWords(); i++)
+        mask[i] = from[i];
+
+    if ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF)
+        krnCPUMaskUnset(mask, GetCPUNumber());
+}
+
+void core_SendIPI(ULONG msg, void *cpu_mask)
+{
+    ULONG mask[krnCPUMaskWords()];
+    ULONG cpu;
+
+    core_IPIResolveMask(cpu_mask, mask);
+
+    for (cpu = 0; cpu < aarch64_CPUCount; cpu++)
+        if (krnCPUInMask(cpu, mask))
             krnIPIPost(cpu, msg);
 }
 
@@ -109,8 +131,7 @@ void core_CancelCallIPIs(APTR hookEntry, IPTR matchArg)
 int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
                    int nargs, IPTR *args, APTR _KB)
 {
-    int srcCpu = GetCPUNumber();
-    ULONG mask;
+    ULONG mask[krnCPUMaskWords()];
 
     (void)_KB;
 
@@ -119,18 +140,8 @@ int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
     if (nargs > IPI_CALL_HOOK_MAX_ARGS)
         return 0;
 
-    /*
-     * TASKAFFINITY_ANY / TASKAFFINITY_ALL_BUT_SELF are sentinels, not
-     * buffer pointers - resolve them to bitmaps before dereference.
-     */
-    if ((IPTR)cpu_mask == TASKAFFINITY_ANY)
-        mask = __arm_arosintern.ARMI_AffinityMask;      /* the online cores */
-    else if ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF)
-        mask = __arm_arosintern.ARMI_AffinityMask & ~(1U << srcCpu);
-    else
-        mask = *(uint32_t *)cpu_mask;
-
-    krnIPICall(hook, &mask, 1, async ? TRUE : FALSE, nargs, args);
+    core_IPIResolveMask(cpu_mask, mask);
+    krnIPICall(hook, mask, krnCPUMaskWords(), async ? TRUE : FALSE, nargs, args);
 
     return 1;
 }
