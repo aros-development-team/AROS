@@ -147,7 +147,8 @@ typedef APTR GLADrawable;
  * GLA_NoScanout:           GL_TRUE: the context is never shown as a display
  *                          plane; glASwapBuffers() always blits into the
  *                          window's bitmap, where it can be read back and
- *                          drawn over. Default GL_FALSE.
+ *                          drawn over. Covered parts of the window are not
+ *                          updated. Default GL_FALSE.
  */
 #define GLA_NoScanout           (GLA_Dummy + 0x0046)
 

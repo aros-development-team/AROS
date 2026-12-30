@@ -106,6 +106,12 @@ static VOID MESA3DGLSwap(struct mesa3dgl_context *_ctx, struct mesa3dgl_drawable
 
     RESULT
 
+    NOTES
+        Only the visible parts of the window are updated. Covered parts keep
+        their old contents, also in a smart refresh window, which gets no
+        refresh message when they are uncovered. Use a simple refresh window
+        and swap again on IDCMP_REFRESHWINDOW.
+
     BUGS
 
     INTERNALS
@@ -148,6 +154,11 @@ static VOID MESA3DGLSwap(struct mesa3dgl_context *_ctx, struct mesa3dgl_drawable
         width, height - size of the rectangle; clipped to the drawable.
 
     RESULT
+
+    NOTES
+        Covered parts of the window are not updated, see glASwapBuffers().
+        When they are uncovered, present them again, even if they have not
+        changed since the last swap.
 
     SEE ALSO
         glASwapBuffers()
