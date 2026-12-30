@@ -593,7 +593,7 @@ static BOOL getparamcommand(BYTE *cmd_ptr, UBYTE ** writestr_ptr,
        its parameter starts */
     struct cmd_params params;
     BYTE cmd = -1;
-    BYTE cmd_next_idx = 0;      /* Index to byte after the command */
+    LONG cmd_next_idx = 0;      /* Offset from first byte after CSI to byte after command */
 
     /* write_str points to first character after <CSI> */
     UBYTE *write_str = *writestr_ptr;
