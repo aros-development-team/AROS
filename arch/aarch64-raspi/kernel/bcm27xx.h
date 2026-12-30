@@ -16,7 +16,7 @@
 void bcm27xx_init(APTR, APTR);
 void bcm27xx_init_cpu(APTR, APTR);
 void bcm27xx_fiq_process(void);
-void bcm27xx_send_ipi(uint32_t, uint32_t, uint32_t);
+void bcm27xx_send_ipi(uint32_t, uint32_t);
 #if defined(__AROSEXEC_SMP__)
 void bcm27xx_init_cntp_timer(void);
 #endif

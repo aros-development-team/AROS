@@ -127,12 +127,6 @@ asm(
 
 spinlock_t startup_lock;
 
-#if defined(__AROSEXEC_SMP__)
-/* Filled in by exec as it creates the idle tasks. */
-struct Task *aarch64_IdleTask[AARCH64_MAXCPUS];
-struct aarch64_CPULoadData aarch64_CPULoad[AARCH64_MAXCPUS];
-#endif
-
 void cpu_Register()
 {
     uint64_t tmp;
@@ -334,20 +328,16 @@ void cpu_Probe(struct ARM_Implementation *krnARMImpl)
 }
 
 uint32_t aarch64_CPUCount = 1;
-uint64_t aarch64_CPUHwID[AARCH64_MAXCPUS];
+tls_t *aarch64_TLS;
 
 void cpu_Init(struct ARM_Implementation *krnARMImpl, struct TagItem *msg)
 {
     cpuid_t cpunum = GetCPUNumber();
+    uint64_t mpidr;
 
-    if (cpunum < AARCH64_MAXCPUS)
-    {
-        uint64_t mpidr;
-
-        asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-        /* Aff3 (39:32) and Aff2..Aff0 (23:0) - the hardware id */
-        aarch64_CPUHwID[cpunum] = mpidr & 0xff00ffffffULL;
-    }
+    asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    /* Aff3 (39:32) and Aff2..Aff0 (23:0) - the hardware id */
+    aarch64_TLS[cpunum].CPUHwID = mpidr & 0xff00ffffffULL;
 
     core_SetupMMU(msg);
 

@@ -18,7 +18,7 @@ struct ARM_Implementation
     cpumask_t           ARMI_AffinityMask; // the cores that run, see kernel_cpumask.h
     void                (*ARMI_Init) (APTR, APTR);
     void                (*ARMI_InitCore) (APTR, APTR);
-    void                (*ARMI_SendIPI) (uint32_t, uint32_t, uint32_t);
+    void                (*ARMI_SendIPI) (uint32_t, uint32_t); // interrupts a CPU, by number, with IPI_* bits
     APTR                (*ARMI_InitTimer) (APTR);
     void                (*ARMI_InitTimerCore) (void); // arms the calling core's per-core scheduler heartbeat
     void                (*ARMI_Delay) (int);
@@ -31,6 +31,7 @@ struct ARM_Implementation
     void                (*ARMI_IRQDisable) (int);
     void                (*ARMI_IRQProcess) (void);
     int                 (*ARMI_IRQSetTarget) (int, int); // delivers an IRQ to a core, non-zero if done; unset: all IRQs stay on core 0
+    uint32_t            ARMI_IRQTargets; // the CPUs below this number are those ARMI_IRQSetTarget can deliver to
     int                 (*ARMI_IRQGetTarget) (int); // the core an IRQ is delivered to, -1 if it is private to each core
     void                (*ARMI_FIQProcess) (void);
     void                (*ARMI_LED_Toggle) (int, int);

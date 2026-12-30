@@ -3,6 +3,33 @@
 
 #include <aros/config.h>
 
+/*
+ * Per-core load for KrnGetSystemAttr(KATTR_CPULoad + cpu): the inverse of
+ * the idle task's share of the window. Its busy time is already in
+ * iet_private2, so only the previous sample is kept here. A core writes
+ * its own entry, from its tick; cpl_LastLoad is what other cores read.
+ */
+struct aarch64_CPULoadData
+{
+    UQUAD       cpl_LastIdle;       /* idle busy time at the last sample */
+    UQUAD       cpl_LastStamp;      /* when that sample was taken (us)   */
+    ULONG       cpl_LastLoad;       /* the load that sample produced     */
+};
+
+/*
+ * A source that is never acknowledged is re-presented as a fresh exception
+ * rather than looping inside one dispatch, so its run is tracked across
+ * calls, on the core that takes the interrupt. No source is recorded as
+ * INTID 0: that is an SGI, which is never counted.
+ */
+struct irq_storm
+{
+    ULONG       last;
+    ULONG       repeats;
+    UQUAD       since;
+};
+
+/* One for each CPU, in aarch64_TLS[]. Aligned so no two share a cache line. */
 typedef struct tls
 {
     struct ExecBase     *SysBase;
@@ -15,7 +42,12 @@ typedef struct tls
     UWORD               Elapsed;
     ULONG               CPUNumber;      /* Logical id, set by the boot CPU;
                                          * MPIDR_EL1 is unreliable on Pi 3 */
-} tls_t;
+    UQUAD               CPUHwID;        /* MPIDR_EL1 affinity fields (KATTR_CPUHardwareID) */
+    struct Task         *IdleTask;      /* filled in by exec as it creates it */
+    struct aarch64_CPULoadData CPULoad;
+    struct irq_storm    IRQStorm;
+    IPTR                SPCeiling;      /* see krnCheckExcStack() */
+} __attribute__((aligned(64))) tls_t;
 
 #define TLSSF_Quantum   (1 << 0)
 #define TLSSF_Switch    (1 << 1)

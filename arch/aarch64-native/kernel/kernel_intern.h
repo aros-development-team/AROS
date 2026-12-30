@@ -35,6 +35,7 @@ void *dt_find_node(char *key);
 void *dt_find_property(void *key, char *propname);
 int dt_get_prop_len(void *prop);
 void *dt_get_prop_value(void *prop);
+void *dt_find_cpu(unsigned int cpu);
 unsigned int dt_count_cpus(void);
 
 void cpu_Probe(struct ARM_Implementation *);

@@ -157,22 +157,32 @@ int dt_get_prop_len(void *prop)
         return -1;
 }
 
-/* The CPUs the tree describes, at least the one this runs on */
-unsigned int dt_count_cpus(void)
+/* The node of a CPU. They are numbered in tree order, the boot CPU first. */
+void *dt_find_cpu(unsigned int cpu)
 {
     of_node_t *cpus = root ? dt_find_node("/cpus") : NULL;
     of_node_t *node;
-    unsigned int count = 0;
 
     if (cpus)
     {
         struct List *l = (struct List *)&cpus->on_children;
         ForeachNode(l, node)
         {
-            if (!my_strcmp(dt_get_prop_value(dt_find_property(node, "device_type")), "cpu"))
-                count++;
+            if (!my_strcmp(dt_get_prop_value(dt_find_property(node, "device_type")), "cpu") && !cpu--)
+                return node;
         }
     }
+
+    return NULL;
+}
+
+/* The CPUs the tree describes, at least the one this runs on */
+unsigned int dt_count_cpus(void)
+{
+    unsigned int count = 0;
+
+    while (dt_find_cpu(count))
+        count++;
 
     return count ? count : 1;
 }

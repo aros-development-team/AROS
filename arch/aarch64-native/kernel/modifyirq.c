@@ -19,10 +19,11 @@
 
 #include <proto/kernel.h>
 
-/* A core that never came up is counted out of ARMI_AffinityMask */
+/* Not a core the interrupt controller cannot target, nor one that never
+ * came up: that is counted out of ARMI_AffinityMask */
 static int a64_IRQCPUUsable(struct KernelBase *KernelBase, unsigned int cpu)
 {
-    return (cpu < aarch64_CPUCount) && krnCPUInMask(cpu, __arm_arosintern.ARMI_AffinityMask);
+    return (cpu < __arm_arosintern.ARMI_IRQTargets) && krnCPUInMask(cpu, __arm_arosintern.ARMI_AffinityMask);
 }
 
 /*****************************************************************************
@@ -107,22 +108,22 @@ static int a64_IRQCPUUsable(struct KernelBase *KernelBase, unsigned int cpu)
 
     /* The interrupts each core has been given, for a choice among equals */
     {
-        unsigned int given[AARCH64_MAXCPUS], n;
+        unsigned int given[aarch64_CPUCount], n;
         int at;
 
-        for (n = 0; n < AARCH64_MAXCPUS; n++)
+        for (n = 0; n < aarch64_CPUCount; n++)
             given[n] = 0;
         if (__arm_arosintern.ARMI_IRQGetTarget)
         {
             for (n = 0; n < HW_IRQ_COUNT; n++)
             {
                 at = __arm_arosintern.ARMI_IRQGetTarget(n);
-                if ((at > 0) && (at < AARCH64_MAXCPUS))
+                if ((at > 0) && (at < aarch64_CPUCount))
                     given[at]++;
             }
         }
 
-        cpu = krnIRQAffinityCPUGiven(KernelBase, irqTag->ti_Data, AARCH64_MAXCPUS,
+        cpu = krnIRQAffinityCPUGiven(KernelBase, irqTag->ti_Data, aarch64_CPUCount,
                                      a64_IRQCPUUsable, given);
     }
     if (cpu < 0)

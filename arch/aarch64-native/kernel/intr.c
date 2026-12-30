@@ -110,19 +110,13 @@ void handle_sync(regs_t *regs)
  */
 void krnCheckExcStack(regs_t *regs)
 {
-    static uintptr_t sp_ceilings[AARCH64_MAXCPUS];
+    tls_t *__tls = TLS_PTR_GET();
     uintptr_t top = (uintptr_t)regs + AARCH64_FRAME_SIZE;
-    unsigned int cpu = GetCPUNumber();
-    uintptr_t sp_ceiling;
-
-    if (cpu >= AARCH64_MAXCPUS)
-        return;
-
-    sp_ceiling = sp_ceilings[cpu];
+    uintptr_t sp_ceiling = __tls->SPCeiling;
 
     if (!sp_ceiling)
     {
-        sp_ceilings[cpu] = top;
+        __tls->SPCeiling = top;
     }
     else if (top > sp_ceiling)
     {
@@ -131,7 +125,7 @@ void krnCheckExcStack(regs_t *regs)
         bug("[Kernel] !!! interrupted ctx: pc=%p lr=%p sp=%p spsr=%p\n",
             (void *)regs->pc, (void *)regs->lr, (void *)regs->sp,
             (void *)regs->cpsr);
-        sp_ceilings[cpu] = top;     /* re-arm at new level to avoid log floods */
+        __tls->SPCeiling = top;     /* re-arm at new level to avoid log floods */
     }
 }
 

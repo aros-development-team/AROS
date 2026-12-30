@@ -7,7 +7,7 @@
 
 /*
  * Private kernel IPI message types. Bit flags, so the mailbox SET
- * register's OR-coalescing cannot lose one. Source CPU in the top 4 bits.
+ * register's OR-coalescing cannot lose one.
  */
 
 #define IPI_NOP                 0x000

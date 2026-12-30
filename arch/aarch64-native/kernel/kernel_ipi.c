@@ -44,7 +44,7 @@
  */
 void core_IPIInit(void)
 {
-    krnIPICallInit(KRN_IPICALL_MAXCPUS);
+    krnIPICallInit(aarch64_CPUCount);
 }
 
 /* The IPI is an FIQ or an IRQ, depending on the board: with either one
@@ -68,11 +68,7 @@ BOOL krnIPIPortCanServe(void)
 void krnIPIPortRaise(ULONG cpu, ULONG bits)
 {
     if (__arm_arosintern.ARMI_SendIPI)
-    {
-        __arm_arosintern.ARMI_SendIPI(
-            (bits & 0x0fffffff) | (GetCPUNumber() << 28),
-            0, 1U << cpu);
-    }
+        __arm_arosintern.ARMI_SendIPI(cpu, bits);
 }
 
 static void core_HandleCallHookIPI(void)
@@ -146,18 +142,14 @@ int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
     return 1;
 }
 
-void handle_ipi(uint32_t ipi, uint32_t ipi_data)
+void handle_ipi(uint32_t ipi_msg)
 {
-    int cpu = GetCPUNumber();
-    uint32_t ipi_src = (ipi >> 28) & 0xF;
-    uint32_t ipi_msg = ipi & ~(0xF << 28);
-
     /* What was posted for this core. Taking it here means that a request
      * posted from now on interrupts again. */
     ipi_msg |= krnIPIAck(~0UL);
 
-    D(bug("[Kernel:IPI] %s: Core #%02d IPI Msg %08x:%08x from Core #%02d\n",
-        __PRETTY_FUNCTION__, cpu, ipi_msg,  ipi_data, ipi_src));
+    D(bug("[Kernel:IPI] %s: Core #%02d IPI Msg %08x\n",
+        __PRETTY_FUNCTION__, GetCPUNumber(), ipi_msg));
 
     /* Bit flags: the mailbox SET register OR-coalesces, so one delivery
      * can carry several messages. Test each bit. */

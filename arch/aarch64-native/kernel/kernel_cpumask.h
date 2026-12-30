@@ -12,10 +12,6 @@
 
 #include "kernel_cpu.h"
 
-/* CPUs in the device tree, running or not. Set before the first mask is
- * made and fixed from then on: a mask is freed by the size it was made. */
-extern uint32_t aarch64_CPUCount;
-
 static inline uint32_t krnCPUMaskWords(void)
 {
     return (aarch64_CPUCount + 31) / 32;

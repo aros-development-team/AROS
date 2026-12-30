@@ -13,6 +13,9 @@
 
 #define GIC400_IPI_SGI  0
 
+/* The CPU interfaces a GICv2 can have. A core beyond them gets no interrupts. */
+#define GIC400_MAXCPUS  8
+
 void gic400_setbase(uintptr_t dist, uintptr_t cpuif);
 void gic400_init_core(void);
 void gic400_init_cpu(APTR, APTR);
@@ -23,7 +26,7 @@ void gic400_irq_enable(int irq);
 void gic400_irq_enable_trigger(int irq, int edge);
 void gic400_irq_disable(int irq);
 void gic400_irq_process(void);
-void gic400_send_ipi(uint32_t, uint32_t, uint32_t);
+void gic400_send_ipi(uint32_t, uint32_t);
 void gic400_handle_ipi(void);
 
 /*
