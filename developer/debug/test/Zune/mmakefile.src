@@ -27,6 +27,7 @@ FILES  := test             \
           loginwindow      \
           busy             \
           textshorten      \
+          busyspeed        \
           hideshow         \
           settings         \
           dynlist          \
