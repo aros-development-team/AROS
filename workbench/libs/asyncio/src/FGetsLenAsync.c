@@ -15,22 +15,28 @@
         struct Library *, AsyncIOBase, 16, Asyncio)
 
 /*  FUNCTION
+        Reads at most one line into a null-terminated buffer and reports
+        the number of characters copied, including a retained newline.
+        Unlike ReadLineAsync(), it does not discard the remainder of an
+        overlong line.
 
     INPUTS
+        file - Valid AsyncFile opened with MODE_READ.
+        buf - Destination for a null-terminated string.
+        numBytes - Destination capacity; must be greater than one.
+        len - Output pointer receiving the copied character count.
 
     RESULT
+        buf when one or more characters are copied, or NULL at immediate
+        EOF, on a read error, or when arguments are rejected. For valid
+        pointers, *len is initialized to zero before the read.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        The newline, when read, is included in *len. No newline is
+        added when the input ends or fills the available space.
 
     SEE ALSO
-
-    INTERNALS
-
-    HISTORY
+        FGetsAsync(), ReadLineAsync(), ReadAsync()
 
 *****************************************************************************/
 {
@@ -39,14 +45,32 @@
 	UBYTE	*p;
 	LONG	length = 0;
 
+	if( !file || !buf || !len )
+	{
+		SetIoErr( ERROR_BAD_NUMBER );
+		return( NULL );
+	}
+	if( !file->af_ReadMode )
+	{
+		SetIoErr( ERROR_OBJECT_WRONG_TYPE );
+		return( NULL );
+	}
+	*len = 0;
+
 	p = ( UBYTE * ) buf;
 
 	/* Make room for \n and \0 */
-	if( --numBytes <= 0 )
+	if( numBytes <= 1 )
 	{
 		/* Handle senseless cases */
+		SetIoErr( ERROR_BAD_NUMBER );
 		return( NULL );
 	}
+
+	--numBytes;
+
+	/* An immediate EOF must not inherit an unrelated earlier IoErr(). */
+	SetIoErr( 0 );
 
 	while( TRUE )
 	{
