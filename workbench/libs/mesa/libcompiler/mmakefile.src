@@ -136,7 +136,7 @@ USER_CXXFLAGS += $(NOWARN_FLAGS)
 define local-l-or-ll-to-c-or-cpp
 	%mkdir_q dir="$(dir $@)"
 	@$(ECHO) "Generating Lex file $(if $(filter /%,$@),$(if $(filter $(SRCDIR)/%,$(abspath $@)),$(patsubst $(SRCDIR)/%,%,$(abspath $@)),$(patsubst $(TOP)/%,%,$(abspath $@))),$(patsubst $(SRCDIR)/%,%,$(abspath $(SRCDIR)/$(CURDIR)/$@)))"
-	$(Q)$(LEX) $(FFLAGS) -o $@ $<
+	$(Q)$(FLEX) $(FFLAGS) -o $@ $<
 endef
 
 define local-yy-to-cpp-and-h
