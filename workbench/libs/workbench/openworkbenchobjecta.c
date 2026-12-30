@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Open a drawer or launch a program.
 */
@@ -618,6 +618,36 @@ static BOOL HandleTool
 
     D(bug("[WBLIB] OpenWorkbenchObjectA: it's a TOOL\n"));
 
+    IPTR stacksize = icon->do_StackSize;
+
+    if (stacksize < WorkbenchBase->wb_DefaultStackSize)
+        stacksize = WorkbenchBase->wb_DefaultStackSize;
+
+    /* check for TOOLPRI */
+    LONG priority = 0;
+    STRPTR prio_tt = FindToolType(icon->do_ToolTypes, "TOOLPRI");
+    if (prio_tt)
+    {
+        StrToLong(prio_tt, &priority);
+        if (priority < -128)
+            priority = -128;
+        if (priority > 127)
+            priority = 127;
+    }
+
+    D(bug("[WBLIB] OpenWorkbenchObjectA: stack size: %d Bytes, priority %d\n", stacksize, priority));
+
+    struct TagItem wbp_Tags[] =
+    {
+        { NP_StackSize,   stacksize },
+        { NP_Priority,    priority  },
+        { TAG_MORE, (IPTR)tags      },
+        { TAG_DONE,       0         }
+    };
+
+    if (tags == NULL)
+        wbp_Tags[2].ti_Tag = TAG_IGNORE;
+
     if
     (
            !isDefaultIcon
@@ -635,36 +665,6 @@ static BOOL HandleTool
 
             if (parent != BNULL)
             {
-                IPTR stacksize = icon->do_StackSize;
-
-                if (stacksize < WorkbenchBase->wb_DefaultStackSize)
-                    stacksize = WorkbenchBase->wb_DefaultStackSize;
-
-                /* check for TOOLPRI */
-                LONG priority = 0;
-                STRPTR prio_tt = FindToolType(icon->do_ToolTypes, "TOOLPRI");
-                if (prio_tt)
-                {
-                    StrToLong(prio_tt, &priority);
-                    if (priority < -128)
-                        priority = -128;
-                    if (priority > 127)
-                        priority = 127;
-                }
-                
-                D(bug("[WBLIB] OpenWorkbenchObjectA: stack size: %d Bytes, priority %d\n", stacksize, priority));
-
-                struct TagItem wbp_Tags[] =
-                {
-                    { NP_StackSize,   stacksize },
-                    { NP_Priority,    priority  },
-                    { TAG_MORE, (IPTR)tags      },
-                    { TAG_DONE,       0         }
-                };
-
-                if (tags == NULL)
-                    wbp_Tags[2].ti_Tag = TAG_IGNORE;
-
                 success = WB_LaunchProgram
                 (
                     parent, FilePart(name), wbp_Tags, WorkbenchBase
@@ -692,7 +692,7 @@ static BOOL HandleTool
 
         D(bug("[WBLIB] OpenWorkbenchObjectA: it's a CLI program\n"));
 
-        success = CLI_LaunchProgram(name, tags, WorkbenchBase);
+        success = CLI_LaunchProgram(name, wbp_Tags, WorkbenchBase);
     }
 
     return success;
