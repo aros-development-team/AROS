@@ -17,6 +17,7 @@
 
 #include "../backends/backend_interface.h"
 #include "../zunegfx_intern.h"
+#include "../texture/texture_intern.h"
 
 /*****************************************************************************
 
