@@ -247,12 +247,12 @@ _060_real_fpu_disabled:
 # discovers that the trap condition is true and it should branch to the operating
 # system handler for the trap exception vector number 7.
 #
-# The sample code below simply executes an "rte".
+# The code below jumps to that handler.
 #
 */
 
 _060_real_trap:
-	rte
+	bra		jmp_exception
 
 /*
 #############################################################################
