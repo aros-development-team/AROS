@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Open a drawer or launch a program.
 */
@@ -825,8 +825,8 @@ static BOOL HandleProject
                                 running = FALSE;
 
                                 UnLock(deftool_lock);
-                                UnLock(deftool_parent);
                             }
+                            UnLock(deftool_parent);
                             CurrentDir(old_parent);
                         }
                     }
