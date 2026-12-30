@@ -1014,7 +1014,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
  
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_session/src/filesearch.rs rustc-1.98.1-src/compiler/rustc_session/src/filesearch.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_session/src/filesearch.rs	2026-09-01 06:56:03.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_session/src/filesearch.rs	2026-12-28 03:26:30.467730718 +0000
++++ rustc-1.98.1-src/compiler/rustc_session/src/filesearch.rs	2026-12-30 15:40:00.000000000 +0000
 @@ -57,7 +57,14 @@
      sysroot.join(rustlib_path).join("bin")
  }
@@ -1030,6 +1030,21 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +#[cfg(all(unix, not(target_os = "aros")))]
  fn current_dll_path() -> Result<PathBuf, String> {
      use std::sync::OnceLock;
+ 
+@@ -86,6 +93,14 @@
+                 };
+                 let bytes = CStr::from_ptr(fname_ptr).to_bytes();
+                 let os = OsStr::from_bytes(bytes);
++                // With the driver linked into rustc itself this is the name
++                // rustc was started by, which is no path when it was found
++                // through PATH.
++                if !Path::new(os).is_absolute() {
++                    if let Ok(exe) = env::current_exe() {
++                        return try_canonicalize(&exe).map_err(|e| e.to_string());
++                    }
++                }
+                 try_canonicalize(Path::new(os)).map_err(|e| e.to_string())
+             }
  
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_session/src/output.rs rustc-1.98.1-src/compiler/rustc_session/src/output.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_session/src/output.rs	2026-09-01 06:56:03.000000000 +0000
