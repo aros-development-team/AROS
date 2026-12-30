@@ -211,8 +211,10 @@ ZuneBackend *ZuneFindBestBackend(struct RenderContext *rctx) {
         }
       }
 
+      /* A slow one only when nothing else will do */
       best_backend = current_backend;
-      break;
+      if (!current_backend->ops->IsSlow || !current_backend->ops->IsSlow())
+        break;
     }
   }
 

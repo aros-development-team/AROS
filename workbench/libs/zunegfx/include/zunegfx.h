@@ -380,7 +380,8 @@ void ZuneRetainTexture(struct ZuneTexture *texture);
  *
  * This is the primary way to create a RenderContext. The RenderContext is bound
  * to the window and picks the best backend when backend_type is
- * BACKEND_BEST_AVAILABLE (OpenGL if present, otherwise CyberGraphics).
+ * BACKEND_BEST_AVAILABLE (OpenGL if present and not softpipe, otherwise
+ * CyberGraphics).
  *
  * OpenGL needs a window to present into.
  */

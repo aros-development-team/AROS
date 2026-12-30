@@ -128,6 +128,14 @@ void OpenGL_StopOwner(void)
     DOSBase = NULL;
 }
 
+/* softpipe is slower than the CyberGraphics backend; llvmpipe is let through */
+static void check_renderer(void)
+{
+    const char *name = (const char *)glGetString(GL_RENDERER);
+
+    g_opengl_priv->softpipe = name && !strncmp(name, "softpipe", 8);
+}
+
 static BOOL master_job(APTR arg)
 {
     struct Window *window = arg;
@@ -160,6 +168,7 @@ static BOOL master_job(APTR arg)
 
     /* Make it current to initialize GL state */
     glAMakeCurrent(master_ctx);
+    check_renderer();
 
     D(bug("[ZuneGfx:OpenGL] CreateMasterContext: master=%p\n", master_ctx));
 
@@ -256,6 +265,8 @@ static BOOL preinit_job(APTR unused)
 
     /* Make context current */
     glAMakeCurrent(preinit_ctx);
+    if (g_opengl_priv)
+        check_renderer();
 
     D(bug("[ZuneGfx:OpenGL] PreInitializeShaders: GL context created, compiling shaders...\n"));
 

@@ -205,6 +205,12 @@ static BOOL OpenGLIsCompatible(struct RenderContext *rctx)
     return FALSE;
 }
 
+/* Known once the context exists */
+static BOOL OpenGLIsSlow(void)
+{
+    return g_opengl_priv && g_opengl_priv->softpipe;
+}
+
 static ULONG OpenGLGetCapabilities(void)
 {
     if (!OpenGLIsAvailable()) {
@@ -1093,6 +1099,7 @@ ZuneBackendOps opengl_backend_ops = {
     .CleanupBackend = OpenGLCleanupBackend,
     .IsAvailable = OpenGLIsAvailable,
     .IsCompatible = OpenGLIsCompatible,
+    .IsSlow = OpenGLIsSlow,
     .GetPixelFormat = OpenGLGetPixelFormat,
 
     .InitRenderContext = OpenGLInitRenderContext,

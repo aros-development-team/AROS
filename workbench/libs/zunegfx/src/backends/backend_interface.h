@@ -64,6 +64,7 @@ typedef struct ZuneBackendOps {
   BOOL(*IsCompatible)
   (struct RenderContext
        *rctx); /* Check if RenderContext is compatible with this backend */
+  BOOL (*IsSlow)(void); /* Optional: slower than the backends below it */
   ULONG (*GetPixelFormat)(struct BitMap *bitmap);
 
   /* RenderContext lifecycle management */

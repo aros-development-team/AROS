@@ -90,10 +90,11 @@ CloseLibrary(ZuneGfxBase);
 
 ## Backends
 
-`BACKEND_BEST_AVAILABLE` picks OpenGL when gl.library and a GPU driver are
-there, CyberGraphics otherwise. `BACKEND_CYBERGFX` and `BACKEND_OPENGL` ask
-for one. The backend is fixed for the RenderContext's lifetime;
-`ZuneGetBackendType()` says which one it got.
+`BACKEND_BEST_AVAILABLE` picks OpenGL when gl.library is there and does not
+render with softpipe, which is slower than CyberGraphics; CyberGraphics
+otherwise. `BACKEND_CYBERGFX` and `BACKEND_OPENGL` ask for one. The backend
+is fixed for the RenderContext's lifetime; `ZuneGetBackendType()` says which
+one it got.
 
 OpenGL starts when it is first asked for: a context for a window that is
 not limited to CyberGraphics, or `ZuneGetMasterGLContext()`. Only then is

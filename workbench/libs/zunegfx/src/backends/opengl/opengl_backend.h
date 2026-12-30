@@ -87,6 +87,7 @@ typedef struct OpenGLPrivateData {
     /* Master GL context - published via ZuneGetMasterGLContext() */
     APTR        master_context;     /* Master GL context */
     BOOL        master_context_created; /* Master context has been created */
+    BOOL        softpipe;           /* It renders with softpipe */
 
     /* Global GL context */
     APTR        gl_context;         /* GLAContext - the single global context */
