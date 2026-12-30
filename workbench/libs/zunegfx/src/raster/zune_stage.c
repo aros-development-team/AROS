@@ -134,7 +134,7 @@ BOOL ZuneStage_Finish(struct ZuneStage *stage)
 {
     WORD y;
 
-    if (stage->bx0 > stage->bx1)
+    if (!stage->cap || stage->bx0 > stage->bx1)
         return FALSE;
     /* Rows inside the box that no span touched still hold old pixels */
     for (y = stage->by0; y <= stage->by1; y++)

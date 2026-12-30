@@ -177,6 +177,23 @@ static void test_pile(const struct Case *cases, unsigned n)
     printf("%-4s  %-40s max diff %d/255\n", worst <= 2 ? "ok" : "FAIL", "all cases piled in one stage", worst);
 }
 
+/* Flushed before anything was drawn, and after its storage has gone */
+static void test_empty(void)
+{
+    struct ZuneStage st = { 0 };
+    struct ZuneRasterSurface s;
+    int before = failures;
+
+    check(!ZuneStage_Finish(&st), "empty", "a new stage has a box");
+    ZuneStage_Surface(&st, &s);
+    ZuneStage_Extent(&st, 0, 0, CW - 1, CH - 1);
+    s.fill_rect(s.ctx, 0, 0, 4, 4, BG);
+    check(ZuneStage_Finish(&st), "empty", "no box after a fill");
+    ZuneStage_Free(&st);
+    check(!ZuneStage_Finish(&st), "empty", "a freed stage has a box");
+    printf("%-4s  empty stage\n", failures == before ? "ok" : "FAIL");
+}
+
 int main(void)
 {
     static const struct ZuneRasterPoint arrow[] = { { 10, 10 }, { 100, 45 }, { 10, 80 }, { 40, 45 } };
@@ -209,6 +226,7 @@ int main(void)
     clipped.name = "polygon, star, 50%, AA, clipped";
     test_case(&clipped, &clip);
     test_pile(cases, sizeof cases / sizeof cases[0]);
+    test_empty();
 
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "all passed", failures, failures == 1 ? "" : "s");
     return failures != 0;
