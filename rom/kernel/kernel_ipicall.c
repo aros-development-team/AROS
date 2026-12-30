@@ -56,7 +56,9 @@ struct KrnIPICPU
     struct KrnIPICall   kcp_Pool[KRN_IPICALL_POOL];
 };
 
-static struct KrnIPICPU *krnIPICPUs[KRN_IPICALL_MAXCPUS];
+/* One for each CPU krnIPICallInit() was told of */
+static struct KrnIPICPU *krnIPICPUs;
+static ULONG krnIPICPUCount;
 
 #if defined(KRN_IPICALL_STATIC)
 /* For a port that sets its queues up before exec's allocator can be used */
@@ -65,9 +67,9 @@ static struct KrnIPICPU krnIPIStatic[KRN_IPICALL_MAXCPUS];
 
 static inline struct KrnIPICPU *krnIPIData(ULONG cpu)
 {
-    if (cpu >= KRN_IPICALL_MAXCPUS)
+    if (cpu >= __atomic_load_n(&krnIPICPUCount, __ATOMIC_ACQUIRE))
         return NULL;
-    return __atomic_load_n(&krnIPICPUs[cpu], __ATOMIC_ACQUIRE);
+    return &krnIPICPUs[cpu];
 }
 
 /*
@@ -90,35 +92,31 @@ static inline BOOL krnIPIPush(struct KrnIPICall **list, struct KrnIPICall *call)
 
 void krnIPICallInit(ULONG cpus)
 {
+    struct KrnIPICPU *kcp;
     ULONG cpu, i;
 
+#if defined(KRN_IPICALL_STATIC)
     if (cpus > KRN_IPICALL_MAXCPUS)
         cpus = KRN_IPICALL_MAXCPUS;
-
-    for (cpu = 0; cpu < cpus; cpu++)
-    {
-        struct KrnIPICPU *kcp;
-
-        if (krnIPIData(cpu))
-            continue;
-
-#if defined(KRN_IPICALL_STATIC)
-        kcp = &krnIPIStatic[cpu];
+    kcp = krnIPIStatic;
 #else
-        kcp = AllocMem(sizeof(struct KrnIPICPU), MEMF_PUBLIC | MEMF_CLEAR);
-        if (!kcp)
-            break;
+    kcp = AllocMem(cpus * sizeof(struct KrnIPICPU), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!kcp)
+        return;
 #endif
+    krnIPICPUs = kcp;
 
+    for (cpu = 0; cpu < cpus; cpu++, kcp++)
+    {
         for (i = 0; i < KRN_IPICALL_POOL; i++)
         {
             kcp->kcp_Pool[i].kic_Owner = cpu;
             kcp->kcp_Pool[i].kic_Next = kcp->kcp_Free;
             kcp->kcp_Free = &kcp->kcp_Pool[i];
         }
-
-        __atomic_store_n(&krnIPICPUs[cpu], kcp, __ATOMIC_RELEASE);
     }
+
+    __atomic_store_n(&krnIPICPUCount, cpus, __ATOMIC_RELEASE);
 }
 
 void krnIPIPost(ULONG cpu, ULONG bits)
@@ -193,7 +191,7 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
     if (!hook || !mask || (nargs > IPI_CALL_HOOK_MAX_ARGS))
         return 0;
 
-    for (cpu = 0; (cpu < words * 32) && (cpu < KRN_IPICALL_MAXCPUS); cpu++)
+    for (cpu = 0; (cpu < words * 32) && (cpu < krnIPICPUCount); cpu++)
     {
         struct KrnIPICPU *target;
         struct KrnIPICall *call;
@@ -340,7 +338,7 @@ void krnIPICallCancel(APTR hookEntry, IPTR arg1)
     {
     again = FALSE;
 
-    for (cpu = 0; cpu < KRN_IPICALL_MAXCPUS; cpu++)
+    for (cpu = 0; cpu < krnIPICPUCount; cpu++)
     {
         struct KrnIPICPU *kcp = krnIPIData(cpu);
 
