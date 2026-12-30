@@ -38,8 +38,7 @@ int main(void)
     UnLock(lock);
 
     /* The handler ends asynchronously. Allow 5 seconds. */
-    lock = BNULL;
-    for (i = 0; i < 50 && !(lock = Lock((STRPTR)drawer, EXCLUSIVE_LOCK)); i++)
+    for (i = 0; !(lock = Lock((STRPTR)drawer, EXCLUSIVE_LOCK)) && i < 50; i++)
         Delay(5);
     if (lock)
         UnLock(lock);
