@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Open a drawer or launch a program.
 */
@@ -28,6 +28,7 @@ static BOOL   CLI_LaunchProgram(CONST_STRPTR command, struct TagItem *tags, stru
 static STRPTR CLI_BuildCommandLine(CONST_STRPTR command, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   WB_LaunchProgram(BPTR lock, CONST_STRPTR name, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   WB_BuildArguments(struct WBStartup *startup, BPTR lock, CONST_STRPTR name, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
+static BOOL   ObjectExists(CONST_STRPTR name, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleDrawer(STRPTR name, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleTool(STRPTR name, LONG isDefaultIcon, struct DiskObject *icon, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *icon, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
@@ -94,6 +95,16 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
     }
     else
     {
+        /*
+            GetIconTags() returns an icon even if there is no such file. Do not
+            use it for a program that has to be searched first.
+        */
+        if (icon != NULL && strpbrk(name, "/:") == NULL && !ObjectExists(name, WorkbenchBase))
+        {
+            FreeDiskObject(icon);
+            icon = NULL;
+        }
+
         if (icon != NULL)
         {
             switch (icon->do_Type)
@@ -118,8 +129,7 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
         else
         {
             /*
-                Getting (a possibly default) icon for the path failed, and
-                therefore there is no such file. We need to search the default
+                There is no such file. We need to search the default
                 search path for an executable of that name and launch it. This
                 only makes sense if the name is *not* an (absolute or relative)
                 path: that is, it must not contain any ':' or '/'.
@@ -547,6 +557,30 @@ error:
     if (message != NULL) DestroyWBCM(message);
 
     D(bug("[WBLIB] WB_LaunchProgram: Failure\n"));
+
+    return FALSE;
+}
+
+/****************************************************************************/
+
+/* A project icon is enough to start its default tool, even without the file. */
+static BOOL ObjectExists(CONST_STRPTR name, struct WorkbenchBase *WorkbenchBase)
+{
+    struct DiskObject *icon;
+    BPTR               lock = Lock(name, ACCESS_READ);
+
+    if (lock != BNULL)
+    {
+        UnLock(lock);
+        return TRUE;
+    }
+
+    icon = GetIconTags(name, ICONGETA_FailIfUnavailable, TRUE, TAG_DONE);
+    if (icon != NULL)
+    {
+        FreeDiskObject(icon);
+        return TRUE;
+    }
 
     return FALSE;
 }

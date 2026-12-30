@@ -1,0 +1,12 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM- test : test-workbench-programname
+#MM- test-quick : test-workbench-programname-quick
+
+#MM test-workbench-programname : includes linklibs
+%build_progs mmake=test-workbench-programname \
+    files=programname targetdir=$(AROS_TESTS)/workbench/programname
+
+%common
