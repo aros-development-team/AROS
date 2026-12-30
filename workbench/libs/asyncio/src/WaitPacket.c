@@ -65,7 +65,7 @@ AS_WaitPacket( AsyncFile *file )
 					continue;
 				}
 
-				/* dp_Res2 is undefined after a successful DOS packet. */
+				/* Clear the secondary result so a later call without a pending packet reports no error. */
 				file->af_Packet.sp_Pkt.dp_Res2 = 0;
 
 				return( bytes );
