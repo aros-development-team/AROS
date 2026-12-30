@@ -10,6 +10,7 @@ GLTESTFILES 	    := \
         gldrawable \
         glcurrentcontext \
         glcustomscreen \
+        glcontextmemory \
         gltri \
         gltexfbo \
         glscanout \
