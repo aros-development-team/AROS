@@ -1,0 +1,14 @@
+include $(SRCDIR)/config/aros.cfg
+
+USER_CPPFLAGS := -DADATE="\"$(shell date "+%d.%m.%Y")\""
+
+#MM- workbench-c-raspi : workbench-c-raspi-tryboot
+#MM- workbench-c-raspi-quick : workbench-c-raspi-tryboot-quick
+
+#MM workbench-c-raspi-tryboot : includes linklibs kernel-mbox-bcm2708-includes
+
+%build_prog mmake=workbench-c-raspi-tryboot \
+    progname=TryBoot targetdir=$(AROS_C) \
+    files=TryBoot
+
+%common
