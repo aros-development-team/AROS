@@ -37,6 +37,7 @@ FILES := \
     namefromfh \
     nil \
     notify \
+    notifyondeath \
     oldfilewrite \
     openfromlock \
     output \

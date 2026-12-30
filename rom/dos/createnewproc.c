@@ -1024,11 +1024,18 @@ skip_native_entry:
         internal_ChildFree(me, DOSBase);
     }
 
-    /* Notify of the child's death.
+    /* Notify of the child's death. There is nobody to notify when the parent
+     * gave the child up with ChildOrphan() or has ended itself.
      */
     if (me->pr_Flags & PRF_NOTIFYONDEATH)
     {
-        Signal(GetETask(me)->et_Parent, SIGF_CHILD);
+        struct Task *parent;
+
+        Forbid();
+        parent = GetETask(me)->et_Parent;
+        if (parent)
+            Signal(parent, SIGF_CHILD);
+        Permit();
     }
 
     CloseLibrary((APTR)DOSBase);
