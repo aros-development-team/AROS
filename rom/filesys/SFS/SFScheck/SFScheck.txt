@@ -35,8 +35,9 @@ How do I use it?
 I've put SFScheck in my user-startup, and I let it print all
 the output to a Shell, so I can see that the disks are still
 okay each time I reboot.  SFScheck will generate errorcode
-20 (FAIL) when anything is found wrong, so you can redirect
-the output to a logfile as well.
+20 (FAIL) when anything is found wrong or when the disk
+could not be checked because it is unknown or could not be
+locked, so you can redirect the output to a logfile as well.
 
 For example try this:
 
