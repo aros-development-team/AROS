@@ -81,9 +81,18 @@ static struct PosixCIntBase *__fd_owner(struct PosixCIntBase *PosixCBase)
 /* Held in a slot of the table from __getfdslot() until __setfdesc(): the
    number is taken but has no descriptor yet. Numbers that are not reserved
    in fd.library (0..2, and all of them without fd.library) have no other
-   record that they are taken. */
+   record that they are taken.
+   FD_RESERVED_LOCAL stands for a number that another subsystem held when it
+   was taken, so this table has no reference on it in fd.library. That has to
+   be remembered from then on: the number may since have been released and
+   reserved by another process, which must not lose its reservation to the
+   close() of this table's descriptor. */
 static fdesc __fd_reserved;
-#define FD_RESERVED (&__fd_reserved)
+static fdesc __fd_reserved_local = { .fdlocal = 1 };
+#define FD_RESERVED       (&__fd_reserved)
+#define FD_RESERVED_LOCAL (&__fd_reserved_local)
+#define FD_IS_RESERVED(desc) \
+    ((desc) == FD_RESERVED || (desc) == FD_RESERVED_LOCAL)
 
 /* TODO: Add locking to make filedesc usage thread safe
    Using vfork()+exec*() filedescriptors may be shared between different
@@ -140,7 +149,7 @@ fdesc *__getfdesc(register int fd)
                 FD_ARRAY(PosixCBase)[fd] : NULL;
     FD_UNLOCK(PosixCBase);
 
-    if (local == FD_RESERVED)
+    if (FD_IS_RESERVED(local))
         local = NULL;
 
     /* Standard streams (0..2) are always process-local. */
@@ -206,6 +215,9 @@ void __setfdesc(register int fd, fdesc *desc)
 
     FD_LOCK(PosixCBase);
     old = FD_ARRAY(PosixCBase)[fd];
+    /* Taken over from the mark that __getfdslot() left in the slot */
+    if (desc)
+        desc->fdlocal = old ? old->fdlocal : 0;
     FD_ARRAY(PosixCBase)[fd] = desc;
     FD_UNLOCK(PosixCBase);
 
@@ -215,14 +227,14 @@ void __setfdesc(register int fd, fdesc *desc)
        other processes (and with sockets allocated by bsdsocket.library). */
     if (fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = PosixCBase->PosixCFDBase;
+        /* Without a reference of this table on the number there is nothing
+           to publish or to release, whoever holds the number by now. */
         if (desc)
         {
-            /* Not reserved for posixc: the number is held by another
-               subsystem and the descriptor is local to this table. */
-            if (FD_SetData(fd, FD_OWNER_POSIXC, desc) != 0)
-                desc->fdlocal = 1;
+            if (!desc->fdlocal)
+                FD_SetData(fd, FD_OWNER_POSIXC, desc);
         }
-        else if (!(old && old != FD_RESERVED && old->fdlocal))
+        else if (!(old && old->fdlocal))
             FD_Free(fd, FD_OWNER_POSIXC);
     }
 }
@@ -248,6 +260,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
 {
     struct PosixCIntBase *PosixCBase =
         (struct PosixCIntBase *)__aros_getbase_PosixCBase();
+    fdesc *mark = FD_RESERVED;
     LONG error;
 
     /* Hold the table guard across the grow/close below: the realloc+free
@@ -292,7 +305,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
         __set_errno(PosixCBase, EINVAL);
         return -1;
     }
-    else if (FD_ARRAY(PosixCBase)[wanted_fd] == FD_RESERVED)
+    else if (FD_IS_RESERVED(FD_ARRAY(PosixCBase)[wanted_fd]))
     {
         /* Another Task is opening this number */
         FD_UNLOCK(PosixCBase);
@@ -345,7 +358,8 @@ static int __getfdslot_from(int wanted_fd, int startfd)
                    process, which must not stop this process from using the
                    number: dup2() and the shell's "exec 5>file" name their
                    target. The descriptor then lives in this table only
-                   (fdesc.fdlocal, set in __setfdesc()). */
+                   (fdesc.fdlocal, which __setfdesc() takes from the mark). */
+                mark = FD_RESERVED_LOCAL;
                 error = 0;
                 break;
             }
@@ -362,7 +376,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
         }
     }
 
-    FD_ARRAY(PosixCBase)[wanted_fd] = FD_RESERVED;
+    FD_ARRAY(PosixCBase)[wanted_fd] = mark;
 
     FD_UNLOCK(PosixCBase);
     return wanted_fd;
@@ -788,16 +802,22 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     
     for(i = fd_slots - 1; i >= 0; i--)
     {
-        if(__src_fd_array[i] && __src_fd_array[i] != FD_RESERVED)
+        if(__src_fd_array[i] && !FD_IS_RESERVED(__src_fd_array[i]))
         {
+            int fdlocal;
+
             if(__getfdslot(i) != i)
                 return 0;
+
+            /* Whether this table got a reference on the number, which need
+               not be what the source table got */
+            fdlocal = FD_ARRAY(PosixCBase)[i]->fdlocal;
 
             if((FD_ARRAY(PosixCBase)[i] = __alloc_fdesc()) == NULL)
                 return 0;
 
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
-            FD_ARRAY(PosixCBase)[i]->fdlocal = __src_fd_array[i]->fdlocal;
+            FD_ARRAY(PosixCBase)[i]->fdlocal = fdlocal;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
             /* The source (parent) may still be using this fcb, a thread of
                it even waiting in a read on it: count the new descriptor

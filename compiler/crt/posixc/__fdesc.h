@@ -108,9 +108,10 @@ typedef struct _fdesc
     fcb  *fcb;
     int  fdflags;
     int  fdlocal;     /* the number is not reserved in fd.library for this
-                         descriptor: another subsystem holds it there (a
-                         socket of another process), and this descriptor
-                         stands for the number in this table only. */
+                         descriptor: another subsystem held it there (a
+                         socket of another process) when it was taken, and
+                         this descriptor stands for the number in this table
+                         only, also after that subsystem released it. */
     APTR allocpool;   /* pool this fdesc was allocated from; a descriptor
                          table can cross posixc.library instances during
                          vfork/launcher handoff, so free it to the allocator
