@@ -35,6 +35,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-ifalias \
     cunit-net-iflist \
     cunit-net-inet6 \
+    cunit-net-iovec \
     cunit-net-keepalive \
     cunit-net-localhost \
     cunit-net-mcast6 \

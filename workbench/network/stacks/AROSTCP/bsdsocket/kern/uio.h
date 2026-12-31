@@ -85,6 +85,8 @@ struct uio {
 	struct	iovec *uio_iov;
 	int	uio_iovcnt;
 	int	uio_resid;
+	u_int	uio_done;	/* bytes of *uio_iov already moved: the
+				   vectors are the caller's, not changed */
 	struct	SocketBase *uio_procp;
 #endif	
 };
