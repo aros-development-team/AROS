@@ -9,4 +9,7 @@ pub use macros::TagValue;
 mod dsl;
 pub use dsl::*;
 
+mod custom;
+pub use custom::*;
+
 const _: () = assert!(core::mem::size_of::<TagItem>() == 2 * core::mem::size_of::<usize>());

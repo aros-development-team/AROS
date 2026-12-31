@@ -6,6 +6,7 @@
 #include <clib/intuition_protos.h>
 #include <clib/alib_protos.h>
 #include <clib/exec_protos.h>
+#include <clib/graphics_protos.h>
 #include <intuition/classusr.h>
 #include <devices/inputevent.h>
 #include <graphics/rastport.h>

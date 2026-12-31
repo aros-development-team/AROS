@@ -1,0 +1,7 @@
+[package]
+name = "muiclass"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aros-mui-sys = "0.1"

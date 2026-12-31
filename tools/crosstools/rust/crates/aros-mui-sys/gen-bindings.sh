@@ -12,7 +12,7 @@ mkdir -p "$OUT"
 
 # The MPEN_ pens come from the MPen type: the header also #defines MPEN_COUNT.
 $BINDGEN "$HERE/wrapper.h" -o "$OUT/bindings.rs.raw" --depfile "$OUT/bindings.d.raw" --use-core --no-layout-tests --clang-macro-fallback --no-prepend-enum-name \
-    --allowlist-function 'MUI_.*|DoMethodA|DoSuperMethodA|CoerceMethodA|DoSuperNewTagList|CallHookA|SetAttrsA|GetAttr|NewObjectA|DisposeObject|Wait' \
+    --allowlist-function 'MUI_.*|DoMethodA|DoSuperMethodA|CoerceMethodA|DoSuperNewTagList|CallHookA|SetAttrsA|GetAttr|NewObjectA|DisposeObject|HookEntry|Wait|InitRastPort|SetAPen|SetDrMd|SetFont|SetSoftStyle|Move|RectFill|Text|TextLength' \
     --allowlist-var 'MUI[A-Z]*_.*|MADF_.*|MRI_.*|OM_.*|OPU_.*|TAG_.*|IDCMP_.*|IECODE_.*|IEQUALIFIER_.*|(SELECT|MENU|MIDDLE)(DOWN|UP)|JAM1|JAM2|COMPLEMENT|INVERSVID|FS_NORMAL|FSF_.*' \
     --allowlist-type 'MUIP_.*|MUI_.*|MUIS_.*|TagItem|Hook|IClass|op(Set|Get|Member|AddTail|Update)|MPen|IntuiMessage|InputEvent|RastPort|TextFont|TextAttr|__dummyAreaData__' \
     -- "$@" -DNO_INLINE_STDARG

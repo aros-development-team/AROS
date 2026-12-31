@@ -1,0 +1,28 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+#
+# Zune classes written in Rust with aros-mui-sys. It needs the Rust crosstool,
+# so it is not part of "test": build it with "make test-rust-muiclass".
+
+include $(SRCDIR)/config/aros.cfg
+-include $(SRCDIR)/tools/crosstools/rust.cfg
+
+EXEDIR             := $(AROS_TESTS)/rust
+MUICLASS_GENDIR    := $(GENDIR)/$(CURDIR)
+MUICLASS_TARGETDIR := $(MUICLASS_GENDIR)/target
+MUICLASS_CONFIG    := $(MUICLASS_GENDIR)/cargo-config.toml
+
+# Not rust-crates.toml: cargo would list all its patches in Cargo.lock.
+%rust_cargo_config mmake=test-rust-muiclass-config file=$(MUICLASS_CONFIG) \
+    targetdir=$(MUICLASS_TARGETDIR) patches="aros-mui-sys=$(RUST_SYS_CRATESDIR)/aros-mui-sys"
+
+#MM test-rust-muiclass : tools-crosstools-rust includes linklibs tools-crosstools-autolibs \
+#MM     rust-crates-aros-mui-sys test-rust-muiclass-config
+test-rust-muiclass :
+	@$(ECHO) "Building   muiclass for $(RUST_TARGET_TRIPLE)"
+	%mkdirs_q $(EXEDIR)
+	+$(Q)$(RUST_CARGO_ENV) AROS_MUI_SYS_GENDIR=$(RUST_MUI_SYS_GENDIR) $(HOST_CARGO) \
+	    --config $(MUICLASS_CONFIG) build --release --offline --locked \
+	    --manifest-path $(SRCDIR)/$(CURDIR)/Cargo.toml --target $(RUST_TARGET_TRIPLE)
+	$(Q)$(CP) $(MUICLASS_TARGETDIR)/$(RUST_TARGET_TRIPLE)/release/muiclass $(EXEDIR)/muiclass
+
+%common
