@@ -25,6 +25,7 @@ FILES  := test             \
           texticonlist     \
           graph            \
           loginwindow      \
+          busydraw         \
           busy             \
           textshorten      \
           busyspeed        \

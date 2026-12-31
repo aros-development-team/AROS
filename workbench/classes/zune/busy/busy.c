@@ -292,24 +292,26 @@ IPTR Busy__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
 }
 
 
-/* Draw alternating eight-pixel stripes at the current phase. */
+/* Draw alternating eight-pixel stripes at the current phase, one RectFill per stripe. */
 IPTR Busy__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 {
     struct Busy_DATA *data = INST_DATA(cl, obj);
-    WORD              x;
+    WORD              x, end, phase;
     IPTR              retval;
     
     retval = DoSuperMethodA(cl, obj, (Msg)msg);
     
     if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE))) return 0;
-        
-    for(x = 0; x < _mwidth(obj); x++)
+
+    phase = data->pos % 16;
+    for (x = 0; x < _mwidth(obj); x = end)
     {
-        WORD col;
+        WORD stripe = (x + phase) / 8;
         
-        col = ((x + data->pos) / 8) % 2;
-        SetAPen(_rp(obj), _pens(obj)[col ? MPEN_SHADOW : MPEN_SHINE]);
-        RectFill(_rp(obj), _mleft(obj) + x, _mtop(obj), _mleft(obj) + x, _mbottom(obj));
+        end = stripe * 8 + 8 - phase;
+        if (end > _mwidth(obj)) end = _mwidth(obj);
+        SetAPen(_rp(obj), _pens(obj)[(stripe % 2) ? MPEN_SHADOW : MPEN_SHINE]);
+        RectFill(_rp(obj), _mleft(obj) + x, _mtop(obj), _mleft(obj) + end - 1, _mbottom(obj));
     }
     
     return retval;
