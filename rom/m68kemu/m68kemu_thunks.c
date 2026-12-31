@@ -34,6 +34,7 @@
 #include <proto/asl.h>
 #include <proto/intuition.h>
 #include <proto/graphics.h>
+#include <proto/layers.h>
 #include <proto/cybergraphics.h>
 #include <proto/diskfont.h>
 #include <proto/keymap.h>
@@ -42,6 +43,7 @@
 #include <diskfont/diskfont.h>
 #include <diskfont/diskfonttag.h>
 #include <graphics/layers.h>
+#include <graphics/layersext.h>
 #include <graphics/scale.h>
 #include <graphics/sprite.h>
 #include <graphics/text.h>
@@ -73,6 +75,8 @@ static void menus_free(struct M68KEmuContext *ctx, struct Menu *m);
 static APTR gt_native_of(struct M68KEmuContext *ctx, ULONG m68k);
 extern const struct M68KThunkEntry m68kemu_thunks_intuition_manual[];
 extern const ULONG m68kemu_thunks_intuition_manual_count;
+extern const struct M68KThunkEntry m68kemu_thunks_layers_manual[];
+extern const ULONG m68kemu_thunks_layers_manual_count;
 extern const struct M68KThunkEntry m68kemu_thunks_graphics_manual[];
 extern const struct M68KThunkEntry m68kemu_thunks_gadtools_manual[];
 extern const ULONG m68kemu_thunks_gadtools_manual_count;
@@ -176,6 +180,9 @@ ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *ctx, const char *name)
             if (strcmp(name, "intuition.library") == 0) {
                 manual = m68kemu_thunks_intuition_manual;
                 manual_count = m68kemu_thunks_intuition_manual_count;
+            } else if (strcmp(name, "layers.library") == 0) {
+                manual = m68kemu_thunks_layers_manual;
+                manual_count = m68kemu_thunks_layers_manual_count;
             } else if (strcmp(name, "graphics.library") == 0) {
                 manual = m68kemu_thunks_graphics_manual;
                 manual_count = m68kemu_thunks_graphics_manual_count;
@@ -2388,6 +2395,10 @@ static struct TagItem *window_tags_from_m68k(struct M68KEmuContext *ctx, ULONG m
                backfill, so that the last tag of a list still wins */
             d = (IPTR)(v == 1 ? LAYERS_NOBACKFILL : LAYERS_BACKFILL);
             break;
+        case WA_ShapeHook:
+            /* An explicit NULL opts out of the default window shape. */
+            if (v) { p += 8; continue; }
+            break;
         case WA_SuperBitMap:
             /* a 68k bitmap: not supported yet, open without it */
             p += 8;
@@ -3174,10 +3185,19 @@ static IPTR thunk_exec_FindName(struct M68KEmuContext *ctx, void *cpu)
     }
     return shadow_create_by_name(ctx, "Node", node);
 }
+/* These calls would switch to a native stack or launch a native task
+   with the program's PCs and TASKTAG_PRELAUNCHHOOK. */
+static IPTR thunk_exec_NewStackSwap_m(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+static IPTR thunk_exec_NewCreateTaskA_m(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+static IPTR thunk_exec_NewAddTask_m(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+
 /* AVL Tree stubs */
 static IPTR thunk_exec_AVL_AddNode(struct M68KEmuContext *ctx, void *cpu) { return 0; }
 static IPTR thunk_exec_AVL_RemNodeByAddress(struct M68KEmuContext *ctx, void *cpu) { return 0; }
+static IPTR thunk_exec_AVL_RemNodeByKey(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
 static IPTR thunk_exec_AVL_FindNode(struct M68KEmuContext *ctx, void *cpu) { return 0; }
+static IPTR thunk_exec_AVL_FindPrevNodeByKey(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
+static IPTR thunk_exec_AVL_FindNextNodeByKey(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; return 0; }
 
 
 /* exec -30: Supervisor(A5=userFunc) -> D0
@@ -3223,9 +3243,15 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 150, thunk_exec_SuperState },
     { 156, thunk_exec_UserState },
     { 30, thunk_exec_Supervisor },
+    { 804, thunk_exec_NewStackSwap_m },
+    { 918, thunk_exec_NewCreateTaskA_m },
+    { 1056, thunk_exec_NewAddTask_m },
     { 852, thunk_exec_AVL_AddNode },
     { 858, thunk_exec_AVL_RemNodeByAddress },
-    { 864, thunk_exec_AVL_FindNode },
+    { 864, thunk_exec_AVL_RemNodeByKey },
+    { 870, thunk_exec_AVL_FindNode },
+    { 882, thunk_exec_AVL_FindPrevNodeByKey },
+    { 894, thunk_exec_AVL_FindNextNodeByKey },
     { 552, thunk_exec_OpenLibrary },
     { 408, thunk_exec_OldOpenLibrary },
     { 498, thunk_exec_OpenResource },
@@ -4720,6 +4746,13 @@ static IPTR thunk_dos_SystemTagList(struct M68KEmuContext *ctx, void *cpu)
         if (tag == TAG_MORE) { p = v; continue; }
         if (tag == TAG_SKIP) { p += 8 * (v + 1); continue; }
         if (tag == TAG_IGNORE) { p += 8; continue; }
+        /* The native shell would call this code on exit, possibly
+           after SystemTagList has returned. Keep the rest of the list. */
+        if (tag == NP_ExitCode || tag == NP_ExitData)
+        {
+            tags[items].ti_Tag = TAG_IGNORE;
+            tags[items].ti_Data = 0;
+        }
         if (tag == SYS_CliNumPtr && !cli_seen)
         {
             caller_cli = v;
@@ -5349,7 +5382,16 @@ static IPTR thunk_dos_StrToDate_m(struct M68KEmuContext *ctx, void *cpu)
     return r;
 }
 
+/* No ScanVarsMsg can be delivered. Return the empty scan result. */
+static IPTR thunk_dos_ScanVars_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_dos[] = {
+    { 1014, thunk_dos_ScanVars_m },
     { 534, thunk_dos_GetArgStr_m },
     { 540, thunk_dos_SetArgStr_m },
     { 546, thunk_dos_FindCliProc_m },
@@ -10342,7 +10384,51 @@ static IPTR thunk_intuition_SetEditHook_m(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* A callback can supply a different region. Do not apply newshape in
+   its place when the program asked for a callback. */
+static IPTR thunk_intuition_ChangeWindowShape_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (THUNK_A(2))
+        return 0;
+    return m68k_native_out(ctx, ChangeWindowShape(THUNK_PTR(0), THUNK_PTR(1), NULL));
+}
+
+/* Intuition writes into the decorator and keeps its native classes. */
+static IPTR thunk_intuition_ChangeDecoration_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+static IPTR thunk_intuition_StartScreenNotifyTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct TagItem *tags = m68k_to_native_taglist(ctx, THUNK_A(0));
+    APTR notify = NULL;
+
+    if (!tags)
+        return 0;
+    /* A port or signal task takes precedence over the hook. Do not
+       register a hook-only request without a way to deliver it. */
+    if (!GetTagData(SNA_Hook, 0, tags) || GetTagData(SNA_MsgPort, 0, tags) ||
+        GetTagData(SNA_SigTask, 0, tags))
+    {
+        for (struct TagItem *t = tags; t->ti_Tag != TAG_DONE; t++)
+            if (t->ti_Tag == SNA_Hook && t->ti_Data)
+            {
+                t->ti_Tag = TAG_IGNORE;
+                t->ti_Data = 0;
+            }
+        notify = StartScreenNotifyTagList(tags);
+    }
+    FreeVec(tags);
+    return m68k_native_out(ctx, notify);
+}
+
 const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
+    { 858, thunk_intuition_ChangeWindowShape_m },
+    { 912, thunk_intuition_ChangeDecoration_m },
+    { 924, thunk_intuition_StartScreenNotifyTagList_m },
     { 84,  thunk_intuition_CurrentTime_m },
     { 126, thunk_intuition_GetDefPrefs_m },
     { 132, thunk_intuition_GetPrefs_m },
@@ -12098,13 +12184,22 @@ static IPTR thunk_locale_GetLocaleStr_m(struct M68KEmuContext *ctx, void *cpu)
     return native_str_out(ctx, GetLocaleStr(THUNK_A(0) ? THUNK_PTR(0) : NULL, THUNK_D(0)));
 }
 
+/* ParseDate needs a character back from the hook on every call. */
+static IPTR thunk_locale_ParseDate_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return FALSE;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_locale_manual[] = {
     { 60, thunk_locale_FormatDate_m },
     { 66, thunk_locale_FormatString_m },
     { 72, thunk_locale_GetCatalogStr_m },
     { 78, thunk_locale_GetLocaleStr_m },
+    { 162, thunk_locale_ParseDate_m },
 };
-const ULONG m68kemu_thunks_locale_manual_count = 4;
+const ULONG m68kemu_thunks_locale_manual_count = 5;
 
 /* Write the AvailFonts() result in the 68k layout: the count word, the
    records of 10 bytes (14 with a tag pointer), the tag lists on word
@@ -12367,6 +12462,184 @@ const struct M68KThunkEntry m68kemu_thunks_keymap_manual[] = {
 };
 const ULONG m68kemu_thunks_keymap_manual_count = 1;
 
+/* layers.library. Zero and one are backfill controls in both directions.
+   A program hook gets the same default as WA_BackFill. A native hook
+   that an installer returned comes back as a handle and stays native.
+   Below the handles every other value is the program's, also where an
+   old shadow entry gives that address to a native object. */
+static BOOL layer_program_hook(ULONG value)
+{
+    return value > 1 && value < M68KEMU_HANDLE_BASE;
+}
+
+static struct Hook *layer_backfill(struct M68KEmuContext *ctx, ULONG value)
+{
+    if (value == 1)
+        return LAYERS_NOBACKFILL;
+    if (layer_program_hook(value))
+        return LAYERS_BACKFILL;
+    return (struct Hook *)m68k_to_host_or_shadow(ctx, value);
+}
+
+/* A Layer_Info that the program allocated keeps its backfill hook in
+   program memory, and layers gives it to the hidden layer behind the
+   others. Whatever is stored there, only the two controls stay. */
+static struct Layer_Info *layer_info(struct M68KEmuContext *ctx, ULONG addr)
+{
+    struct Layer_Info *li = (struct Layer_Info *)m68k_to_host_or_shadow(ctx, addr);
+    const UBYTE *p = (const UBYTE *)li;
+
+    if (p >= ctx->mem && p < ctx->mem + ctx->mem_size
+        && InstallLayerInfoHook(li, LAYERS_BACKFILL) == LAYERS_NOBACKFILL)
+        InstallLayerInfoHook(li, LAYERS_NOBACKFILL);
+    return li;
+}
+
+static IPTR layer_previous(struct M68KEmuContext *ctx, const struct Hook *hook)
+{
+    if (hook == LAYERS_NOBACKFILL)
+        return 1;
+    return m68k_native_out(ctx, (APTR)hook);
+}
+
+static IPTR thunk_layers_InstallLayerHook_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Layer *layer = (struct Layer *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
+
+    return layer_previous(ctx, InstallLayerHook(layer, layer_backfill(ctx, THUNK_A(1))));
+}
+
+static IPTR thunk_layers_InstallLayerInfoHook_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    return layer_previous(ctx, InstallLayerInfoHook(layer_info(ctx, THUNK_A(0)),
+        layer_backfill(ctx, THUNK_A(1))));
+}
+
+static IPTR thunk_layers_DoHookClipRects_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG hook = THUNK_A(0), addr = THUNK_A(2);
+    struct Rectangle rect;
+
+    /* The program's rectangle is in 68k byte order. */
+    if (!layer_program_hook(hook) && m68k_in_mem(ctx, addr, 8) && rect_in(ctx, addr, &rect))
+        DoHookClipRects(layer_backfill(ctx, hook), resolve_rp(ctx, THUNK_A(1)), &rect);
+    return 0;
+}
+
+static IPTR thunk_layers_CreateUpfrontLayer_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct BitMap *bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct BitMap *bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    struct Layer *l = CreateUpfrontLayer(layer_info(ctx, THUNK_A(0)), bm,
+        THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), bm2);
+
+    return l ? shadow_create_by_name(ctx, "Layer", l) : 0;
+}
+
+static IPTR thunk_layers_CreateBehindLayer_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct BitMap *bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct BitMap *bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    struct Layer *l = CreateBehindLayer(layer_info(ctx, THUNK_A(0)), bm,
+        THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), bm2);
+
+    return l ? shadow_create_by_name(ctx, "Layer", l) : 0;
+}
+
+static IPTR thunk_layers_CreateUpfrontHookLayer_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct BitMap *bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct BitMap *bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    struct Layer *l = CreateUpfrontHookLayer(layer_info(ctx, THUNK_A(0)), bm,
+        THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4),
+        layer_backfill(ctx, THUNK_A(3)), bm2);
+
+    return l ? shadow_create_by_name(ctx, "Layer", l) : 0;
+}
+
+static IPTR thunk_layers_CreateBehindHookLayer_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct BitMap *bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
+    struct BitMap *bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
+    struct Layer *l = CreateBehindHookLayer(layer_info(ctx, THUNK_A(0)), bm,
+        THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4),
+        layer_backfill(ctx, THUNK_A(3)), bm2);
+
+    return l ? shadow_create_by_name(ctx, "Layer", l) : 0;
+}
+
+/* The list conversion leaves this value as the program gave it. */
+static BOOL layer_hook_tag(ULONG tag)
+{
+    return tag == LA_BackfillHook;
+}
+
+static struct TagItem *layer_tags(struct M68KEmuContext *ctx, ULONG addr)
+{
+    struct TagItem *tags = m68k_to_native_taglist_typed(ctx, addr, layer_hook_tag);
+
+    for (struct TagItem *t = tags; t && t->ti_Tag != TAG_DONE; t++)
+    {
+        if (t->ti_Tag == LA_ShapeHook && t->ti_Data)
+        {
+            t->ti_Tag = TAG_IGNORE;
+            t->ti_Data = 0;
+        }
+        if (t->ti_Tag == LA_BackfillHook)
+            t->ti_Data = (IPTR)layer_backfill(ctx, t->ti_Data);
+    }
+    return tags;
+}
+
+static IPTR thunk_layers_CreateUpfrontLayerTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct TagItem *tags = layer_tags(ctx, THUNK_A(2));
+    struct Layer *l = CreateUpfrontLayerTagList(layer_info(ctx, THUNK_A(0)), THUNK_PTR(1),
+        THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), tags);
+
+    if (tags) FreeVec(tags);
+    return m68k_native_out(ctx, l);
+}
+
+static IPTR thunk_layers_CreateBehindLayerTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct TagItem *tags = layer_tags(ctx, THUNK_A(2));
+    struct Layer *l = CreateBehindLayerTagList(layer_info(ctx, THUNK_A(0)), THUNK_PTR(1),
+        THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), THUNK_D(4), tags);
+
+    if (tags) FreeVec(tags);
+    return m68k_native_out(ctx, l);
+}
+
+static IPTR thunk_layers_ChangeLayerShape_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    if (THUNK_A(2))
+        return 0;
+    return m68k_native_out(ctx, ChangeLayerShape(THUNK_PTR(0), THUNK_PTR(1), NULL));
+}
+
+static IPTR thunk_layers_CollectPixelsLayer_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+const struct M68KThunkEntry m68kemu_thunks_layers_manual[] = {
+    { 36, thunk_layers_CreateUpfrontLayer_m },
+    { 42, thunk_layers_CreateBehindLayer_m },
+    { 186, thunk_layers_CreateUpfrontHookLayer_m },
+    { 192, thunk_layers_CreateBehindHookLayer_m },
+    { 198, thunk_layers_InstallLayerHook_m },
+    { 204, thunk_layers_InstallLayerInfoHook_m },
+    { 216, thunk_layers_DoHookClipRects_m },
+    { 222, thunk_layers_ChangeLayerShape_m },
+    { 234, thunk_layers_CreateUpfrontLayerTagList_m },
+    { 240, thunk_layers_CreateBehindLayerTagList_m },
+    { 270, thunk_layers_CollectPixelsLayer_m },
+};
+const ULONG m68kemu_thunks_layers_manual_count = sizeof(m68kemu_thunks_layers_manual) / sizeof(m68kemu_thunks_layers_manual[0]);
+
 /* ── Graphics manual thunks (shadow RastPort) ── */
 static ULONG video_viewport(struct M68KEmuContext *ctx, struct ViewPort *vp)
 {
@@ -12435,7 +12708,20 @@ static IPTR thunk_gfx_VideoControl_m(struct M68KEmuContext *ctx, void *cpu)
     struct ColorMap *cm = THUNK_PTR(0);
     ULONG state = THUNK_A(1);
     struct TagItem *tags = m68k_to_native_taglist(ctx, state);
-    ULONG result = VideoControl(cm, tags);
+    ULONG result;
+
+    for (struct TagItem *t = tags; t && t->ti_Tag != TAG_DONE; t++)
+    {
+        if (t->ti_Tag == VTAG_ALPHAHOOK_SET && t->ti_Data)
+        {
+            t->ti_Tag = TAG_IGNORE;
+            t->ti_Data = 0;
+        }
+        /* Native traversal must not continue in an unconverted list. */
+        if (t->ti_Tag == VTAG_NEXTBUF_CM)
+            t->ti_Data = 0;
+    }
+    result = VideoControl(cm, tags);
 
     if (!tags)
         return result;
@@ -12447,7 +12733,7 @@ static IPTR thunk_gfx_VideoControl_m(struct M68KEmuContext *ctx, void *cpu)
         if (!item)
             break;
         /* Every in-place answer changes ti_Tag. Leave translated inputs alone. */
-        if (m68k_read32(ctx, item) == t->ti_Tag)
+        if (t->ti_Tag == TAG_IGNORE || m68k_read32(ctx, item) == t->ti_Tag)
             continue;
         data = video_data(ctx, t);
         m68k_write32(ctx, item + 4, data);
@@ -13301,7 +13587,34 @@ static IPTR thunk_gfx_GelsNoOp(struct M68KEmuContext *ctx, void *cpu)
     return FALSE; /* GetGBuffers result. */
 }
 
+/* The registration is one global slot that Intuition uses. A program
+   can neither install its own function there nor clear it. */
+static IPTR thunk_gfx_SetDisplayDriverCallback_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+/* The private rendering functions pass native bitmap and GC objects. */
+static IPTR thunk_gfx_DoRenderFunc_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
+static IPTR thunk_gfx_DoPixelFunc_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return (IPTR)-1;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
+    { 648, thunk_gfx_SetDisplayDriverCallback_m },
+    { 1194, thunk_gfx_DoRenderFunc_m },
+    { 1200, thunk_gfx_DoPixelFunc_m },
     { 228, thunk_gfx_WaitBlit },
     { 276, thunk_gfx_QBlit },
     { 294, thunk_gfx_QBSBlit },
@@ -13691,6 +14004,13 @@ done:
     return result;
 }
 
+static IPTR thunk_cybergraphics_DoCDrawMethodTagList_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    (void)ctx;
+    (void)cpu;
+    return 0;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 90,  thunk_cybergraphics_ScalePixelArray_m },
     { 96,  thunk_cybergraphics_GetCyberMapAttr_m },
@@ -13701,6 +14021,7 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_manual[] = {
     { 132, thunk_cybergraphics_MovePixelArray_m },
     { 144, thunk_cybergraphics_InvertPixelArray_m },
     { 150, thunk_cybergraphics_FillPixelArray_m },
+    { 156, thunk_cybergraphics_DoCDrawMethodTagList_m },
     { 168, thunk_cybergraphics_LockBitMapTagList_m },
     { 186, thunk_cybergraphics_ExtractColor_m },
     { 198, thunk_cybergraphics_WriteLUTPixelArray_m },

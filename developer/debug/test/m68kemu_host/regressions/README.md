@@ -1619,7 +1619,8 @@ checks do not run native `intuition.library` or any 68k code.
 The fake native string gadget receives the tags around `STRINGA_EditHook`
 without the hook on `NewObjectA`, `SetAttrsA`, `SetGadgetAttrsA`, `OM_SET`
 and `OM_UPDATE`. A 68k class sees the original list before forwarding
-`OM_NEW` to that gadget. The fixture also checks the IDCMP and backfill
+`OM_NEW` to that gadget, also when an old shadow entry names the hook's
+address. The fixture also checks the IDCMP and backfill
 hooks in `tags_in`.
 
 The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
@@ -3319,3 +3320,105 @@ doubles and quarantines freed allocations.
 options such as `--source-root PATH`. Pointed at master, which has no
 task-end drain, the runners leave out the functions this change adds and
 the fixtures fail on their checks: that is the negative control.
+
+## Intuition window, screen and prop hooks
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-intuition-callbacks
+make -C developer/debug/test/m68kemu_host test-intuition-callbacks-sanitize
+```
+
+`run_callbacks.py intuition` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The runner extracts the window open path, native BOOPSI hook filter,
+shape, decorator and screen notification vectors. The fixture checks
+NULL shape and compositor controls, native superclass hooks and both
+alternatives to hook-only notification.
+Without the Intuition filters the window, class, shape,
+notification and decorator doubles receive the program's pointers.
+
+## Layer backfill and shape hooks
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-layers-callbacks
+make -C developer/debug/test/m68kemu_host test-layers-callbacks-sanitize
+```
+
+`run_callbacks.py layers` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The fixture checks the six constructors, both hook installers, clip
+rectangles, shape changes and pixel collection. It checks both literal
+backfill values on input and return, a native hook given back through its
+handle, a released handle, default drawing for program hooks, one of them
+at the address of an old shadow entry, and a shape
+change without a callback. A `Layer_Info` in program memory starts with
+a hook address in its `BlankHook`. The constructors must find one of the
+two literal values there, and that of a native screen must stay as it is.
+Without the layers overrides the doubles receive program hooks
+and the generated pointer conversion also changes the value one.
+
+## DOS shell exit and scan hooks and locale date input
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-dos-callbacks
+make -C developer/debug/test/m68kemu_host test-dos-callbacks-sanitize
+```
+
+`run_callbacks.py dos` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The shell double records an asynchronous command, a duplicate stream
+and the task number reply across skipped and chained items. Scan and
+date input must return zero without calling the native functions.
+Without these filters the shell receives both exit tags and
+the scan and parser doubles receive the program's hooks.
+
+## Exec task entry points and AVL comparisons
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-exec-callbacks
+make -C developer/debug/test/m68kemu_host test-exec-callbacks-sanitize
+```
+
+`run_callbacks.py exec` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The fixture passes entry, final and prelaunch addresses through both
+task creation calls. It checks the stack function, both neighbouring
+key searches and the names at all ten AVL vectors.
+Without the Exec overrides the task, stack and comparison
+doubles receive program addresses. The lookup stub also occupies the
+removal slot and its own slot is empty.
+
+## Graphics and cybergraphics callbacks
+
+Run from the repository root
+
+```sh
+make -C developer/debug/test/m68kemu_host test-graphics-callbacks
+make -C developer/debug/test/m68kemu_host test-graphics-callbacks-sanitize
+```
+
+`run_callbacks.py graphics` extracts the installed vectors in manual
+then generated order. The ordinary target is part of `test`. The
+sanitized target adds ASan and UBSan.
+
+The fixture checks the compositor hook, a following reply, the next
+buffer boundary, NULL clears, both private rendering results and the
+cybergraphics drawing hook.
+Without these filters the video, driver, rendering, pixel and
+drawing doubles receive program addresses.
