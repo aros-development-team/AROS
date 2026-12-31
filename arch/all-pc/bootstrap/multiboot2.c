@@ -208,6 +208,16 @@ unsigned long mb2_parse(void *mb, struct mb_mmap **mmap_addr, unsigned long *mma
         tag->ti_Tag  = KRN_EFISystemTable;
         tag->ti_Data = mb2_efi_systable;
         tag++;
+
+#if defined(MULTIBOOT_64BIT)
+        if (mb2_have_efi64 == 0)
+        {
+            /* The 64-bit kernel can't use this table as it is */
+            tag->ti_Tag  = KRN_EFI32BitFirmware;
+            tag->ti_Data = TRUE;
+            tag++;
+        }
+#endif
     }
 
     if (!mmap && memlower && memupper)
