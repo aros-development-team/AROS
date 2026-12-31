@@ -199,7 +199,6 @@ struct DosPacket  *pkt;
                   pipekey->pipe = pipe;
                   pipekey->openmode = MODE_READONLY;
                   pipekey->iotype = PIPEREAD;
-                  pipekey->nonblock = 0;
                   pipe->flags |= OPEN_FOR_READ;
                   pipe->flags &= ~READER_GONE;
                   --pipe->lockct;     /* successful conversion consumes the lock */
