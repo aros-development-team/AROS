@@ -1,8 +1,11 @@
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 #MM- test : test-filesys
 #MM- test-quick : test-filesys-quick
-#MM- test-filesys : test-filesys-cdupdate test-filesys-afs
-#MM- test-filesys-quick : test-filesys-cdupdate-quick test-filesys-afs-quick
+#MM- test-filesys : test-filesys-cdupdate test-filesys-afs test-filesys-sfs
+#MM- test-filesys-quick : test-filesys-cdupdate-quick test-filesys-afs-quick test-filesys-sfs-quick
 
 #MM- test-filesys-afs : test-filesys-afs-requesters test-filesys-afs-requesters-inline test-filesys-afs-io test-filesys-afs-notify
 #MM- test-filesys-afs-quick : test-filesys-afs-requesters-quick test-filesys-afs-requesters-inline-quick test-filesys-afs-io-quick test-filesys-afs-notify-quick
+
+#MM- test-filesys-sfs : test-filesys-sfs-sfscheck
+#MM- test-filesys-sfs-quick : test-filesys-sfs-sfscheck-quick
