@@ -297,12 +297,24 @@ fcb *__getfcb(int fd)
     return f;
 }
 
+/* Is fh the output or error stream the calling process has now? */
+static BOOL is_process_handle(BPTR fh)
+{
+    const struct Process *me = (const struct Process *)FindTask(NULL);
+
+    return me->pr_Task.tc_Node.ln_Type == NT_PROCESS
+        && (fh == me->pr_COS || fh == me->pr_CES);
+}
+
 /* Give back a reference to an fcb; the last one closes the file. This can
    wait for I/O that another Task has running on the file, so it must not be
    called with the descriptor table locked: that Task may be waiting for
    something a third one has to do with another descriptor. */
 void __fcb_close(fcb *f)
 {
+    const struct PosixCIntBase *PosixCBase =
+        (const struct PosixCIntBase *)__aros_getbase_PosixCBase();
+
     /* Only the last descriptor on the fcb waits for I/O that is still
        running on the handle (io_lock) before it closes it: another
        descriptor of the same file, held by a child or left by dup(), goes
@@ -361,8 +373,13 @@ void __fcb_close(fcb *f)
         {
             /* The handle belongs to someone else and stays open: what was
                written through it must not stay behind in its buffer, to
-               come out after what its owner writes next. */
-            Flush(f->handle);
+               come out after what its owner writes next.
+               A library's base can outlive that owner: it is closed when
+               the library is expunged, by whichever task ran the low-memory
+               handlers, and the handle may be freed memory by then. While
+               a base goes away, flush only what is still this process's. */
+            if (!(PosixCBase->flags & EXIT_FD) || is_process_handle(f->handle))
+                Flush(f->handle);
         }
 
         __fcb_unlock(f);
@@ -1087,6 +1104,8 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
        creator owns and closes it, so a worker must not tear it down. */
     if (__fd_owner(PosixCBase) != PosixCBase)
         return;
+
+    PosixCBase->flags |= EXIT_FD;
 
     i = FD_SLOTS(PosixCBase);
     while (i)
