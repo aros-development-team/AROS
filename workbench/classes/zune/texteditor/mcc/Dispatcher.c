@@ -637,6 +637,8 @@ IPTR mInsertText(struct IClass *cl, Object *obj, struct MUIP_TextEditor_InsertTe
 {
   struct InstData *data = INST_DATA(cl, obj);
   struct marking block;
+  struct line_node *oldactualline = data->actualline;
+  LONG oldCPos_X = data->CPos_X;
   IPTR result;
 
   ENTER();
@@ -659,12 +661,18 @@ IPTR mInsertText(struct IClass *cl, Object *obj, struct MUIP_TextEditor_InsertTe
   block.startx = data->CPos_X;
   block.startline = data->actualline;
   result = InsertText(data, msg->text, TRUE);
-  // nothing was inserted if the import hook rejected the text
   if(result == TRUE)
   {
     block.stopx = data->CPos_X;
     block.stopline = data->actualline;
     AddToUndoBuffer(data, ET_PASTEBLOCK, &block);
+  }
+  else
+  {
+    // the import hook rejected the text, so put the cursor back to where
+    // it was before GoTop() or GoBottom()
+    data->actualline = oldactualline;
+    data->CPos_X = oldCPos_X;
   }
 
   RETURN(result);

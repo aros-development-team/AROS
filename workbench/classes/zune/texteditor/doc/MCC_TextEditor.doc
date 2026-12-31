@@ -1431,8 +1431,8 @@ TextEditor.mcc/MUIM_TextEditor_Search
 
     RESULT
         TRUE if the text was inserted, FALSE if the import hook did not
-        return any line of it. The text and the undo buffer are unchanged
-        then.
+        return any line of it. The text, the cursor position and the undo
+        buffer are unchanged then.
 
     SEE ALSO
         MUIM_TextEditor_ExportText

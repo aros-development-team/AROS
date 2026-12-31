@@ -2,8 +2,8 @@
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
     MUIM_TextEditor_InsertText reports whether the text was inserted. An
-    import hook that returns no line rejects it: the text stays as it was
-    and the undo buffer gets no step.
+    import hook that returns no line rejects it: the text and the cursor
+    stay as they were and the undo buffer gets no step.
 */
 
 #include <exec/types.h>
@@ -18,6 +18,8 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#define TEXT "one\ntwo\nthree"
 
 static ULONG calls, failures;
 
@@ -45,6 +47,16 @@ static BOOL Contains(Object *editor, CONST_STRPTR expected)
     return same;
 }
 
+static BOOL CursorAt(Object *editor, ULONG x, ULONG y)
+{
+    ULONG cx = XGET(editor, MUIA_TextEditor_CursorX);
+    ULONG cy = XGET(editor, MUIA_TextEditor_CursorY);
+
+    if (cx != x || cy != y)
+        printf("cursor is at %lu,%lu\n", (unsigned long)cx, (unsigned long)cy);
+    return cx == x && cy == y;
+}
+
 int main(void)
 {
     struct Hook reject = { { NULL, NULL }, HookEntry, (HOOKFUNC)Reject, NULL };
@@ -60,7 +72,7 @@ int main(void)
             MUIA_Window_Title, (IPTR)"texteditorinsert",
             WindowContents, (IPTR)(VGroup,
                 Child, (IPTR)(editor = MUI_NewObject(MUIC_TextEditor,
-                    MUIA_TextEditor_Contents, (IPTR)"base",
+                    MUIA_TextEditor_Contents, (IPTR)TEXT,
                     TAG_DONE)),
             End),
         End)),
@@ -72,23 +84,29 @@ int main(void)
     }
     set(win, MUIA_Window_Open, TRUE);
     Check(XGET(win, MUIA_Window_Open), "the window is open");
-    Check(Contains(editor, "base"), "the initial text");
+    Check(Contains(editor, TEXT), "the initial text");
 
     set(editor, MUIA_TextEditor_ImportHook, (IPTR)&reject);
     for (i = 0; i < sizeof(positions) / sizeof(positions[0]); i++)
     {
+        /* neither the top nor the bottom */
+        SetAttrs(editor, MUIA_TextEditor_CursorY, 1,
+            MUIA_TextEditor_CursorX, 2, TAG_DONE);
+        Check(CursorAt(editor, 2, 1), "the cursor is in the second line");
         calls = 0;
         Check(DoMethod(editor, MUIM_TextEditor_InsertText, (IPTR)"rejected",
             positions[i]) == FALSE, "a rejected text is reported");
         Check(calls == 1, "the hook is called once");
-        Check(Contains(editor, "base"), "the text is unchanged");
+        Check(Contains(editor, TEXT), "the text is unchanged");
+        Check(CursorAt(editor, 2, 1), "the cursor is where it was");
         Check(!XGET(editor, MUIA_TextEditor_UndoAvailable), "nothing to undo");
     }
 
     set(editor, MUIA_TextEditor_ImportHook, MUIV_TextEditor_ImportHook_Plain);
-    Check(DoMethod(editor, MUIM_TextEditor_InsertText, (IPTR)" end",
-        MUIV_TextEditor_InsertText_Bottom) == TRUE, "an inserted text is reported");
-    Check(Contains(editor, "base end"), "the text is inserted");
+    Check(DoMethod(editor, MUIM_TextEditor_InsertText, (IPTR)"-",
+        MUIV_TextEditor_InsertText_Cursor) == TRUE, "an inserted text is reported");
+    Check(Contains(editor, "one\ntw-o\nthree"), "the text is inserted at the cursor");
+    Check(CursorAt(editor, 3, 1), "the cursor is behind it");
     Check(XGET(editor, MUIA_TextEditor_UndoAvailable), "it can be undone");
 
     set(win, MUIA_Window_Open, FALSE);
