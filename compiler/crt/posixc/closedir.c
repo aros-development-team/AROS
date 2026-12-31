@@ -48,6 +48,7 @@
 ******************************************************************************/
 {
     fdesc *desc;
+    fcb *file;
 
     if (!dir)
     {
@@ -55,23 +56,16 @@
         return -1;
     }
 
-    desc = __getfdesc(dir->fd);
+    desc = __take_fdesc(dir->fd);
     if (!desc)
     {
         errno = EBADF;
         return -1;
     }
 
-    if (__fcb_release(desc->fcb) == 0)
-    {
-        __fcb_lock(desc->fcb);
-        UnLock(desc->fcb->handle);
-        __fcb_unlock(desc->fcb);
-        __flock_release(desc->fcb);
-        FreeVec(desc->fcb);
-    }
-    __setfdesc(dir->fd, NULL);
+    file = desc->fcb;
     __free_fdesc(desc);
+    __fcb_close(file);
 
     FreeDosObject(DOS_FIB, dir->priv);
     free(dir);
