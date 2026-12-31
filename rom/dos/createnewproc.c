@@ -1014,22 +1014,17 @@ skip_native_entry:
         me->pr_CLI = BNULL;
     }
 
-    /* Synchronous completion must be before
-     * PRF_NOTIFYONDEATH, in case both were
-     * enabled.
-     */
     if (me->pr_Flags & PRF_SYNCHRONOUS) {
         D(bug("Calling ChildFree()\n"));
         /* ChildFree signals the parent */
         internal_ChildFree(me, DOSBase);
     }
 
-    /* Notify of the child's death.
+    /*
+     * PRF_NOTIFYONDEATH needs nothing here. Exec looks at it when it removes
+     * the task, and then signals the parent, if there is one. The parent can
+     * change or end until then, and only exec has the locks to look at it.
      */
-    if (me->pr_Flags & PRF_NOTIFYONDEATH)
-    {
-        Signal(GetETask(me)->et_Parent, SIGF_CHILD);
-    }
 
     CloseLibrary((APTR)DOSBase);
 }
