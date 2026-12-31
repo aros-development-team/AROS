@@ -12,7 +12,10 @@
 #   Core       (needs A)   -> core + boot/main distfiles, base package, base
 #                             manifest, hosted unit tests
 #   Contrib    (needs A,C) -> contrib built self-contained against the toolchain,
-#                             packaged by diffing the Core base manifest
+#                             in two parallel jobs (one part each) and a job
+#                             that joins the parts into the contrib package;
+#                             the files of a part are selected by diffing the
+#                             Core base manifest
 #
 # The build SYSTEM is unchanged: a developer still builds all-in-one locally
 # with ./configure && make && make contrib. See README.md.
@@ -156,7 +159,13 @@ stages:
   - Core
   condition: and( succeeded(), eq( variables['arosbuild.withcontrib'], 'yes' ) )
   jobs:
-  - job: contrib
+  # A job on a Microsoft-hosted agent is cancelled after 360 minutes, whatever
+  # timeoutInMinutes says, and contrib as a whole takes longer than that to
+  # build. It is therefore built in two parts, on an agent each (see
+  # templates/steps-contrib.yml for what goes into which), and the parts are
+  # joined into the one contrib package by a third job.
+  - job: contrib_development
+    displayName: 'contrib (development)'
     timeoutInMinutes: 360
     pool:
       vmImage: '$(arosbuild.vmimage)'
@@ -167,3 +176,39 @@ stages:
         cloneContrib: true
     - template: templates/steps-darwin-hosttoolchain.yml
     - template: templates/steps-contrib.yml
+      parameters:
+        part: development
+
+  - job: contrib_other
+    displayName: 'contrib (other)'
+    timeoutInMinutes: 360
+    pool:
+      vmImage: '$(arosbuild.vmimage)'
+    steps:
+    - template: templates/steps-prepare-host.yml
+    - template: templates/steps-workspace.yml
+      parameters:
+        cloneContrib: true
+    - template: templates/steps-darwin-hosttoolchain.yml
+    - template: templates/steps-contrib.yml
+      parameters:
+        part: other
+
+  - job: contrib_package
+    displayName: 'contrib (package)'
+    dependsOn:
+    - contrib_development
+    - contrib_other
+    timeoutInMinutes: 120
+    pool:
+      vmImage: '$(arosbuild.vmimage)'
+    steps:
+    - template: templates/setup-sf-ssh.yml
+      parameters:
+        keyscanHosts: 'shell.sourceforge.net web.sourceforge.net'
+    - template: templates/steps-workspace.yml
+    - template: templates/steps-contrib-package.yml
+      parameters:
+        parts:
+        - development
+        - other
