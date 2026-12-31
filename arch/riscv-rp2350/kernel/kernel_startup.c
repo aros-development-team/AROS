@@ -4,14 +4,15 @@
     Desc: Kernel startup for the rp2350-riscv target.
 
     Entered from startup.S in M-mode on hart 0 (Hazard3 core 0), from
-    flash or from a debugger's SRAM load. Sets up the clocks, UART0 and
-    the machine timer, prints a banner, moves clk_sys to PLL_SYS at
-    150 MHz (cpuclock.c), brings up the board's PSRAM if it has one
-    (psram_init.c), builds the memory headers over the SRAM after the
-    image and over the PSRAM, and brings exec up from the romtags in the
-    image (kernel, exec, task, utility). Self-tests named on the
-    command line (psram_test.c, atomic_test.c, kernel_tests.c) then run
-    and the boot prints their verdict; either way it halts.
+    flash or from a debugger's SRAM load. Sets up the clocks, UART0, the
+    machine timer and the interrupt controller (kernel_irq.c), prints a
+    banner, moves clk_sys to PLL_SYS at 150 MHz (cpuclock.c), brings up
+    the board's PSRAM if it has one (psram_init.c), builds the memory
+    headers over the SRAM after the image and over the PSRAM, and brings
+    exec up from the romtags in the image (kernel, exec, task, utility).
+    Self-tests named on the command line (psram_test.c, atomic_test.c,
+    irq_test.c, kernel_tests.c) then run and the boot prints their
+    verdict; either way it halts.
 
     Adapted from arch/riscv-virt/kernel/kernel_startup.c: no device
     tree (the command line is built in) and no exit device.
@@ -152,6 +153,9 @@ static void uart_start(void)
     RP2350_REG(RP2350_UART0_BASE + PL011_FBRD) = 33;    /* (834 & 0x7f) >> 1 */
     RP2350_REG(RP2350_UART0_BASE + PL011_LCR_H) = PL011_LCR_H_WLEN_8 | PL011_LCR_H_FEN;
     RP2350_REG(RP2350_UART0_BASE + PL011_CR) = PL011_CR_UARTEN | PL011_CR_TXE | PL011_CR_RXE;
+    /* No interrupt until krnUartRxInit() asks for one */
+    RP2350_REG(RP2350_UART0_BASE + PL011_IMSC) = 0;
+    RP2350_REG(RP2350_UART0_BASE + PL011_ICR) = PL011_INT_ALL;
 }
 
 /*
@@ -301,7 +305,15 @@ void __attribute__((noreturn)) kernel_cstart(void)
     /* Before anything can read the time (krnRVIdleWait, the tick) */
     __riscv_arosintern.RVI_TimebaseFreq = MMODE_TIMEBASE_HZ;
     __riscv_arosintern.RVI_ReadTime = krnMTimeRead;
-    __riscv_arosintern.RVI_TimerTick = krnTimerTick;
+    /* The machine-mode tick, which also ends interrupt throttling */
+    __riscv_arosintern.RVI_TimerTick = krnRP2350TimerTick;
+
+    /* The external interrupt controller (kernel_irq.c): every line off,
+       then its hook, then its interrupt to the hart. Lines are enabled
+       by KrnAddIRQHandler() once kernel.resource is up. */
+    krnXh3irqInit();
+    __riscv_arosintern.RVI_ExternalIRQ = krnXh3irqDispatch;
+    csr_set(mie, RP2350_MIE_MEIE);
 
     krnUartPutStr("\n[rp2350] AROS boot core, " __DATE__ " " __TIME__ "\n");
     krnUartPutStr("hart:      ");
@@ -378,7 +390,7 @@ void __attribute__((noreturn)) kernel_cstart(void)
     }
 
     /* The 100 Hz tick, and M-mode interrupt delivery */
-    krnTimerInit(MMODE_TIMEBASE_HZ, 100);
+    krnTimerInit(MMODE_TIMEBASE_HZ, RP2350_TICK_HZ);
     csr_set(RV_CSR_STATUS, RV_STATUS_IE);
 
     msg = krnPrepareBootTags(cmdline);
@@ -456,6 +468,10 @@ void __attribute__((noreturn)) kernel_cstart(void)
                                        (void *)(IPTR)fatalTraps[i], NULL);
         }
 
+        /* Console input from the UART's receive interrupt
+           (kernel_console.c) */
+        krnUartRxInit();
+
         krnUartPutStr("[boot] InitCode(RTF_COLDSTART)\n");
         InitCode(RTF_COLDSTART, 0);
 
@@ -464,11 +480,12 @@ void __attribute__((noreturn)) kernel_cstart(void)
         krnExecSmokeTest(&fail);
 
         /* Self-tests named on the command line, this platform's
-           (psram_test.c, atomic_test.c) before the shared ones
-           (kernel_tests.c): the boot then prints the verdict and
+           (psram_test.c, atomic_test.c, irq_test.c) before the shared
+           ones (kernel_tests.c): the boot then prints the verdict and
            halts */
         ran = krnPSRAMTests(cmdline, &fail);
         ran += krnAtomicTests(cmdline, &fail);
+        ran += krnIRQTests(cmdline, &fail);
         ran += krnRunTests(cmdline, &fail);
         if (ran)
         {
