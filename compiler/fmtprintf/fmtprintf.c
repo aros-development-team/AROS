@@ -319,7 +319,7 @@
                             src = "(null)";
                         sp = src;
                         mbtowc(NULL, NULL, 0);
-                        while (*sp && slen < preci)
+                        while (slen < preci && *sp)
                         {
                             clen = mbtowc(&wc, sp, MB_LEN_MAX);
                             if (clen <= 0)
@@ -340,7 +340,7 @@
                             src = L"(null)";
                         sp = src;
                         wctomb(NULL, 0);
-                        while (*sp)
+                        while (slen < preci && *sp)
                         {
                             clen = wctomb(mb, *sp);
                             if (clen <= 0 || slen + clen > preci)
@@ -395,8 +395,13 @@
                     buffer2 = va_arg(args, FMTPRINTF_TYPE *);
                     if (!buffer2)
                         buffer2 = FMTPRINTF_STR("(null)");
-                    size2 = FMTPRINTF_STRLEN(buffer2);
-                    size2 = size2 <= preci ? size2 : preci;
+                    /* With a precision the string need not be terminated:
+                       nothing after the last character printed is read. */
+                    if (preci == ULONG_MAX)
+                        size2 = FMTPRINTF_STRLEN(buffer2);
+                    else
+                        for (size2 = 0; size2 < preci && buffer2[size2]; size2++)
+                            ;
                     preci = 0;
                     break;
 
