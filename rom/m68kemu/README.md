@@ -263,7 +263,9 @@ The bridge sets `io_Error` to `IOERR_NOCMD` for
 [unsupported commands](INTERNALS.md#known-bugs-and-limitations)
 that use clipboard hooks (`CBD_CHANGEHOOK`) or deferred posting (`CBD_POST`),
 disk change interrupts, extended `trackdisk.device` requests, keyboard
-reset handlers or `IND_ADDEVENT`.
+reset handlers or `IND_ADDEVENT`. It also refuses `NSCMD_DEVICEQUERY`,
+`TD_GETGEOMETRY`, keyboard and gameport event reads, gameport trigger
+commands and unsupported event classes in `IND_WRITEEVENT`.
 
 When the program holds the lock and waits for input.device in
 `DoSyncAction()`, its 68k input handlers pass the chain on when they detect the wait,
@@ -490,6 +492,9 @@ within the emulator.
 ### Device I/O
 
 - Endianness issues for structured (non-byte) io_Data buffers
+- Direct `io_Data` transfers must fit in program memory. A console write
+  with length -1 needs a terminating NUL there. Both checks return
+  `IOERR_BADLENGTH` on failure. Audio buffers are unchecked.
 - A stalled native `audio.device` worker can block its caller indefinitely,
   including during the last `CloseDevice()`.
 - `CloseDevice()`, task exit and context teardown poll eligible in-flight

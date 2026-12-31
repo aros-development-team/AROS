@@ -11,7 +11,7 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
-from device_commands import device_commands
+from run_device_ioreqs_cleanup import event_classes, submission_commands
 
 
 def function(source, name):
@@ -32,7 +32,7 @@ def audio_device_bridge(root, source, intern):
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the audio request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
-    bridge = device_commands(root) + device_prelude(intern) + bridge
+    bridge = submission_commands(root) + event_classes(root) + device_prelude(intern) + bridge
     start = bridge.index('/* The m68k InputEvent union')
     end = bridge.index('static struct InputEvent input_events', start)
     # A call to either input-only operation is a dispatch error in these tests.

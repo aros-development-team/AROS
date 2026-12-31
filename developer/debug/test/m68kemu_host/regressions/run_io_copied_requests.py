@@ -10,8 +10,7 @@ import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
 
-from device_commands import device_commands
-from run_device_ioreqs_cleanup import console_units, definitions, extract_function
+from run_device_ioreqs_cleanup import console_units, definitions, event_classes, extract_function, submission_commands
 
 
 def device_bridge(source, intern):
@@ -36,7 +35,7 @@ def prepare(root, output):
     commands = ''.join(re.search(rf'^#define[ \t]+{name}[ \t]+.*$', io, re.M)[0] + '\n'
                        for name in ('CMD_READ', 'CMD_WRITE', 'CMD_UPDATE', 'CMD_CLEAR',
                                     'CMD_START'))
-    (output / 'io_copy_map.inc').write_text(commands + device_commands(root) + fields + ';\n')
+    (output / 'io_copy_map.inc').write_text(commands + submission_commands(root) + event_classes(root) + fields + ';\n')
     bridge = root / 'rom/m68kemu'
     lookup = ''.join(extract_function(bridge / 'm68kemu_shadow.c', name)
                      for name in ('is_window_shadow', 'm68k_windowptr_in'))

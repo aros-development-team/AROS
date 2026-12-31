@@ -2170,11 +2170,10 @@ to its queue, and an abort in between would unlink a node that is on no
 list. For a synchronous console read the bridge calls the device's
 `BeginIO()` before it releases the program lock, then waits.
 
-For an `IOStdReq`, a device that rejects a command such as `NSCMD_DEVICEQUERY`
-by setting only `io_Error` leaves the program's count intact. If the device
-sets `io_Actual` even on error, the program receives that value. The device
-uses the buffer directly. Successful native query structures and their
-command pointers have no 68k conversion.
+For an `IOStdReq`, a device that rejects a command by setting only
+`io_Error` leaves the program's count intact. If the device sets
+`io_Actual` even on error, the program receives that value. A local
+refusal leaves the count alone and posts a reply unless the call is quick.
 
 For `clipboard.device`, the open and each copy use a native `IOClipReq`.
 The bridge transfers `io_Offset` at byte 44 in both directions. For the
@@ -3221,18 +3220,35 @@ Messages the code prints mark the first group.
   native pointer tables have no 68k conversion, and the native device
   would keep a default map in program memory after the program exits.
   A program cannot install a key map. `RawKeyConvert` uses the default map.
+- All devices refuse `NSCMD_DEVICEQUERY` with `IOERR_NOCMD`. The native
+  result includes a pointer to a native command table.
+- For a non-null buffer passed directly to a device through `io_Data`,
+  all `io_Length` bytes must fit in program memory. Zero length is allowed.
+  For `console.device` `CMD_WRITE` with length -1 the bridge looks for a
+  NUL in program memory and passes the byte count before it. A bad span
+  or missing NUL returns `IOERR_BADLENGTH`. This check does not cover
+  `audio.device` buffers.
+- `gameport.device` refuses `GPD_READEVENT`, `GPD_ASKTRIGGER` and
+  `GPD_SETTRIGGER` with `IOERR_NOCMD`. The event and trigger structures
+  have no conversion. `GPD_ASKCTYPE` and `GPD_SETCTYPE` transfer one byte.
+- `trackdisk.device` refuses `TD_GETGEOMETRY` with `IOERR_NOCMD`. The
+  driver would write a native `DriveGeometry` into program memory.
 - `trackdisk.device` refuses the extended commands (`ETD_READ` and the
   others with `TDF_EXTCOM`) with `IOERR_NOCMD`. The native request has no
   `iotd_Count` or `iotd_SecLabel` for the driver to read. Use the plain
   commands.
 - `input.device` refuses `IND_ADDEVENT` with `IOERR_NOCMD`. The device
-  would read the program's events with native fields. `IND_WRITEEVENT`
-  has one translated copy of up to 16 events for all requests. Wait for
-  one such request before sending the next.
-- `KBD_READEVENT` passes the program's buffer and length to the native
-  `keyboard.device`. One native event is larger than the 22 bytes of a 68k
-  `InputEvent`, so a buffer for one event returns `IOERR_BADLENGTH` and a
-  larger one receives native events.
+  would read the program's events with native fields.
+- `IND_WRITEEVENT` copies the four previous-key bytes for `IECLASS_RAWKEY`
+  and two words for `IECLASS_NULL`, `IECLASS_RAWMOUSE`, `IECLASS_POINTERPOS`,
+  `IECLASS_TIMER` and `IECLASS_NEWMOUSE`. Any other class passes only when
+  its position is zero, since it can hold an address there. Otherwise the
+  chain is refused with `IOERR_NOCMD`.
+  A short bound request, a missing or incomplete 22-byte event or more
+  than 16 events returns `IOERR_BADLENGTH`. All requests share one
+  translated chain. Wait for one request before sending the next.
+- `keyboard.device` refuses `KBD_READEVENT` with `IOERR_NOCMD`. The driver
+  would write native events into the buffer. `KBD_READMATRIX` transfers bytes.
 - `AbortIO()` returns zero whatever the native device answers. Collect the
   request with `WaitIO()`. It does not reach a command that another task
   runs through `DoIO()`, other than on `timer.device` and `audio.device`.
@@ -3241,8 +3257,8 @@ Messages the code prints mark the first group.
   and `io_Device` is zero. That request works only through the bridge's
   Exec calls, such as `DoIO()` and `SendIO()`: it has no base for calls
   through a device vector. Its copies are refused.
-- The clipboard, trackdisk, keyboard and input refusals in this list apply
-  equally to the opened request and copies matched to that open.
+- The device command refusals apply equally to the opened request and
+  copies matched to that open.
 - `clipboard.device` refuses `CBD_CHANGEHOOK` with `IOERR_NOCMD` for both
   installation and removal. Clipboard changes cannot invoke a program hook.
 - `clipboard.device` refuses `CBD_POST` with `IOERR_NOCMD`. Deferred writes

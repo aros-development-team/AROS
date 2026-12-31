@@ -40,6 +40,22 @@ def definitions(source, names):
     return ''.join(out)
 
 
+def submission_commands(root):
+    headers = root / 'compiler/include/devices'
+    return (device_commands(root) +
+            definitions((headers / 'newstyle.h').read_text(encoding='latin1'), ('NSCMD_DEVICEQUERY',)) +
+            definitions((headers / 'trackdisk.h').read_text(encoding='latin1'), ('TD_GETGEOMETRY',)) +
+            definitions((root / 'rom/devs/gameport/include/gameport.h').read_text(encoding='latin1'),
+                        ('GPD_READEVENT', 'GPD_ASKCTYPE', 'GPD_SETCTYPE', 'GPD_ASKTRIGGER', 'GPD_SETTRIGGER')))
+
+
+def event_classes(root):
+    header = root / 'compiler/include/devices/inputevent.h'
+    return definitions(header.read_text(encoding='latin1'), (
+        'IECLASS_NULL', 'IECLASS_RAWKEY', 'IECLASS_RAWMOUSE', 'IECLASS_POINTERPOS',
+        'IECLASS_TIMER', 'IECLASS_DISKINSERTED', 'IECLASS_NEWPOINTERPOS', 'IECLASS_NEWMOUSE'))
+
+
 def console_types(root, output):
     """Public native unit declaration for the console device double."""
     public = root / 'rom/devs/console/include'
@@ -78,7 +94,7 @@ def device_functions():
         'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
         'io_new_copy', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
-        'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls',
         'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel', 'io_wait', 'audio_drain',
         'm68k_release_copy', 'audio_close_finish',
@@ -109,9 +125,9 @@ def prepare(root, output):
     ))
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     constants += devices_text[start:devices_text.index('static struct M68KIoMap *io_find')]
-    constants += device_commands(root)
-    constants += definitions((root / 'rom/devs/gameport/include/gameport.h').read_text(
-        encoding='latin1'), ('GPD_ASKTRIGGER',))
+    constants += submission_commands(root)
+    constants += definitions((root / 'compiler/include/devices/input.h').read_text(
+        encoding='latin1'), ('IND_WRITEEVENT',))
     (output / 'constants.inc').write_text(constants)
 
     iomap = re.search(r'struct M68KHoldWaiter\s*\{[^}]*\}', header_text, re.S).group() + ';\n'

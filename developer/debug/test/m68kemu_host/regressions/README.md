@@ -2329,8 +2329,10 @@ closes stays queued. An open whose unit gets no handle fails. A copy of a
 timer open can also replace an audio copy that has done no I/O at the
 same address. An input command does not return an earlier error, and the
 key repeat intervals reach the device as times, also from a copy with
-only the 40 bytes of a `timerequest` left in program memory. The program
-sees the quick flag cleared as soon as the device keeps a request.
+only the 40 bytes of a `timerequest` left in program memory. Reusing that
+copy for `IND_WRITEEVENT` fails locally. The event cases check previous
+key bytes, position words, unsupported classes and incomplete chains.
+The program sees the quick flag cleared as soon as the device keeps a request.
 
 A peer opens an equal timer and closes the original while another
 close waits on a copy. The copy must accept a fresh command on the
@@ -3419,10 +3421,16 @@ after root CPU selection.
 ## Rejected device commands
 
 `test-device-ioreqs-cleanup` reuses a standard request for
-`NSCMD_DEVICEQUERY` and another unknown command. The device double
-rejects each without touching the count or the short buffer. The cases
+`NSCMD_DEVICEQUERY` and another unknown command. The bridge refuses the
+query locally. The device double receives the other command. The cases
 check zero and nonzero program counts, buffer guards and an asynchronous
-completion that supplies its own count on error.
+completion that supplies its own count on error. The fixture also checks
+gameport event and trigger refusals and one-byte controller types.
+
+`test-io-copied-requests` checks device queries, keyboard event reads and
+trackdisk geometry refusals. It checks transfers ending at the last byte
+of program memory and one byte beyond, including console writes with
+length -1 with and without a terminating NUL.
 
 ## Device requests at task exit
 

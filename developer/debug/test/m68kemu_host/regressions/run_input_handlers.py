@@ -11,7 +11,7 @@ import shlex
 import subprocess  # nosec B404 - invokes the chosen host compiler and test
 import tempfile
 
-from device_commands import device_commands
+from run_device_ioreqs_cleanup import submission_commands
 
 
 FIXTURE = Path(__file__).resolve()
@@ -54,7 +54,7 @@ def prepare(root, output):
     for source, names in constants:
         setup += ''.join(re.search(r'^#define ' + name + r'\s+[^\n]+', source, re.M)[0] + '\n'
                          for name in names)
-    setup += device_commands(root)
+    setup += submission_commands(root)
     (output / 'input_setup.inc').write_text(setup)
 
     memory = ('m68k_in_mem', 'm68k_to_host', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
@@ -130,7 +130,7 @@ def prepare_bridge(output, devices, intern):
     body += devices[devices.index('static BOOL input_request('):
                     devices.index('static BOOL input_handler_command(')]
     names = ('io_slot_done', 'input_handler_command', 'io_takes_time', 'clip_id_fits', 'io_in', 'm68k_ioreq_getmsg',
-             'io_wait_drained', 'io_unlink_reply', 'io_has_copy', 'io_prepare', 'clip_begin', 'dev_BeginIO',
+             'io_wait_drained', 'io_unlink_reply', 'io_has_copy', 'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO',
              'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports',
              'io_drain_bounded', 'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice',
              'io_wait_done', 'io_in_flight', 'io_collect')

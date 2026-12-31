@@ -10,7 +10,7 @@ import shlex
 import subprocess  # nosec B404 - invokes the developer-selected compiler and test
 import tempfile
 
-from device_commands import device_commands
+from run_device_ioreqs_cleanup import definitions, submission_commands
 
 
 def extract_function(path, name):
@@ -56,7 +56,9 @@ def prepare(root, output):
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     end = devices_text.index('static struct M68KIoMap *io_find')
     constants = ''.join(const_defs) + devices_text[start:end]
-    (output / 'constants.inc').write_text(constants + device_commands(root))
+    constants += definitions((root / 'compiler/include/devices/input.h').read_text(
+        encoding='latin1'), ('IND_WRITEEVENT',))
+    (output / 'constants.inc').write_text(constants + submission_commands(root))
 
     iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
     (output / 'iomap.inc').write_text(iomap)
@@ -81,7 +83,7 @@ def prepare(root, output):
         'io_new_copy', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
-        'audio_write_prepare', 'audio_begin', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'audio_write_prepare', 'audio_begin', 'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls', 'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel',
         'io_wait', 'audio_drain', 'm68k_release_copy',
         'audio_close_finish', 'audio_copy_is_bound',

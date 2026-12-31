@@ -20,9 +20,11 @@
 #include <devices/audio.h>
 #include <devices/clipboard.h>
 #include <devices/console.h>
+#include <devices/gameport.h>
 #include <devices/input.h>
 #include <devices/inputevent.h>
 #include <devices/keyboard.h>
+#include <devices/newstyle.h>
 #include <devices/trackdisk.h>
 #include <proto/exec.h>
 #if defined(__AROSEXEC_SMP__)
@@ -64,7 +66,7 @@ void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 /* Distinct from Intuition's Window->UserPort (4), ExecBase list (17) and generated layouts (20+) */
 #define SHADOW_PORT_TWIN 19
 
-enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE, DEV_KEYBOARD, DEV_TRACKDISK, DEV_CLIPBOARD };
+enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE, DEV_KEYBOARD, DEV_TRACKDISK, DEV_CLIPBOARD, DEV_GAMEPORT };
 
 /* m68k IOAudio after the IORequest: ioa_AllocKey 32, ioa_Data 34,
    ioa_Length 38, ioa_Period 42, ioa_Volume 44, ioa_Cycles 46 */
@@ -85,7 +87,7 @@ static const struct { const char *name; UBYTE kind; } known_devices[] = {
     { "console.device", DEV_CONSOLE },
     { "input.device", DEV_INPUT },
     { "keyboard.device", DEV_KEYBOARD },
-    { "gameport.device", DEV_STD },
+    { "gameport.device", DEV_GAMEPORT },
     { "trackdisk.device", DEV_TRACKDISK },
     { "clipboard.device", DEV_CLIPBOARD },
     { NULL, 0 }
@@ -153,7 +155,7 @@ static BOOL clip_id_fits(struct M68KEmuContext *ctx, ULONG addr)
     return m68k_read16(ctx, addr + IO_MSGLENGTH) >= IO_CLIPID + 4 && m68k_in_mem(ctx, addr, IO_CLIPID + 4);
 }
 
-static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+static BOOL io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
 {
     struct IORequest *io = m->native;
     ULONG a = m->m68k;
@@ -182,17 +184,32 @@ static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
     else
     {
         struct IOStdReq *sr = (struct IOStdReq *)io;
-        /* Input handlers use a separate native request. Only the null
-           form of TD_REMOVE passes io_prepare(). */
+        /* Input handlers and events have their own conversion. */
         ULONG data = input_handler_command(m) ||
+                     (m->kind == DEV_INPUT && io->io_Command == IND_WRITEEVENT) ||
                      (m->kind == DEV_TRACKDISK && io->io_Command == TD_REMOVE)
                    ? 0 : m68k_read32(ctx, a + IO_DATA);
+        ULONG length = m68k_read32(ctx, a + IO_LENGTH);
+        if (m->kind == DEV_CONSOLE && io->io_Command == CMD_WRITE && length == (ULONG)-1)
+        {
+            /* Pass the measured length so the driver need not scan again. */
+            if (!m68k_in_mem(ctx, data, 1))
+                return FALSE;
+            ULONG limit = ctx->mem_size - data;
+            for (length = 0; length < limit && ctx->mem[data + length]; length++)
+                ;
+            if (length == limit)
+                return FALSE;
+        }
+        else if (data && length && !m68k_in_mem(ctx, data, length))
+            return FALSE;
         /* A rejected command can set only io_Error and leave this count intact. */
         sr->io_Actual = m68k_read32(ctx, a + IO_ACTUAL);
-        sr->io_Length = m68k_read32(ctx, a + IO_LENGTH);
+        sr->io_Length = length;
         sr->io_Data   = data ? m68k_to_host(ctx, data) : NULL;
         sr->io_Offset = m68k_read32(ctx, a + IO_OFFSET);
     }
+    return TRUE;
 }
 
 static void audio_mirror_unported_start(struct M68KEmuContext *ctx, struct M68KIoMap *m)
@@ -226,6 +243,11 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     ctx->mem[a + IO_FLAGS] = io->io_Flags;
     if (ctx->ioreqs[i].kind == DEV_CONSOLE)
         m68k_console_unit_out(ctx, &ctx->ioreqs[i]);
+    if (ctx->ioreqs[i].refused)
+    {
+        ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+        return;
+    }
     if (io_takes_time(&ctx->ioreqs[i]))
     {
         struct timerequest *tr = (struct timerequest *)io;
@@ -266,10 +288,8 @@ void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     }
     else
     {
-        if (ctx->ioreqs[i].refused || input_handler_command(&ctx->ioreqs[i]))
+        if (input_handler_command(&ctx->ioreqs[i]))
             ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
-        if (ctx->ioreqs[i].refused)
-            return;
         m68k_write32(ctx, a + IO_ACTUAL, ((struct IOStdReq *)io)->io_Actual);
         if (ctx->ioreqs[i].kind == DEV_CLIPBOARD)
         {
@@ -1252,35 +1272,73 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     }
 }
 
+/* A non-quick refusal posts a real reply. */
+static void io_refuse(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags, BYTE error)
+{
+    struct IORequest *io = m->native;
+
+    m->refused = TRUE;
+    if (m->kind != DEV_TIMER && m->kind != DEV_AUDIO)
+        ((struct IOStdReq *)io)->io_Data = NULL;
+    io->io_Error = error;
+    io->io_Flags = flags;
+    io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    if (!(flags & IOF_QUICK))
+    {
+        m->queued = TRUE;
+        m->submitter = FindTask(NULL);
+        ReplyMsg(&io->io_Message);
+    }
+    m68k_ioreq_out(ctx, io);
+}
+
 /* Use the open binding, since command numbers overlap and the program can
-   change io_Device. Keep hooks, interrupts and clipboard post ports out of
-   the native request. A non-quick refusal posts a real reply. */
+   change io_Device. */
 static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 {
     struct IORequest *io = m->native;
     UWORD cmd = m68k_read16(ctx, m->m68k + IO_COMMAND);
-    BYTE error = m->kind == DEV_CONSOLE ? IOERR_BADLENGTH : IOERR_NOCMD;
+    BYTE error = IOERR_NOCMD;
 
     /* Port refresh used the old pending mark. Only dispatch can set it again. */
     m->pending = FALSE;
     io->io_Command = cmd;
-    /* A native KeyMap holds native pointers. Queries would hand them to
-       the program, and a default set from program memory outlives it. */
-    m->refused = (m->kind == DEV_CONSOLE &&
-                  (cmd == CD_ASKKEYMAP || cmd == CD_ASKDEFAULTKEYMAP ||
-                   cmd == CD_SETKEYMAP || cmd == CD_SETDEFAULTKEYMAP)) ||
+    /* No conversion for native query results, triggers, geometry or event reads. */
+    m->refused = cmd == NSCMD_DEVICEQUERY ||
+                 (m->kind == DEV_GAMEPORT &&
+                  (cmd == GPD_READEVENT || cmd == GPD_ASKTRIGGER || cmd == GPD_SETTRIGGER)) ||
                  (m->kind == DEV_CLIPBOARD &&
                   (cmd == CBD_CHANGEHOOK || cmd == CBD_POST)) ||
                  (m->kind == DEV_TRACKDISK &&
-                  (cmd == TD_ADDCHANGEINT || cmd == TD_REMCHANGEINT ||
+                  (cmd == TD_GETGEOMETRY || cmd == TD_ADDCHANGEINT || cmd == TD_REMCHANGEINT ||
                    /* The driver reads an IOExtTD beyond this request. */
                    (cmd & TDF_EXTCOM) ||
                    (cmd == TD_REMOVE && m68k_read32(ctx, m->m68k + IO_DATA)))) ||
                  /* The events would be read with native fields. */
                  (m->kind == DEV_INPUT && cmd == IND_ADDEVENT) ||
                  (m->kind == DEV_KEYBOARD &&
-                  (cmd == KBD_ADDRESETHANDLER || cmd == KBD_REMRESETHANDLER ||
+                  (cmd == KBD_READEVENT || cmd == KBD_ADDRESETHANDLER || cmd == KBD_REMRESETHANDLER ||
                    cmd == KBD_RESETHANDLERDONE));
+    /* A native KeyMap holds native pointers. Queries would hand them to
+       the program, and a default set from program memory outlives it. */
+    if (m->kind == DEV_CONSOLE &&
+        (cmd == CD_ASKKEYMAP || cmd == CD_ASKDEFAULTKEYMAP ||
+         cmd == CD_SETKEYMAP || cmd == CD_SETDEFAULTKEYMAP))
+    {
+        m->refused = TRUE;
+        error = IOERR_BADLENGTH;
+    }
+    /* A previous repeat interval may have bound only a timerequest. */
+    if (m->kind == DEV_INPUT && cmd == IND_WRITEEVENT)
+    {
+        UWORD size = m68k_read16(ctx, m->m68k + IO_MSGLENGTH);
+        if (!m68k_in_mem(ctx, m->m68k, IO_OFFSET + 4) ||
+            (m->copy_owner && size && size < IO_OFFSET + 4))
+        {
+            m->refused = TRUE;
+            error = IOERR_BADLENGTH;
+        }
+    }
     if (m->kind == DEV_CLIPBOARD)
     {
         struct IOClipReq *clip = (struct IOClipReq *)io;
@@ -1309,21 +1367,11 @@ static BOOL io_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE fl
     }
     if (!m->refused)
     {
-        io_in(ctx, m);
-        return TRUE;
+        if (io_in(ctx, m))
+            return TRUE;
+        error = IOERR_BADLENGTH;
     }
-
-    ((struct IOStdReq *)io)->io_Data = NULL;
-    io->io_Error = error;
-    io->io_Flags = flags;
-    io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
-    if (!(flags & IOF_QUICK))
-    {
-        m->queued = TRUE;
-        m->submitter = FindTask(NULL);
-        ReplyMsg(&io->io_Message);
-    }
-    m68k_ioreq_out(ctx, io);
+    io_refuse(ctx, m, flags, error);
     return FALSE;
 }
 
@@ -1613,11 +1661,14 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     slot->open_unit = kind == DEV_CONSOLE && !window ? (ULONG)-1 : 0;
     /* These opens need no command payload. A program can already have
        filled in a hook, interrupt or post port for its first submission. */
-    if (kind == DEV_CONSOLE || kind == DEV_CLIPBOARD || kind == DEV_TRACKDISK || kind == DEV_KEYBOARD)
+    if (kind == DEV_CONSOLE || kind == DEV_CLIPBOARD || kind == DEV_TRACKDISK ||
+        kind == DEV_KEYBOARD || kind == DEV_GAMEPORT || kind == DEV_INPUT)
     {
         io->io_Flags = ctx->mem[mio + IO_FLAGS];
         if (kind == DEV_CONSOLE)
             ((struct IOStdReq *)io)->io_Data = window;
+        else if (kind == DEV_INPUT)
+            io->io_Command = m68k_read16(ctx, mio + IO_COMMAND);
     }
     else
     {
@@ -3209,8 +3260,7 @@ static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap 
 /* Events written with IND_WRITEEVENT are translated before submission. */
 static struct InputEvent input_events[16];
 
-/* A handler command completes here, replied with the given flags: TRUE.
-   Other commands go on to input.device, events to write translated first. */
+/* Handler commands and refused events complete here with the given flags. */
 static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 {
     struct IOStdReq *sr = (struct IOStdReq *)m->native;
@@ -3230,20 +3280,42 @@ static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE
     }
     if (m->kind != DEV_INPUT || m->native->io_Command != IND_WRITEEVENT)
         return FALSE;
-    for (e = m68k_read32(ctx, a + IO_DATA); m68k_in_mem(ctx, e, 22) && n < 16; e = m68k_read32(ctx, e), n++)
+    e = m68k_read32(ctx, a + IO_DATA);
+    do
     {
-        struct InputEvent *ie = &input_events[n];
+        struct InputEvent *ie;
+        if (n == 16 || !m68k_in_mem(ctx, e, 22))
+        {
+            io_refuse(ctx, m, flags, IOERR_BADLENGTH);
+            return TRUE;
+        }
+        ie = &input_events[n];
         memset(ie, 0, sizeof(*ie));
         ie->ie_Class = ctx->mem[e + 4];
         ie->ie_SubClass = ctx->mem[e + 5];
         ie->ie_Code = m68k_read16(ctx, e + 6);
         ie->ie_Qualifier = m68k_read16(ctx, e + 8);
-        ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
-        ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
+        if (ie->ie_Class == IECLASS_RAWKEY)
+            memcpy(&ie->ie_position, ctx->mem + e + 10, 4);
+        else if (ie->ie_Class == IECLASS_NULL || ie->ie_Class == IECLASS_RAWMOUSE ||
+                 ie->ie_Class == IECLASS_POINTERPOS || ie->ie_Class == IECLASS_TIMER ||
+                 ie->ie_Class == IECLASS_NEWMOUSE)
+        {
+            ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
+            ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
+        }
+        else if (m68k_read32(ctx, e + 10))
+        {
+            /* Other classes can hold a program address here. */
+            io_refuse(ctx, m, flags, IOERR_NOCMD);
+            return TRUE;
+        }
         if (n)
             input_events[n - 1].ie_NextEvent = ie;
-    }
-    sr->io_Data = n ? &input_events[0] : NULL;
+        n++;
+        e = m68k_read32(ctx, e);
+    } while (e);
+    sr->io_Data = &input_events[0];
     sr->io_Length = sizeof(struct InputEvent);
     return FALSE;
 }

@@ -62,7 +62,6 @@ typedef const char *CONST_STRPTR;
 #define ADCMD_FREE         9
 #define IND_ADDHANDLER     9
 #define IND_REMHANDLER     10
-#define NSCMD_DEVICEQUERY  0x4000
 #define UNKNOWN_COMMAND    0x4567
 
 #define IOERR_OPENFAIL (-1)
@@ -652,7 +651,7 @@ static BYTE DoIO(struct IORequest *io)
         g_freed_io_ops++;
         return 0;
     }
-    if (io->io_Command == NSCMD_DEVICEQUERY || io->io_Command == UNKNOWN_COMMAND)
+    if (io->io_Command == UNKNOWN_COMMAND)
     {
         io->io_Flags = IOF_QUICK;
         io->io_Message.mn_Node.ln_Type = 0;
@@ -1836,22 +1835,24 @@ static void test_rejected_commands(void)
     m68k_write32(&ctx, addr + IO_DATA, data);
     m68k_write32(&ctx, addr + IO_LENGTH, 3);
     m68k_write32(&ctx, addr + IO_ACTUAL, 0);
+    record_std = TRUE;
+    submissions = 0;
     CHECK(do_io(&ctx, addr) == IOERR_NOCMD && (BYTE)ctx.mem[addr + IO_ERROR] == IOERR_NOCMD &&
-          m68k_read32(&ctx, addr + IO_ACTUAL) == 0,
+          !submissions && m68k_read32(&ctx, addr + IO_ACTUAL) == 0,
           "an unsupported query cannot restore a previous transfer count");
-    CHECK(sr->io_Data == ctx.mem + data && sr->io_Length == 3 &&
-          !memcmp(saved, ctx.mem + data - 1, sizeof(saved)),
+    CHECK(!sr->io_Data && !memcmp(saved, ctx.mem + data - 1, sizeof(saved)),
           "the rejected query leaves the short buffer and guards untouched");
+    record_std = FALSE;
 
+    m68k_write16(&ctx, addr + IO_COMMAND, UNKNOWN_COMMAND);
     m68k_write32(&ctx, addr + IO_ACTUAL, 0x12345678);
     send_io(&ctx, addr);
-    CHECK(sr->io_Actual == 0x12345678, "the native query sees the program's count");
+    CHECK(sr->io_Actual == 0x12345678, "the native command sees the program's count");
     sr->io_Actual = 17;
     complete_req(req_state((struct IORequest *)sr), IOERR_NOCMD);
     CHECK(wait_io(&ctx, addr) == IOERR_NOCMD && m68k_read32(&ctx, addr + IO_ACTUAL) == 17,
           "an explicit native count on error still wins");
 
-    m68k_write16(&ctx, addr + IO_COMMAND, UNKNOWN_COMMAND);
     m68k_write32(&ctx, addr + IO_ACTUAL, 0x89abcdefu);
     m68k_write32(&ctx, addr + IO_OFFSET, 42);
     CHECK(do_io(&ctx, addr) == IOERR_NOCMD && (BYTE)ctx.mem[addr + IO_ERROR] == IOERR_NOCMD &&
@@ -3802,7 +3803,14 @@ static void test_callback_commands(void)
         { "keyboard.device", KBD_RESETHANDLERDONE, 0, 0, TRUE },
         { "trackdisk.device", TD_REMOVE, 0, 0xffffffffu, TRUE },
         { "trackdisk.device", TD_REMOVE, 0, 0, FALSE },
-        { "gameport.device", GPD_ASKTRIGGER, 8, DATA, FALSE },
+        { "gameport.device", GPD_READEVENT, 44, DATA, TRUE },
+        { "gameport.device", GPD_ASKTRIGGER, 8, DATA, TRUE },
+        { "gameport.device", GPD_SETTRIGGER, 8, DATA, TRUE },
+        { "gameport.device", NSCMD_DEVICEQUERY, 32, DATA, TRUE },
+        { "gameport.device", GPD_ASKCTYPE, 1, DATA, FALSE },
+        { "gameport.device", GPD_SETCTYPE, 1, DATA, FALSE },
+        { "keyboard.device", KBD_READEVENT, 44, DATA, TRUE },
+        { "trackdisk.device", TD_GETGEOMETRY, 32, DATA, TRUE },
         { "trackdisk.device", TD_MOTOR, 0, DATA, FALSE },
         { "trackdisk.device", TD_FORMAT, 512, DATA, FALSE },
         { "trackdisk.device", TD_CHANGENUM, 0, DATA, FALSE },
@@ -3844,7 +3852,7 @@ static void test_callback_commands(void)
         strcpy((char *)ctx.mem + NAME, "gameport.device");
         m68k_write32(&ctx, REQUEST + IO_DEVICE, 0);
         if (cases[i].refuse)
-            CHECK(!open_data, "prefilled hook, interrupt or port does not reach OpenDevice");
+            CHECK(!open_data, "prefilled command data does not reach OpenDevice");
         for (unsigned route = 0; route < 4; route++)
         {
             UBYTE flags = route == 0 ? IOF_QUICK : route == 1 ? 0 :
@@ -3872,6 +3880,7 @@ static void test_callback_commands(void)
             if (!cases[i].refuse)
             {
                 CHECK(!result && submissions == 1 && io->io_Command == cases[i].command &&
+                      ((struct IOStdReq *)io)->io_Length == cases[i].length &&
                       submitted_data == (data ? ctx.mem + data : NULL),
                       "ordinary command reaches its own device with the current buffer");
                 if (!(flags & IOF_QUICK))
@@ -3887,8 +3896,8 @@ static void test_callback_commands(void)
                 fprintf(stderr, "%s command %u length %lu route %u reached native I/O\n",
                         cases[i].device, (unsigned)cases[i].command,
                         (unsigned long)cases[i].length, route);
-            CHECK(!submissions && submitted_data != ctx.mem + DATA,
-                  "no native submission or raw hook, interrupt or port pointer");
+            CHECK(!submissions && !submitted_data && m68k_read32(&ctx, REQUEST + IO_ACTUAL) == 0xabcdef01,
+                  "a local refusal preserves the count without submitting the request");
             CHECK(result == (route ? 0 : (IPTR)(LONG)IOERR_NOCMD) &&
                   io->io_Error == IOERR_NOCMD && !((struct IOStdReq *)io)->io_Data &&
                   !((struct IOStdReq *)io)->io_Offset,
@@ -3923,8 +3932,11 @@ static void test_callback_commands(void)
            refusal queued for close or context destruction. */
         UWORD ordinary = !strcmp(cases[i].device, "trackdisk.device") ? TD_CHANGENUM :
                          !strcmp(cases[i].device, "keyboard.device") ? KBD_READMATRIX :
+                         !strcmp(cases[i].device, "gameport.device") ? GPD_ASKCTYPE :
                          CBD_CURRENTWRITEID;
         m68k_write16(&ctx, REQUEST + IO_COMMAND, ordinary);
+        if (slot->kind == DEV_GAMEPORT)
+            m68k_write32(&ctx, REQUEST + IO_LENGTH, 1);
         m68k_write32(&ctx, REQUEST + IO_DATA, DATA);
         ((struct IOStdReq *)io)->io_Actual = 17;
         submissions = 0;
@@ -3934,6 +3946,8 @@ static void test_callback_commands(void)
               !state->double_removes,
               "reuse leaves replies already taken by WaitIO or GetMsg alone");
         m68k_write16(&ctx, REQUEST + IO_COMMAND, cases[i].command);
+        if (slot->kind == DEV_GAMEPORT)
+            m68k_write32(&ctx, REQUEST + IO_LENGTH, cases[i].length);
         m68k_write32(&ctx, REQUEST + IO_DATA, cases[i].data);
         send_io(&ctx, REQUEST);
         CHECK(submissions == 1 && state->on_reply_queue && !((struct IOStdReq *)io)->io_Data,

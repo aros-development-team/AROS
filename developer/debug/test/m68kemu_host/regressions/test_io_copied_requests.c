@@ -122,10 +122,15 @@ struct InputEvent {
     struct InputEvent *ie_NextEvent;
     BYTE ie_Class, ie_SubClass;
     UWORD ie_Code, ie_Qualifier;
-    union { ULONG xy; } ie_position;
-    WORD ie_X, ie_Y;
+    union {
+        struct { WORD x, y; } xy;
+        UBYTE keys[4];
+        APTR address;
+    } ie_position;
     struct timeval ie_TimeStamp;
 };
+#define ie_X ie_position.xy.x
+#define ie_Y ie_position.xy.y
 
 #include "io_copy_map.inc"
 #include "console_window.h"
@@ -750,7 +755,7 @@ static void clipboard_command(struct IOClipReq *clip)
 /* keyboard.device rejects CMD_READ. */
 static UWORD read_command(int dev)
 {
-    return dev == KEYBOARD ? KBD_READEVENT : CMD_READ;
+    return dev == KEYBOARD ? KBD_READMATRIX : CMD_READ;
 }
 
 static struct timeval key_threshold, key_period;
@@ -807,7 +812,7 @@ static void BeginIO(struct IORequest *io)
         else if (io->io_Command == IND_SETPERIOD)
             key_period = ((struct timerequest *)io)->tr_time;
     }
-    else if (dev == KEYBOARD && io->io_Command != KBD_READEVENT)
+    else if (dev == KEYBOARD && io->io_Command != KBD_READMATRIX)
         io->io_Error = IOERR_NOCMD;
     else
         ((struct IOStdReq *)io)->io_Actual = io->io_Command == read_command(dev) ? device_actual[dev] : 0;
@@ -1899,12 +1904,124 @@ static void test_clipboard_close_pending(void)
     finish(&ctx, "pending clipboard request released");
 }
 
+static void check_refusal(struct M68KEmuContext *ctx, struct Cpu *cpu, ULONG addr, BYTE error,
+                          const char *what)
+{
+    unsigned before = begins;
+
+    memory[addr + IO_ERROR] = 0;
+    m68k_write32(ctx, addr + IO_ACTUAL, 0x12345678);
+    CHECK(do_io(ctx, cpu, addr) == error && (BYTE)memory[addr + IO_ERROR] == error &&
+          begins == before && m68k_read32(ctx, addr + IO_ACTUAL) == 0x12345678, what);
+}
+
+static void test_device_queries(void)
+{
+    static const int kinds[] = { TIMER, CONSOLE, INPUT, KEYBOARD, TRACKDISK, CLIPBOARD, AUDIO };
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+    {
+        int dev = kinds[i];
+        reset(&ctx, &cpu);
+        CHECK(!open_device(&ctx, &cpu, dev, REQ, dev == CONSOLE ? (ULONG)-1 : 0, PORT),
+              device_names[dev]);
+        command(&ctx, REQ, NSCMD_DEVICEQUERY);
+        m68k_write32(&ctx, REQ + IO_DATA, BUFFER);
+        m68k_write32(&ctx, REQ + IO_LENGTH, 32);
+        check_refusal(&ctx, &cpu, REQ, IOERR_NOCMD, device_names[dev]);
+        CHECK(m68k_read32(&ctx, REQ + IO_LENGTH) == 32, "a query leaves the length intact");
+        close_device(&ctx, &cpu, REQ);
+        finish(&ctx, "query request released");
+    }
+}
+
+static void test_data_spans(void)
+{
+    static const struct { int device; UWORD cmd; ULONG length; } cases[] = {
+        { TRACKDISK, CMD_READ, 512 },
+        { TRACKDISK, CMD_WRITE, 512 },
+        { TRACKDISK, TD_FORMAT, 512 },
+        { KEYBOARD, KBD_READMATRIX, 16 },
+        { CLIPBOARD, CMD_READ, 4 },
+        { CLIPBOARD, CMD_WRITE, 4 },
+        { CONSOLE, CMD_READ, 4 },
+        { CONSOLE, CMD_WRITE, 4 }
+    };
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        int dev = cases[i].device;
+        ULONG length = cases[i].length, data = sizeof(memory) - length;
+        reset(&ctx, &cpu);
+        if (dev == CONSOLE)
+        {
+            /* Keep the ConUnit copy clear of the last bytes under test. */
+            ctx.console_blocks[0] = TRUE;
+            shadow_register(&ctx, WIN, &native_window, 1);
+            m68k_write32(&ctx, REQ + IO_DATA, WIN);
+        }
+        CHECK(!open_device(&ctx, &cpu, dev, REQ, 0, PORT), device_names[dev]);
+        if (dev == CONSOLE)
+            ctx.console_blocks[0] = FALSE;
+        copy_request(&ctx, COPY, REQ, STD_SIZE);
+        command(&ctx, COPY, cases[i].cmd);
+        m68k_write32(&ctx, COPY + IO_DATA, data);
+        m68k_write32(&ctx, COPY + IO_LENGTH, length);
+        CHECK(!do_io(&ctx, &cpu, COPY) && begins == 1 && last_begin &&
+              ((struct IOStdReq *)last_begin)->io_Data == memory + data &&
+              ((struct IOStdReq *)last_begin)->io_Length == length,
+              "the last byte of a transfer can be the last byte of program memory");
+        m68k_write32(&ctx, COPY + IO_LENGTH, length + 1);
+        check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "one byte beyond the end");
+        if (dev == CLIPBOARD && cases[i].cmd == CMD_WRITE)
+        {
+            command(&ctx, COPY, CMD_UPDATE);
+            m68k_write32(&ctx, COPY + IO_LENGTH, 0);
+            CHECK(!do_io(&ctx, &cpu, COPY) && clipboard.updated,
+                  "the refused write leaves the clipboard transaction intact");
+        }
+        if (dev == CONSOLE && cases[i].cmd == CMD_WRITE)
+        {
+            memcpy(memory + data, "abc", 4);
+            m68k_write32(&ctx, COPY + IO_LENGTH, (ULONG)-1);
+            CHECK(!do_io(&ctx, &cpu, COPY) && begins == 2 && last_begin &&
+                  ((struct IOStdReq *)last_begin)->io_Data == memory + data &&
+                  ((struct IOStdReq *)last_begin)->io_Length == 3 &&
+                  m68k_read32(&ctx, COPY + IO_LENGTH) == (ULONG)-1,
+                  "the last byte terminates a console write");
+            memcpy(memory + data, "abcd", 4);
+            check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "unterminated console write");
+            m68k_write32(&ctx, COPY + IO_DATA, 0);
+            check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "no console string");
+        }
+        if (dev == TRACKDISK && cases[i].cmd == CMD_READ)
+        {
+            m68k_write32(&ctx, COPY + IO_LENGTH, (ULONG)-1);
+            check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "a wrapping length is not a string");
+            m68k_write32(&ctx, COPY + IO_LENGTH, 0);
+            CHECK(!do_io(&ctx, &cpu, COPY) && begins == 2 && last_begin &&
+                  ((struct IOStdReq *)last_begin)->io_Data == memory + data &&
+                  !((struct IOStdReq *)last_begin)->io_Length, "zero length passes");
+            m68k_write32(&ctx, COPY + IO_DATA, sizeof(memory));
+            m68k_write32(&ctx, COPY + IO_LENGTH, 1);
+            check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "invalid start is not a null buffer");
+        }
+        close_device(&ctx, &cpu, REQ);
+        finish(&ctx, "buffer checks leave nothing behind");
+    }
+}
+
 static void test_copy_refusals(void)
 {
     static const struct { int device, kind; UWORD cmd; } cases[] = {
         { TRACKDISK, DEV_TRACKDISK, TD_ADDCHANGEINT },
         { TRACKDISK, DEV_TRACKDISK, TD_REMCHANGEINT },
         { TRACKDISK, DEV_TRACKDISK, TD_REMOVE },
+        { TRACKDISK, DEV_TRACKDISK, TD_GETGEOMETRY },
         { TRACKDISK, DEV_TRACKDISK, ETD_READ },
         { TRACKDISK, DEV_TRACKDISK, ETD_WRITE },
         { TRACKDISK, DEV_TRACKDISK, ETD_UPDATE },
@@ -1912,6 +2029,7 @@ static void test_copy_refusals(void)
         { INPUT, DEV_INPUT, IND_ADDEVENT },
         { CLIPBOARD, DEV_CLIPBOARD, CBD_POST },
         { CLIPBOARD, DEV_CLIPBOARD, CBD_CHANGEHOOK },
+        { KEYBOARD, DEV_KEYBOARD, KBD_READEVENT },
         { KEYBOARD, DEV_KEYBOARD, KBD_ADDRESETHANDLER },
         { KEYBOARD, DEV_KEYBOARD, KBD_REMRESETHANDLER },
         { KEYBOARD, DEV_KEYBOARD, KBD_RESETHANDLERDONE }
@@ -1996,6 +2114,8 @@ static void test_copy_refusals(void)
         CHECK(!memcmp(original, memory + REQ, size) && !owner->refused && !owner->queued &&
               IsListEmpty(&owner->native->io_Message.mn_ReplyPort->mp_MsgList),
               "the open and its port are untouched");
+        if (dev == KEYBOARD)
+            m68k_write32(&ctx, COPY + IO_LENGTH, 16);
         command(&ctx, COPY, read_command(dev));
         CHECK(!do_io(&ctx, &cpu, COPY) && begins == 1 && last_begin == copy->native &&
               !copy->refused &&
@@ -3727,6 +3847,11 @@ static void test_other_kinds(void)
         CHECK(open_device(&ctx, &cpu, dev, opens_at[k], 0, PORT) == 0, device_names[dev]);
         copy_request(&ctx, COPY, opens_at[k], STD_SIZE);
         command(&ctx, COPY, dev == INPUT ? CMD_START : read_command(dev));
+        if (dev == KEYBOARD)
+        {
+            m68k_write32(&ctx, COPY + IO_DATA, BUFFER);
+            m68k_write32(&ctx, COPY + IO_LENGTH, 16);
+        }
         m68k_write32(&ctx, COPY + IO_ACTUAL, 0xffffffff);
         CHECK(do_io(&ctx, &cpu, COPY) == 0 && last_begin && device_of(last_begin) == dev &&
               last_begin != io_find(&ctx, opens_at[k])->native,
@@ -3745,7 +3870,9 @@ static void test_other_kinds(void)
     /* A read that waits, then the input open closes with it in flight. */
     reads_wait = TRUE;
     copy_request(&ctx, COPY2, REQ, STD_SIZE);
-    command(&ctx, COPY2, KBD_READEVENT);
+    command(&ctx, COPY2, KBD_READMATRIX);
+    m68k_write32(&ctx, COPY2 + IO_DATA, BUFFER);
+    m68k_write32(&ctx, COPY2 + IO_LENGTH, 16);
     send_io(&ctx, &cpu, COPY2);
     CHECK(io_find(&ctx, COPY2) && !CheckIO(io_find(&ctx, COPY2)->native),
           "a keyboard copy waits with the device");
@@ -3804,8 +3931,69 @@ static void test_input_intervals(void)
     m68k_write32(&ctx, end + IO_LENGTH, 300000);
     CHECK(!do_io(&ctx, &cpu, end) && key_period.tv_secs == 2 && key_period.tv_micro == 300000,
           "a copy at the end of program memory sets the key repeat period");
+    command(&ctx, end, IND_WRITEEVENT);
+    check_refusal(&ctx, &cpu, end, IOERR_BADLENGTH, "a bound repeat interval is too short for an event");
     close_device(&ctx, &cpu, REQ);
     finish(&ctx, "input requests released");
+}
+
+static void test_write_events(void)
+{
+    static const UBYTE keys[] = { 0x12, 0x34, 0x56, 0x78 };
+    static const UBYTE classes[] = { IECLASS_RAWMOUSE, IECLASS_POINTERPOS, IECLASS_TIMER, IECLASS_NEWMOUSE, IECLASS_NULL };
+    const ULONG tail = sizeof(memory) - 22;
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, INPUT, REQ, 0, PORT), "open input.device for events");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    command(&ctx, COPY, IND_WRITEEVENT);
+    m68k_write32(&ctx, COPY + IO_DATA, BUFFER);
+    m68k_write32(&ctx, COPY + IO_LENGTH, 22);
+    memory[BUFFER + 4] = IECLASS_RAWKEY;
+    memcpy(memory + BUFFER + 10, keys, sizeof(keys));
+    m68k_write16(&ctx, COPY + MSG_LENGTH, TR_SIZE);
+    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "a declared short copy cannot write an event");
+    m68k_write16(&ctx, COPY + MSG_LENGTH, STD_SIZE);
+    m68k_write32(&ctx, BUFFER, tail);
+    m68k_write16(&ctx, tail + 10, 0xff23);
+    m68k_write16(&ctx, tail + 12, 0x4567);
+    for (unsigned i = 0; i < sizeof(classes); i++)
+    {
+        memory[tail + 4] = classes[i];
+        CHECK(!do_io(&ctx, &cpu, COPY) && begins == i + 1 && last_begin &&
+              ((struct IOStdReq *)last_begin)->io_Length == sizeof(struct InputEvent),
+              "the device receives a translated event chain");
+        struct InputEvent *key = last_begin ? ((struct IOStdReq *)last_begin)->io_Data : NULL;
+        CHECK(key && key->ie_Class == IECLASS_RAWKEY &&
+              !memcmp(key->ie_position.keys, keys, sizeof(keys)), "previous key bytes stay in order");
+        struct InputEvent *next = key ? key->ie_NextEvent : NULL;
+        CHECK(next && next->ie_Class == classes[i] && next->ie_X == -221 &&
+              next->ie_Y == 0x4567 && !next->ie_NextEvent, "position words are native and signed");
+    }
+
+    memory[tail + 4] = IECLASS_DISKINSERTED;
+    m68k_write32(&ctx, tail + 10, 0);
+    CHECK(!do_io(&ctx, &cpu, COPY) && begins == sizeof(classes) + 1,
+          "a class without position data passes");
+    m68k_write32(&ctx, tail + 10, BUFFER);
+    memory[tail + 4] = IECLASS_NEWPOINTERPOS;
+    m68k_write32(&ctx, COPY + IO_ACTUAL, 1234);
+    send_io(&ctx, &cpu, COPY);
+    CHECK((BYTE)memory[COPY + IO_ERROR] == IOERR_NOCMD && wait_io(&ctx, &cpu, COPY) == IOERR_NOCMD &&
+          begins == sizeof(classes) + 1 && m68k_read32(&ctx, COPY + IO_ACTUAL) == 1234,
+          "a pointer class refuses the whole chain and replies locally");
+    m68k_write32(&ctx, BUFFER, tail + 1);
+    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "truncated second event");
+    m68k_write32(&ctx, BUFFER, BUFFER);
+    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "a cycle exceeds the event array");
+    m68k_write32(&ctx, COPY + IO_DATA, tail + 1);
+    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "truncated first event");
+    m68k_write32(&ctx, COPY + IO_DATA, 0);
+    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "missing first event");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "event copy released");
 }
 
 static void test_quick_flag(void)
@@ -3925,6 +4113,8 @@ int main(void)
     test_owned_port();
     test_timer_copy();
     test_refused_copies();
+    test_device_queries();
+    test_data_spans();
     test_clipboard();
     test_clipboard_errors();
     test_clipboard_openers(WITH_DOIO);
@@ -3999,6 +4189,7 @@ int main(void)
     test_console_unit();
     test_input_error();
     test_input_intervals();
+    test_write_events();
     test_quick_flag();
     test_table_pressure();
     printf("io_copied_requests: %u checks, %u failures\n", checks, failures);
