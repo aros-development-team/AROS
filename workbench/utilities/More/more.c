@@ -25,8 +25,9 @@
 
         If the output isn't a console the text is copied unchanged.
 
-        When started from Workbench the files are shown in a new console
-        window.
+        When started with Run or from Workbench the text is shown in a new
+        console window. If there is no file to show a file requester is
+        opened.
 
     INPUTS
 
@@ -61,6 +62,7 @@
 
         More <S:Startup-Sequence
         List | More
+        Run More S:Startup-Sequence
 
     BUGS
 
@@ -73,11 +75,15 @@
 #include <exec/memory.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <intuition/intuition.h>
+#include <libraries/asl.h>
 #include <workbench/startup.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/utility.h>
+#include <proto/intuition.h>
+#include <proto/asl.h>
 
 #include <string.h>
 
@@ -86,6 +92,8 @@
 const TEXT version[] = VERSIONSTR;
 
 #define ARG_TEMPLATE    "FILE"
+
+#define WINDOWSPEC      "CON:0/20/640/200/More " VERSION "/CLOSE"
 
 enum
 {
@@ -894,9 +902,10 @@ static LONG more(BPTR in, BPTR con)
 #define ID_CON  AROS_MAKE_ID('C','O','N',0)
 #define ID_RAW  AROS_MAKE_ID('R','A','W',0)
 
-/* Check if a file handle belongs to a console. IsInteractive() isn't enough
-   because it is also true for pipes. */
-static BOOL is_console(BPTR file)
+/* Get information about the console that a file handle belongs to. Returns
+   FALSE if it isn't a console. IsInteractive() isn't enough to find that out
+   because it is also true for pipes. The window is optional. */
+static BOOL get_console(BPTR file, struct Window **window)
 {
     struct FileHandle *fh = BADDR(file);
     struct InfoData *id;
@@ -908,11 +917,36 @@ static BOOL is_console(BPTR file)
     if ((id = AllocVec(sizeof(struct InfoData), MEMF_PUBLIC | MEMF_CLEAR)))
     {
         if (DoPkt(fh->fh_Type, ACTION_DISK_INFO, (SIPTR)MKBADDR(id), 0, 0, 0, 0))
+        {
             result = id->id_DiskType == ID_CON || id->id_DiskType == ID_RAW;
+            if (result && window)
+                *window = (struct Window *)id->id_VolumeNode;
+        }
         FreeVec(id);
     }
 
     return result;
+}
+
+static BOOL is_console(BPTR file)
+{
+    return get_console(file, NULL);
+}
+
+static BOOL is_nil(BPTR file)
+{
+    struct FileHandle *fh = BADDR(file);
+
+    return !fh || !fh->fh_Type;
+}
+
+/* Check if the program has been started with Run. The window of the shell
+   can't be used then because the shell reads from it, too. */
+static BOOL is_background(void)
+{
+    struct CommandLineInterface *cli = Cli();
+
+    return cli && cli->cli_Background && is_nil(cli->cli_StandardInput);
 }
 
 /* Open the console that a file handle belongs to once more. The console of
@@ -968,6 +1002,108 @@ static LONG ask_filename(BPTR file, STRPTR buf)
     return error;
 }
 
+/* Let the user select a file. 'buf' has NAMESIZE bytes. The name is empty if
+   the requester was cancelled. Returns 0 or an error code. */
+static LONG request_file(struct Window *window, STRPTR buf)
+{
+    struct Library *AslBase;
+    struct FileRequester *fr;
+    LONG error = 0;
+
+    buf[0] = '\0';
+
+    if (!(AslBase = OpenLibrary("asl.library", 37)))
+        return ERROR_INVALID_RESIDENT_LIBRARY;
+
+    fr = AllocAslRequestTags(ASL_FileRequest,
+        ASLFR_Window,         (IPTR)window,
+        /* the message port of the window belongs to the console handler */
+        ASLFR_PrivateIDCMP,   TRUE,
+        ASLFR_TitleText,      (IPTR)"Text File to View",
+        ASLFR_DoPatterns,     TRUE,
+        ASLFR_InitialPattern, (IPTR)"#?",
+        TAG_DONE);
+    if (fr)
+    {
+        if (AslRequestTags(fr, TAG_DONE) && fr->fr_File[0])
+        {
+            strlcpy(buf, fr->fr_Drawer, NAMESIZE);
+            if (!AddPart(buf, fr->fr_File, NAMESIZE))
+            {
+                error = IoErr();
+                buf[0] = '\0';
+            }
+        }
+        FreeAslRequest(fr);
+    }
+    else
+        error = ERROR_NO_FREE_STORE;
+
+    CloseLibrary(AslBase);
+
+    return error;
+}
+
+/* Show a text in a new console window. 'name' is the title and can be NULL.
+   Without a name and a text the user is asked for a file. If there is only a
+   name the file couldn't be opened. Returns a return code. */
+static LONG window_main(STRPTR name, BPTR in)
+{
+    TEXT namebuf[NAMESIZE];
+    struct Window *window = NULL;
+    BPTR con, file = BNULL;
+    LONG error = 0;
+    BOOL cancelled = FALSE;
+
+    if (!(con = Open(WINDOWSPEC, MODE_OLDFILE)))
+        return RETURN_FAIL;
+
+    get_console(con, &window);
+
+    if (!name && !in)
+    {
+        error = request_file(window, namebuf);
+        if (!error && namebuf[0])
+        {
+            name = namebuf;
+            in = file = Open(name, MODE_OLDFILE);
+        }
+        else
+            cancelled = !error;
+    }
+
+    if (window && name)
+        SetWindowTitles(window, name, (STRPTR)-1);
+
+    if (in)
+        error = more(in, con);
+
+    if (!cancelled && (!in || (error && error != ERROR_BREAK)))
+    {
+        TEXT msg[FAULT_MAX];
+
+        /* Leave the message on the screen until return is pressed or the
+           window is closed */
+        if (error && Fault(error, NULL, msg, sizeof(msg)))
+            FPuts(con, msg);
+        else
+            FPuts(con, "Can't open file");
+        FPutC(con, '\n');
+        Flush(con);
+        Read(con, msg, 1);
+        error = RETURN_FAIL;
+    }
+    else
+        error = error ? RETURN_WARN : RETURN_OK;
+
+    if (file)
+        Close(file);
+    /* This also closes the window, which uses the name until then */
+    Close(con);
+
+    return error;
+}
+
 static LONG shell_main(void)
 {
     IPTR args[NUM_ARGS] = {0};
@@ -975,15 +1111,16 @@ static LONG shell_main(void)
     STRPTR name;
     struct RDArgs *rda;
     BPTR in, con;
+    BOOL background = is_background();
     BOOL cantopen = FALSE;
-    LONG error = 0;
+    LONG error = 0, result = RETURN_OK;
 
     if (!(rda = ReadArgs(ARG_TEMPLATE, args, NULL)))
         error = IoErr();
     else
     {
         name = (STRPTR)args[ARG_FILE];
-        if (!name && is_console(Input()))
+        if (!name && !background && is_console(Input()))
         {
             error = ask_filename(Input(), namebuf);
             name = namebuf;
@@ -992,11 +1129,15 @@ static LONG shell_main(void)
         in = BNULL;
         if (error || (name && !name[0]))
             ;                   /* nothing to show */
+        else if (background && !name && is_nil(Input()))
+            result = window_main(NULL, BNULL);
         else if (!(in = name ? Open(name, MODE_OLDFILE) : Input()))
         {
             error = name ? IoErr() : ERROR_REQUIRED_ARG_MISSING;
             cantopen = name != NULL;
         }
+        else if (background && (is_console(Output()) || is_nil(Output())))
+            result = window_main(name, in);
         else if (!is_console(Output()))
             error = copy_text(in, Output());
         else if ((con = open_console(Output())))
@@ -1020,10 +1161,10 @@ static LONG shell_main(void)
         else
             PrintFault(error, "More");
         SetIoErr(error);
-        return error == ERROR_BREAK ? RETURN_WARN : RETURN_FAIL;
+        result = error == ERROR_BREAK ? RETURN_WARN : RETURN_FAIL;
     }
 
-    return RETURN_OK;
+    return result;
 }
 
 static LONG wb_main(struct WBStartup *wbs)
@@ -1032,33 +1173,18 @@ static LONG wb_main(struct WBStartup *wbs)
     LONG i;
 
     /* The first argument is More itself */
+    if (wbs->sm_NumArgs < 2)
+        return window_main(NULL, BNULL);
+
     for (i = 1; i < wbs->sm_NumArgs; i++)
     {
+        STRPTR name = (STRPTR)wbs->sm_ArgList[i].wa_Name;
         BPTR olddir = CurrentDir(wbs->sm_ArgList[i].wa_Lock);
-        BPTR in = Open(wbs->sm_ArgList[i].wa_Name, MODE_OLDFILE);
-        LONG error = in ? 0 : IoErr();
-        BPTR con = Open("CON:0/20/640/400/More/CLOSE", MODE_OLDFILE);
+        BPTR in = Open(name, MODE_OLDFILE);
+        LONG rc = window_main(name, in);
 
-        if (con)
-        {
-            if (in)
-                error = more(in, con);
-            if (error && error != ERROR_BREAK)
-            {
-                UBYTE msg[FAULT_MAX], c;
-
-                /* Leave the message on the screen until return is pressed
-                   or the window is closed */
-                FPuts(con, wbs->sm_ArgList[i].wa_Name);
-                if (Fault(error, "", msg, sizeof(msg)))
-                    FPuts(con, msg);
-                Flush(con);
-                Read(con, &c, 1);
-            }
-            Close(con);
-        }
-        if (error || !con)
-            result = RETURN_FAIL;
+        if (rc > result)
+            result = rc;
         if (in)
             Close(in);
         CurrentDir(olddir);

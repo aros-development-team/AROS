@@ -5,4 +5,5 @@
 */
 
 
-#define VERSIONSTR      "$VER: More 2.0 (31.12.2026)"
+#define VERSION         "42.0"
+#define VERSIONSTR      "$VER: More " VERSION " (31.12.2026)"
