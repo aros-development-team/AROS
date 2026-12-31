@@ -45,6 +45,8 @@
  */
 STRPTR          __detached_name __attribute__((weak));
 int             __detached_manages_detach __attribute__((weak));
+/* belongs to startup.c, weak for a program with a startup file of its own */
+LONG           *__startup_result __attribute__((weak));
 
 /*
  * global symbols used in this code
@@ -124,6 +126,14 @@ static void __startup_detach(struct ExecBase *SysBase)
             PutStr((CONST_STRPTR)FindTask(NULL)->tc_Node.ln_Name); PutStr((CONST_STRPTR)": Failed to detach.\n");
         }
     
+        /*
+         * Both processes use the same variables, and the detached one can
+         * reach the end of main() before we have returned. It sets
+         * __startup_error there, so return a value it does not touch any more.
+         */
+        __startup_error = __detached_return_value;
+        __startup_result = &__detached_return_value;
+
         if (newproc)
         {
             /*
@@ -138,8 +148,6 @@ static void __startup_detach(struct ExecBase *SysBase)
                 Forbid();
             Signal(&newproc->pr_Task, SIGF_SINGLE);
         }
-
-        __startup_error = __detached_return_value;
     }
 
     D(bug("Leaving __startup_detach\n"));
