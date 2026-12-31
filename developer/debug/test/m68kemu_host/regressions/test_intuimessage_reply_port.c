@@ -1003,6 +1003,8 @@ static void check_teardown(void)
     thunk_gfx_WaitTOF_m(&ctx, NULL);
     ULONG other = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_MSGPORT, 0);
     BOOL own;
+    CHECK(!m68k_port_twin(&ctx, ctx.mem_size - 2, &own) && !own && !ctx.num_port_twins &&
+          !shadow_lookup(&ctx, ctx.mem_size - 2), "a truncated program port gets no twin");
     CHECK(m68k_port_twin(&ctx, other, &own) == &twin, "separate program port");
     m68k_write32(&ctx, mw[0] + M68K_WIN_USERPORT, other);
     close_window(0);

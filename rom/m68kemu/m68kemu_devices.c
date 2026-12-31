@@ -351,6 +351,8 @@ struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *ow
         *own = TRUE;
         return CreateMsgPort();
     }
+    if (!m68k_in_mem(ctx, mport, 34))
+        return NULL;
     if ((port = (struct MsgPort *)shadow_lookup(ctx, mport)))
         return port;
     port = AllocVec(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
