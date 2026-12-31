@@ -2,7 +2,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-BASEICONS := Clock Help Installer More MultiView
+BASEICONS := Clock Help Installer MultiView
 
 #MM- iconset-Gorilla-wbench-icons-aros-clean : iconset-Gorilla-wbench-icons-aros-utilities-clean
 #MM- iconset-Gorilla-wbench-icons-aros : iconset-Gorilla-wbench-icons-aros-utilities
