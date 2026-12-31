@@ -125,16 +125,11 @@ LONG main() {
             snprintf(lockname, sizeof(lockname), "%s:", arglist.device);
 
             fssm=(struct FileSysStartupMsg *)BADDR(dl->dol_misc.dol_handler.dol_Startup);
-            dosenvec=fssm!=0 ? (struct DosEnvec *)BADDR(fssm->fssm_Environ) : 0;
+            dosenvec=(struct DosEnvec *)BADDR(fssm->fssm_Environ);
 
             UnLockDosList(LDF_DEVICES|LDF_READ);
 
-            if(dosenvec==0) {
-              /* RAM: and similar devices have no disk behind them. */
-              Printf("%s is not a disk\n", arglist.device);
-              returncode=RETURN_FAIL;
-            }
-            else if(arglist.lock==0 || Inhibit(lockname, DOSTRUE)!=DOSFALSE) {
+            if(arglist.lock==0 || Inhibit(lockname, DOSTRUE)!=DOSFALSE) {
 
               if((initcachedio(AROS_BSTR_ADDR(fssm->fssm_Device), fssm->fssm_Unit, fssm->fssm_Flags, dosenvec))==0) {
 
@@ -209,12 +204,10 @@ LONG main() {
             else {
               errorcode = IoErr();
               PrintFault(errorcode, "error while locking the drive");
-              returncode=RETURN_FAIL;
             }
           }
           else {
             Printf("Unknown device %s\n", arglist.device);
-            returncode=RETURN_FAIL;
             UnLockDosList(LDF_DEVICES|LDF_READ);
           }
 
