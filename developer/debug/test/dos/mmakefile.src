@@ -59,6 +59,7 @@ FILES := \
     setfilesize \
     strtodate \
     strtolong \
+    systempriority \
     systemtags \
     systemtags_slave \
     systemtags2 \
