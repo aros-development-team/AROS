@@ -22,6 +22,7 @@
 #include <exec/lists.h>
 #include <graphics/layers.h>
 #include <intuition/intuition.h>
+#include <intuition/screens.h>
 #include <intuition/classes.h>
 #include <intuition/classusr.h>
 #include <intuition/gadgetclass.h>
@@ -740,6 +741,10 @@ static void native_hook_tags(struct M68KEmuContext *ctx, struct TagItem *tags, B
             if (data != (IPTR)LAYERS_NOBACKFILL)
                 ti->ti_Data = (IPTR)LAYERS_BACKFILL;
             break;
+        case PGA_DisplayHook:
+        case SA_AlphaPreCompositingHook:
+            if (!data) break;   /* NULL clears the compositor hook */
+            /* fall through */
         case STRINGA_EditHook:
         case WINDOW_IDCMPHook:
             ti->ti_Tag = TAG_IGNORE;
@@ -933,6 +938,18 @@ static struct TagItem *tags_in(struct M68KEmuContext *ctx, ULONG mtags, ULONG mo
             break;
         case ICA_TARGET:
             if (raw == ICTARGET_IDCMP) ti->ti_Data = (IPTR)ICTARGET_IDCMP;
+            break;
+        /* An address in program memory is the program's hook. An old shadow
+           entry there must not make it look native when native_hook_tags()
+           sees a forwarded list. */
+        case WA_BackFill:
+        case GA_BackFill:
+        case PGA_DisplayHook:
+        case SA_AlphaPreCompositingHook:
+        case STRINGA_EditHook:
+        case WINDOW_IDCMPHook:
+            if (raw > 1 && raw < ctx->mem_size)
+                ti->ti_Data = (IPTR)m68k_to_host(ctx, raw);
             break;
         }
     }

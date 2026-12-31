@@ -1642,3 +1642,58 @@ test-input-close-drain-race-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_input_close_drain_race.py" --cc "$(CC)" --sanitize $(INPUT_CLOSE_DRAIN_RACE_ARGS)
 
 .PHONY: test-input-close-drain-race test-input-close-drain-race-sanitize
+
+# Intuition window, screen and prop hooks.
+test: test-intuition-callbacks
+
+test-intuition-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)"
+
+test-intuition-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)" --sanitize
+
+.PHONY: test-intuition-callbacks test-intuition-callbacks-sanitize
+
+# Layer backfill and shape hooks.
+test: test-layers-callbacks
+
+test-layers-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)"
+
+test-layers-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)" --sanitize
+
+.PHONY: test-layers-callbacks test-layers-callbacks-sanitize
+
+# DOS shell exit and scan hooks and locale date input.
+test: test-dos-callbacks
+
+test-dos-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)"
+
+test-dos-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)" --sanitize
+
+.PHONY: test-dos-callbacks test-dos-callbacks-sanitize
+
+# Exec task entry points and AVL comparisons.
+test: test-exec-callbacks
+
+test-exec-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)"
+
+test-exec-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)" --sanitize
+
+.PHONY: test-exec-callbacks test-exec-callbacks-sanitize
+
+# Graphics and cybergraphics callbacks.
+test: test-graphics-callbacks
+
+test-graphics-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" graphics --cc "$(CC)"
+
+test-graphics-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" graphics --cc "$(CC)" --sanitize
+
+.PHONY: test-graphics-callbacks test-graphics-callbacks-sanitize

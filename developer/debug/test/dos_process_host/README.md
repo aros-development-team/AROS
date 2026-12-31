@@ -33,8 +33,9 @@ The scenarios exercise:
 * Ordinary native entry, untracked module and no-module native entry, including
   unchanged argument, result and error behavior.
 * Owned versus borrowed startup resources, no exit callback, derived entry
-  address, replaced startup streams, CLI disposal, synchronous completion and
-  death notification order. A cleanup collaborator deliberately changes `IoErr`
+  address, replaced startup streams, CLI disposal and synchronous completion.
+  `PRF_NOTIFYONDEATH` is set too: `DosEntry()` leaves it to exec and does not
+  signal the parent itself. A cleanup collaborator deliberately changes `IoErr`
   to verify that the failure reaches `pr_ExitCode` before cleanup.
 
 The native APIs are controlled collaborators. An erroneous `CallEntry` is

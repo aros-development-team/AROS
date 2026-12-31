@@ -9,6 +9,7 @@
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/err.h>
+#include <linux/spinlock.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_gem.h>
@@ -37,6 +38,8 @@ extern struct drm_device *current_drm_device;
 
 #define MAX_DRM_FILES 128
 static struct drm_file *drm_files[MAX_DRM_FILES] = { NULL };
+/* several programs open and close at once */
+static DEFINE_SPINLOCK(drm_files_lock);
 
 static int drm_driver_ioctl(int fd, unsigned long index, void *data, unsigned long size)
 {
@@ -86,23 +89,30 @@ int drmCommandWriteRead(int fd, unsigned long drmCommandIndex, void *data, unsig
 
 int drmOpen(const char *name, const char *busid)
 {
+    struct drm_file *file;
     int i;
 
     if (!current_drm_device)
         return -ENODEV;
 
+    /* this can sleep, so the slot is taken afterwards */
+    file = drm_file_alloc(current_drm_device->primary);
+    if (IS_ERR(file))
+        return PTR_ERR(file);
+
+    spin_lock(&drm_files_lock);
     for (i = 0; i < MAX_DRM_FILES; i++)
     {
         if (drm_files[i] == NULL)
         {
-            struct drm_file *file = drm_file_alloc(current_drm_device->primary);
-            if (IS_ERR(file))
-                return PTR_ERR(file);
             drm_files[i] = file;
+            spin_unlock(&drm_files_lock);
             return i;
         }
     }
+    spin_unlock(&drm_files_lock);
 
+    drm_file_free(file);
     return -EMFILE;
 }
 
@@ -110,11 +120,16 @@ int drmClose(int fd)
 {
     struct drm_file *f;
 
-    if (fd < 0 || fd >= MAX_DRM_FILES || !(f = drm_files[fd]))
+    if (fd < 0 || fd >= MAX_DRM_FILES)
         return 0;
 
+    spin_lock(&drm_files_lock);
+    f = drm_files[fd];
     drm_files[fd] = NULL;
-    drm_file_free(f);
+    spin_unlock(&drm_files_lock);
+
+    if (f)
+        drm_file_free(f);
     return 0;
 }
 

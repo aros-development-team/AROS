@@ -735,6 +735,13 @@ static void test_edit_hook(Class *subclass)
 
     string_tags.clear();
     CHECK(forward_edit_hook(subclass, attrs, hook) && filtered());
+
+    /* The same with an entry left at the hook's address by another object. */
+    int other = 0;
+    string_tags.clear();
+    add_shadow(hook, &other, SHADOW_BOBJ);
+    CHECK(forward_edit_hook(subclass, attrs, hook) && filtered());
+    remove_shadow(hook);
     remove_shadow(string_class.m68k);
 }
 
@@ -743,8 +750,9 @@ static void test_native_hooks()
     constexpr ULONG attrs = 0x3800, hook = 0x21000;
     w32(attrs + 4, hook);
     w32(attrs + 8, TAG_DONE);
+    for (ULONG tag : {WINDOW_IDCMPHook, PGA_DisplayHook, SA_AlphaPreCompositingHook})
     {
-        w32(attrs, WINDOW_IDCMPHook);
+        w32(attrs, tag);
         TagItem *tags = tags_in(&ctx, attrs, 0);
         TagItem *state = tags;
         CHECK(tags && !NextTagItem(&state));
@@ -763,6 +771,25 @@ static void test_native_hooks()
               tags[1].ti_Data == reinterpret_cast<IPTR>(LAYERS_BACKFILL));
         FreeVec(tags);
     }
+
+    /* A list kept for a 68k class: the program's hook is known by its value,
+       not by what an entry at its address names. */
+    int other = 0;
+    add_shadow(hook, &other, SHADOW_BOBJ);
+    ctx.tags_keep_guest = TRUE;
+    for (ULONG tag : {GA_BackFill, WA_BackFill, WINDOW_IDCMPHook, STRINGA_EditHook,
+                      PGA_DisplayHook, SA_AlphaPreCompositingHook})
+    {
+        w32(attrs, tag);
+        w32(attrs + 4, hook);
+        w32(attrs + 8, TAG_DONE);
+        TagItem *tags = tags_in(&ctx, attrs, 0);
+        CHECK(tags && tags[0].ti_Tag == tag &&
+              tags[0].ti_Data == reinterpret_cast<IPTR>(arena + hook));
+        FreeVec(tags);
+    }
+    ctx.tags_keep_guest = FALSE;
+    remove_shadow(hook);
 }
 
 #ifdef HAS_BITMAP_HANDOFF
