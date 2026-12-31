@@ -1,5 +1,5 @@
 /*
-    Copyright 2010-2020, The AROS Development Team. All rights reserved.
+    Copyright 2010-2026, The AROS Development Team. All rights reserved.
 */
 
 #ifndef DEBUG
@@ -218,6 +218,16 @@ APTR METHOD(HiddSoftpipe, Hidd_Gallium, CreatePipeScreen)
     D(bug ("[SoftPipe] %s: screen @ 0x%p\n", __PRETTY_FUNCTION__, screen));
 
     return screen;
+}
+
+VOID METHOD(HiddSoftpipe, Hidd_Gallium, DestroyPipeScreen)
+{
+    struct pipe_screen *screen = msg->screen;
+
+    D(bug("[SoftPipe] %s(%p)\n", __PRETTY_FUNCTION__, screen));
+
+    if (screen)
+        screen->destroy(screen);
 }
 
 VOID METHOD(HiddSoftpipe, Hidd_Gallium, DisplayResource)
