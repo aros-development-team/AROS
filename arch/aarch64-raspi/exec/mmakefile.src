@@ -1,0 +1,9 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+# The raspi platform builds the native AArch64 code (aarch64-native).
+#MM- kernel-exec-raspi-aarch64 : kernel-exec-native-aarch64
+#MM- kernel-exec-raspi-aarch64-quick : kernel-exec-native-aarch64-quick
+#MM- kernel-exec-raspi-aarch64-linklib : kernel-exec-native-aarch64-linklib
+#MM- kernel-exec-raspi-aarch64-set-archincludes : kernel-exec-native-aarch64-set-archincludes
+#MM- kernel-exec-includes-raspi-aarch64 : kernel-exec-includes-native-aarch64

@@ -26,7 +26,7 @@ AROS_LH0(void, ColdReboot,
 
     Exec_DoResetCallbacks((struct IntExecBase *)SysBase, SD_ACTION_WARMREBOOT);
 
-    /* The kernel performs the actual reset via the BCM283x PM watchdog */
+    /* The kernel resets through the platform (SC_REBOOT) */
     krnSysCall(SC_REBOOT);
 
     AROS_LIBFUNC_EXIT

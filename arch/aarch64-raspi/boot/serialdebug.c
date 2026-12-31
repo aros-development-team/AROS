@@ -14,7 +14,7 @@
 #include <hardware/pl011uart.h>
 
 #include "serialdebug.h"
-#include "bcm2708_boot.h"
+#include "bootmem.h"
 #include "bootconsole.h"
 #include "vc_mb.h"
 #include "io.h"

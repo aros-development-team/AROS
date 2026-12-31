@@ -1,7 +1,7 @@
 /*
- * AArch64 linker script for AROS Raspberry Pi 3 boot image
+ * AArch64 linker script for the AROS boot image
  *
- * RPi3 firmware loads kernel8.img at 0x80000 in AArch64 mode.
+ * The firmware loads it at 0x80000 in AArch64 mode.
  */
 OUTPUT_FORMAT("elf64-littleaarch64")
 OUTPUT_ARCH(aarch64)
@@ -71,15 +71,6 @@ SECTIONS
 
     __bootstrap_end = . ;
 
-    .trailer ALIGN(8) :
-    {
-    QUAD(0)
-    QUAD(0)
-    LONG(0x00000001)    /* DTOK = 1, please give us device tree */
-    LONG(0x00000004)
-    LONG(0x4b4f5444)    /* DTOK */
-    LONG(0x00000020)
-    LONG(0x00000004)
-    LONG(0x4c545052)
-    }
+    /* Last in the file, for a platform whose firmware reads one there */
+    .trailer ALIGN(8) : { KEEP(*(.trailer)) }
 }

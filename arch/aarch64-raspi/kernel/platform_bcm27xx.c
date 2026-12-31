@@ -6,7 +6,8 @@
     Code shared between the legacy interrupt controller Pis
     (bcm2708/2836/2837) and the GIC based Pi 4 (bcm2711): SMP bring-up via
     the BCM2836 mailboxes, mailbox FIQ/IPI handling, the system timer
-    counter, the activity LED and the PL011 debug serial port.
+    counter, the activity LED, the PL011 debug serial port and the PM
+    watchdog reset.
 */
 
 #include <aros/types/spinlock_s.h>
@@ -31,6 +32,7 @@
 #include "exec_platform.h"
 
 #include "bcm27xx.h"
+#include "gentimer.h"
 
 #define ARM_PERIIOBASE ((IPTR)__arm_arosintern.ARMI_PeripheralBase)
 #include <hardware/bcm2708.h>
@@ -113,33 +115,12 @@ static inline void bcm27xx_cntp_ctl_set(uint32_t v)
     asm volatile ("msr cntp_ctl_el0, %0" :: "r"((uint64_t)v));
 }
 
-/* Tick without the CNTP rearm - the Pi 4/5 GIC handlers rearm themselves */
-void bcm27xx_sched_tick(void)
-{
-    tls_t *__tls;
-
-    /* Not gated on IDNESTCOUNT: a task busy-looping in short Disable
-     * windows must still expire its quantum. */
-    if (!SysBase || !KernelBase)
-        return;
-
-    /* Per-CPU TLS, owning core only, so no atomics. */
-    __tls = TLS_PTR_GET();
-    if (__tls->Elapsed)
-        __tls->Elapsed--;
-    if (__tls->Elapsed == 0)
-        __tls->ScheduleFlags |= (TLSSF_Quantum | TLSSF_Switch);
-
-    /* Every core ticks here, so every core has a load (KATTR_CPULoad) */
-    core_CPULoadTick();
-}
-
 static void bcm27xx_cntp_tick(void)
 {
     /* Rearm for the next tick - writing TVAL clears the pending condition */
     bcm27xx_cntp_tval_set(bcm27xx_cntp_interval);
 
-    bcm27xx_sched_tick();
+    gentimer_sched_tick();
 }
 
 void bcm27xx_init_cntp_timer(void)
@@ -675,4 +656,41 @@ int bcm27xx_ser_getc(void)
         return (int)rd32le(PL011_0_BASE + PL011_DR);
 
     return -1;
+}
+
+/* PM watchdog block: BCM2712 has it at /soc/watchdog@7d200000 */
+static uintptr_t bcm27xx_pm_base(void)
+{
+    uintptr_t base = (uintptr_t)__arm_arosintern.ARMI_PeripheralBase;
+
+    return base + ((__arm_arosintern.ARMI_Platform == 0x2712) ? 0x1200000 : 0x100000);
+}
+
+/* Full chip reset through the BCM283x PM watchdog */
+void bcm27xx_reset(void)
+{
+    uintptr_t pm = bcm27xx_pm_base();
+    uint32_t rstc = rd32le(pm + 0x1c);          /* PM_RSTC */
+
+    wr32le(pm + 0x24, 0x5a000000 | 10);         /* PM_WDOG: short timeout */
+    wr32le(pm + 0x1c, 0x5a000000 | (rstc & ~0x30) | 0x20); /* full reset */
+    for (;;)
+        asm volatile("wfe");
+}
+
+/*
+ * The same reset, but with the boot partition set to 63 first: the
+ * firmware reads that as "do not boot" and drops the board into its
+ * low-power state instead. The partition number lives in the even bits
+ * of PM_RSTS, so 63 is 0x555.
+ */
+void bcm27xx_poweroff(void)
+{
+    uintptr_t pm = bcm27xx_pm_base();
+    uint32_t rsts = rd32le(pm + 0x20);          /* PM_RSTS */
+
+    rsts &= ~0xfffffaaa;
+    wr32le(pm + 0x20, 0x5a000000 | rsts | 0x555);
+
+    bcm27xx_reset();
 }

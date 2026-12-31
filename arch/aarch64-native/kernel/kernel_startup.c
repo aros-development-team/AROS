@@ -124,14 +124,14 @@ static void __attribute__((used)) __clear_bss(struct TagItem *msg)
     }
 }
 
-/* PL011 base for the early bring-up prints. The bootstrap passes the address
-   it printed through itself in KRN_DebugUartBase; the platform id only serves
-   as a fallback for a bootstrap that predates that tag. Either way it is
-   settled before the first character goes out. */
-uintptr_t krn_dbg_uart = 0x3f201000;
+/* PL011 base for the early bring-up prints: the address the bootstrap
+   printed through itself (KRN_DebugUartBase). Without one nothing is
+   printed until the platform's serial hooks are up. */
+uintptr_t krn_dbg_uart = 0;
 
 /* On a Pi 3 with its Bluetooth radio on the PL011 the bootstrap prints
-   through the AUX mini-UART instead (see serialdebug.c), at 0x...215040:
+   through the AUX mini-UART instead (see serialdebug.c), at 0x...215040.
+   No supported board has a PL011 at an address ending in 0x040. Mini-UART:
    data at +0x00, line status at +0x14, bit 5 = transmitter empty. The wait
    is bounded in case the firmware left the mini-UART disabled. */
 #define DBG_UART_IS_MINI(base)  (((base) & 0xfff) == 0x040)
@@ -151,6 +151,8 @@ static inline void uart_rawputc(volatile uint32_t *uart, char c)
 static inline void uart_putc(char c)
 {
     volatile uint32_t *uart = (volatile uint32_t *)krn_dbg_uart;
+    if (!uart)
+        return;
     if (c == '\n')
         uart_rawputc(uart, '\r');
     uart_rawputc(uart, c);
@@ -172,23 +174,10 @@ void __attribute__((used)) kernel_cstart(struct TagItem *msg)
     uint64_t fb_base = 0;
     uint32_t fb_w = 0, fb_h = 0, fb_depth = 0, fb_pitch = 0;
 
+    for (struct TagItem *t = msg; t->ti_Tag != TAG_DONE; t++)
     {
-        IPTR uartbase = 0, plat = 0;
-
-        for (struct TagItem *t = msg; t->ti_Tag != TAG_DONE; t++)
-        {
-            if (t->ti_Tag == KRN_DebugUartBase)
-                uartbase = t->ti_Data;
-            else if (t->ti_Tag == KRN_Platform)
-                plat = t->ti_Data;
-        }
-
-        if (uartbase)
-            krn_dbg_uart = uartbase;
-        else if (plat == 0xc44)
-            krn_dbg_uart = 0xfe201000;      /* BCM2711 PL011 */
-        else if (plat == 0x2712)
-            krn_dbg_uart = 0x1c00030000;    /* BCM2712: RP1 UART0 */
+        if (t->ti_Tag == KRN_DebugUartBase)
+            krn_dbg_uart = t->ti_Data;
     }
 
     uart_puts("[Kernel] kernel_cstart entered\n");
