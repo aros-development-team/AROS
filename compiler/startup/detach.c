@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Common startup code
 
@@ -30,6 +30,7 @@
 
 #include <aros/config.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <dos/stdio.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -125,7 +126,16 @@ static void __startup_detach(struct ExecBase *SysBase)
     
         if (newproc)
         {
-            Forbid();
+            /*
+             * The detached process waits for this signal. It owns the code
+             * we are still running and unloads it when it ends. Since
+             * dos.library 50.99 that waits until RunCommand() has returned.
+             * An older one needs the Forbid(), which nobody ends and which
+             * only stops this CPU.
+             */
+            if (DOSBase->dl_lib.lib_Version < 50
+                || (DOSBase->dl_lib.lib_Version == 50 && DOSBase->dl_lib.lib_Revision < 99))
+                Forbid();
             Signal(&newproc->pr_Task, SIGF_SINGLE);
         }
 
