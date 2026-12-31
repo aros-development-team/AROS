@@ -200,9 +200,14 @@ void __Detach(LONG retval)
     if (__detacher_process != NULL)
     {
         __detached_return_value = retval;
-        __detacher_go_away      = TRUE;
 
+        /*
+         * Before the detacher can see the flag: it may find it set without
+         * waiting and answer at once.
+         */
         SetSignal(0, SIGF_SINGLE);
+        __detacher_go_away = TRUE;
+
         /* Tell the detacher process it can now go away */
         Signal(&__detacher_process->pr_Task, SIGF_SINGLE);
 
