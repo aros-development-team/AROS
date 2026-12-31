@@ -1,15 +1,15 @@
-# Copyright (C) 1995-2003, The AROS Development Team. All rights reserved.
+# Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 #
 # Makefile to make More.
 
 include $(SRCDIR)/config/aros.cfg
 
-FILES := more req locale misc
+FILES := more
 
 EXEDIR := $(AROSDIR)/Utilities
 
 #MM- workbench-utilities : workbench-utilities-more 
-#MM workbench-utilities-more : includes linklibs workbench-utilities-more-catalogs
+#MM workbench-utilities-more : includes linklibs
 
 %build_prog mmake=workbench-utilities-more \
     progname=More targetdir=$(EXEDIR) \
