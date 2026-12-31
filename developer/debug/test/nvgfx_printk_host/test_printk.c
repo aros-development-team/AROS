@@ -3,7 +3,7 @@
 
     Host test of the kernel format language in nvgfx.hidd's printk. The
     expected results are those of Linux (Documentation/core-api/printk-formats).
-    Run with "make check".
+    Run with "make check", or "make check-sanitize" for ASan and UBSan.
 */
 
 #include <stdarg.h>
