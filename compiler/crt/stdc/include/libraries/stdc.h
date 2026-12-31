@@ -62,6 +62,7 @@ int *__stdc_get_errorptr(void);
 void __stdc_set_exitjmp(jmp_buf exitjmp, jmp_buf previousjmp);
 void __stdc_jmp2exit(int normal, int returncode) __noreturn;
 void __stdc_set_taskexit(void (*taskexit)(int returncode));
+struct Task *__stdc_set_exitjmp_owner(struct Task *task);
 void *__stdc_set_fpuprivate(void *fpuprivate);
 void *__stdc_get_fpuprivate(void);
 int __stdc_mb_cur_max(void);

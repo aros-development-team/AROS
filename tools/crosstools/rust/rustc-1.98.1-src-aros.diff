@@ -1,8 +1,1073 @@
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/Cargo.lock rustc-1.98.1-src/Cargo.lock
+--- rustc-1.98.1-src.orig/Cargo.lock	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/Cargo.lock	2026-12-28 03:06:51.040552687 +0000
+@@ -185,6 +185,12 @@
+ ]
+ 
+ [[package]]
++name = "arbitrary"
++version = "1.4.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
++
++[[package]]
+ name = "arrayref"
+ version = "0.3.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -391,6 +397,9 @@
+ version = "3.20.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
++dependencies = [
++ "allocator-api2",
++]
+ 
+ [[package]]
+ name = "bytecheck"
+@@ -966,6 +975,168 @@
+ ]
+ 
+ [[package]]
++name = "cranelift-assembler-x64"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8c80cf55a351448317210f26c434be761bcb25e7b36116ec92f89540b73e2833"
++dependencies = [
++ "cranelift-assembler-x64-meta",
++]
++
++[[package]]
++name = "cranelift-assembler-x64-meta"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "07937ca8617b340162fe3a4716be885b5847e9b56d6c7a89abbe4d42340fdc91"
++dependencies = [
++ "cranelift-srcgen",
++]
++
++[[package]]
++name = "cranelift-bforest"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "88217b08180882436d54c0133274885c590698ae854e352bede1cda041230800"
++dependencies = [
++ "cranelift-entity",
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-bitset"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d5c3cf7ba29fa56e56040848e34835d4e45988b2760ef212413409af95ffd8c1"
++dependencies = [
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-codegen"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ebe1aac2efd4cba2047845fce38a68519935a30e20c8a6294ba7e2f448fe722d"
++dependencies = [
++ "bumpalo",
++ "cranelift-assembler-x64",
++ "cranelift-bforest",
++ "cranelift-bitset",
++ "cranelift-codegen-meta",
++ "cranelift-codegen-shared",
++ "cranelift-control",
++ "cranelift-entity",
++ "cranelift-isle",
++ "gimli 0.33.0",
++ "hashbrown 0.17.0",
++ "libm",
++ "log",
++ "regalloc2",
++ "rustc-hash 2.1.1",
++ "serde",
++ "smallvec",
++ "target-lexicon",
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-codegen-meta"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0909eaf9d6f18f5bf802d50608cb4368ac340fbd03cc44f2888d1cfcc3faa64e"
++dependencies = [
++ "cranelift-assembler-x64-meta",
++ "cranelift-codegen-shared",
++ "cranelift-srcgen",
++ "heck",
++]
++
++[[package]]
++name = "cranelift-codegen-shared"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c95a8da8be283f49cda7d0ef228c94f10d791e517b27b0c7e282dadd2e79ce45"
++
++[[package]]
++name = "cranelift-control"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f5b19c81145146da1f7afda2e7f52111842fe6793512e740ad5cf3f5639e6212"
++dependencies = [
++ "arbitrary",
++]
++
++[[package]]
++name = "cranelift-entity"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4a55309b47e6633ab05821304206cb1e92952e845b1224985562bb7ac1e92323"
++dependencies = [
++ "cranelift-bitset",
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-frontend"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "064d2d3533d9608f1cf44c8899cf2f7f33feb70300b0fb83e687b0d9e7b91147"
++dependencies = [
++ "cranelift-codegen",
++ "log",
++ "smallvec",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-isle"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1ac4e0bc095b2dab2212d1e99d7a74b62afc1485db023f1c0cb34a68758f7bd1"
++
++[[package]]
++name = "cranelift-module"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "28f05d9efce7a4e8c2ceec49c76d26e53f1ee8cb13de822b6ca5118d48f50976"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++]
++
++[[package]]
++name = "cranelift-native"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "09a40053f5cb925451dd1d57393d14ad3145c8e0786701c27b5415ebb9a3ba4f"
++dependencies = [
++ "cranelift-codegen",
++ "libc",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-object"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5f7a263727954f7b310796e1b5543e6dfd6afed7e15c62f2454b51b6f38a39e1"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++ "cranelift-module",
++ "log",
++ "object 0.39.1",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-srcgen"
++version = "0.132.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a3ceab9a53f7d362c89841fbaa8e63e44d47c40e91dc96ee6f777fca5d6b323b"
++
++[[package]]
+ name = "crc32fast"
+ version = "1.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -1665,6 +1836,18 @@
+ ]
+ 
+ [[package]]
++name = "gimli"
++version = "0.33.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
++dependencies = [
++ "fnv",
++ "hashbrown 0.16.1",
++ "indexmap",
++ "stable_deref_trait",
++]
++
++[[package]]
+ name = "git2"
+ version = "0.20.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2246,9 +2429,9 @@
+ 
+ [[package]]
+ name = "libc"
+-version = "0.2.183"
++version = "0.2.185"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b5b646652bf6661599e1da8901b3b9522896f01e736bad5f723fe7a3a27f899d"
++checksum = "52ff2c0fe9bc6cb6b14a0592c2ff4fa9ceb83eea9db979b0487cd054946a2b8f"
+ 
+ [[package]]
+ name = "libffi"
+@@ -2304,9 +2487,9 @@
+ 
+ [[package]]
+ name = "libm"
+-version = "0.2.15"
++version = "0.2.16"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de"
++checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+ 
+ [[package]]
+ name = "libredox"
+@@ -2761,6 +2944,18 @@
+ ]
+ 
+ [[package]]
++name = "object"
++version = "0.39.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
++dependencies = [
++ "crc32fast",
++ "hashbrown 0.17.0",
++ "indexmap",
++ "memchr",
++]
++
++[[package]]
+ name = "odht"
+ version = "0.3.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -3360,6 +3555,20 @@
+ ]
+ 
+ [[package]]
++name = "regalloc2"
++version = "0.15.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "de2c52737737f8609e94f975dee22854a2d5c125772d4b1cf292120f4d45c186"
++dependencies = [
++ "allocator-api2",
++ "bumpalo",
++ "hashbrown 0.17.0",
++ "log",
++ "rustc-hash 2.1.1",
++ "smallvec",
++]
++
++[[package]]
+ name = "regex"
+ version = "1.12.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -3747,6 +3956,36 @@
+ ]
+ 
+ [[package]]
++name = "rustc_codegen_cranelift"
++version = "0.1.0"
++dependencies = [
++ "cranelift-codegen",
++ "cranelift-frontend",
++ "cranelift-module",
++ "cranelift-native",
++ "cranelift-object",
++ "gimli 0.33.0",
++ "indexmap",
++ "object 0.39.1",
++ "rustc_abi",
++ "rustc_ast",
++ "rustc_codegen_ssa",
++ "rustc_const_eval",
++ "rustc_data_structures",
++ "rustc_errors",
++ "rustc_hir",
++ "rustc_index",
++ "rustc_log",
++ "rustc_middle",
++ "rustc_session",
++ "rustc_span",
++ "rustc_symbol_mangling",
++ "rustc_target",
++ "smallvec",
++ "target-lexicon",
++]
++
++[[package]]
+ name = "rustc_codegen_llvm"
+ version = "0.0.0"
+ dependencies = [
+@@ -4194,6 +4433,7 @@
+  "rustc_attr_parsing",
+  "rustc_borrowck",
+  "rustc_builtin_macros",
++ "rustc_codegen_cranelift",
+  "rustc_codegen_llvm",
+  "rustc_codegen_ssa",
+  "rustc_const_eval",
+@@ -5457,6 +5697,12 @@
+ ]
+ 
+ [[package]]
++name = "target-lexicon"
++version = "0.13.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b1dd07eb858a2067e2f3c7155d54e929265c264e6f37efe3ee7a8d1b5a1dd0ba"
++
++[[package]]
+ name = "tempfile"
+ version = "3.23.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -6408,6 +6654,16 @@
+ ]
+ 
+ [[package]]
++name = "wasmtime-internal-core"
++version = "45.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1bdae4b55b15a23d774b15f6e7cd90ae0d0aa17c47c12b4db098b3dd11ba9d58"
++dependencies = [
++ "hashbrown 0.17.0",
++ "libm",
++]
++
++[[package]]
+ name = "wast"
+ version = "252.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc/Cargo.toml rustc-1.98.1-src/compiler/rustc/Cargo.toml
+--- rustc-1.98.1-src.orig/compiler/rustc/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc/Cargo.toml	2026-12-28 02:59:50.435989282 +0000
+@@ -35,6 +35,7 @@
+ [features]
+ # tidy-alphabetical-start
+ check_only = ['rustc_driver_impl/check_only']
++cranelift = ['rustc_driver_impl/cranelift']
+ jemalloc = ['dep:tikv-jemalloc-sys']
+ llvm = ['rustc_driver_impl/llvm']
+ llvm_enzyme = ['rustc_driver_impl/llvm_enzyme']
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc/src/main.rs rustc-1.98.1-src/compiler/rustc/src/main.rs
+--- rustc-1.98.1-src.orig/compiler/rustc/src/main.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc/src/main.rs	2026-12-28 04:33:54.784416306 +0000
+@@ -5,6 +5,13 @@
+ 
+ use std::process::ExitCode;
+ 
++/// The stack the AROS C start-up code runs the program on if the shell's is
++/// smaller: the compiler runs on the program's own task there.
++#[cfg(target_os = "aros")]
++#[used]
++#[unsafe(no_mangle)]
++pub static __stack: u32 = 32 * 1024 * 1024;
++
+ // A note about jemalloc: rustc uses jemalloc when built for CI and
+ // distribution. The obvious way to do this is with the `#[global_allocator]`
+ // mechanism. However, for complicated reasons (see
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_builtin_macros/src/lib.rs rustc-1.98.1-src/compiler/rustc_builtin_macros/src/lib.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_builtin_macros/src/lib.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_builtin_macros/src/lib.rs	2026-12-28 05:23:39.780019227 +0000
+@@ -140,7 +140,7 @@
+     }
+ 
+     let client = rustc_proc_macro::bridge::client::Client::expand1(rustc_proc_macro::quote);
+-    register(sym::quote, SyntaxExtensionKind::Bang(Arc::new(BangProcMacro { client })));
++    register(sym::quote, SyntaxExtensionKind::Bang(Arc::new(BangProcMacro { client, remote: None })));
+     let requires = SyntaxExtensionKind::Attr(Arc::new(contracts::ExpandRequires));
+     register(sym::contracts_requires, requires);
+     let ensures = SyntaxExtensionKind::Attr(Arc::new(contracts::ExpandEnsures));
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_builtin_macros/src/proc_macro_harness.rs rustc-1.98.1-src/compiler/rustc_builtin_macros/src/proc_macro_harness.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_builtin_macros/src/proc_macro_harness.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_builtin_macros/src/proc_macro_harness.rs	2026-12-28 05:23:39.785618427 +0000
+@@ -361,9 +361,67 @@
+         cx.attr_nested_word(sym::allow, sym::deprecated, span),
+     ]);
+ 
+-    let block = ast::ConstItemRhsKind::new_body(cx.expr_block(
+-        cx.block(span, thin_vec![cx.stmt_item(span, krate), cx.stmt_item(span, decls_static)]),
+-    ));
++    let mut stmts = thin_vec![cx.stmt_item(span, krate), cx.stmt_item(span, decls_static)];
++
++    // AROS has no dynamic libraries: a proc macro crate is linked as a
++    // program there, which the compiler runs and exchanges the messages of
++    // the proc macro bridge with. This is the program's `main`:
++    //
++    //     #[unsafe(no_mangle)]
++    //     pub extern "C" fn main() -> i32 {
++    //         proc_macro::bridge::client::run_remote(_DECLS)
++    //     }
++    if cx.sess.target.os == rustc_target::spec::Os::Aros {
++        let run_remote = cx.expr_path(cx.path(
++            span,
++            vec![proc_macro, bridge, client, Ident::from_str_and_span("run_remote", span)],
++        ));
++        let call = cx.expr_call(
++            span,
++            run_remote,
++            thin_vec![cx.expr_ident(span, Ident::new(sym::_DECLS, span))],
++        );
++        let decl = cx.fn_decl(
++            ThinVec::new(),
++            ast::FnRetTy::Ty(cx.ty_ident(span, Ident::new(sym::i32, span))),
++        );
++        let abi = ast::StrLit {
++            symbol: sym::C,
++            suffix: None,
++            symbol_unescaped: sym::C,
++            style: ast::StrStyle::Cooked,
++            span,
++        };
++        let header = ast::FnHeader { ext: ast::Extern::Explicit(abi, span), ..Default::default() };
++        let main = ast::ItemKind::Fn(Box::new(ast::Fn {
++            defaultness: ast::Defaultness::Implicit,
++            sig: ast::FnSig { decl, header, span },
++            ident: Ident::new(sym::main, span),
++            generics: ast::Generics::default(),
++            contract: None,
++            body: Some(cx.block_expr(call)),
++            define_opaque: None,
++            eii_impls: ThinVec::new(),
++        }));
++        let no_mangle = attr::mk_attr_word(
++            &cx.sess.psess.attr_id_generator,
++            ast::AttrStyle::Outer,
++            ast::Safety::Unsafe(span),
++            sym::no_mangle,
++            span,
++        );
++        let main = Box::new(ast::Item {
++            attrs: thin_vec![no_mangle],
++            id: ast::DUMMY_NODE_ID,
++            kind: main,
++            vis: ast::Visibility { span, kind: ast::VisibilityKind::Public, tokens: None },
++            span,
++            tokens: None,
++        });
++        stmts.push(cx.stmt_item(span, main));
++    }
++
++    let block = ast::ConstItemRhsKind::new_body(cx.expr_block(cx.block(span, stmts)));
+ 
+     let anon_constant = cx.item_const(
+         span,
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_codegen_cranelift/Cargo.toml rustc-1.98.1-src/compiler/rustc_codegen_cranelift/Cargo.toml
+--- rustc-1.98.1-src.orig/compiler/rustc_codegen_cranelift/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_codegen_cranelift/Cargo.toml	2026-12-28 02:59:41.855499904 +0000
+@@ -4,7 +4,7 @@
+ edition = "2024"
+ 
+ [lib]
+-crate-type = ["dylib"]
++crate-type = ["dylib", "rlib"]
+ 
+ [dependencies]
+ # These have to be in sync with each other
+@@ -22,6 +22,23 @@
+ libloading = { version = "0.9.0", optional = true }
+ smallvec = "1.8.1"
+ 
++# Only with the `builtin` feature: the backend is then a dependency of
++# rustc_interface and linked into rustc, for hosts that cannot load dylibs.
++rustc_abi = { path = "../rustc_abi", optional = true }
++rustc_ast = { path = "../rustc_ast", optional = true }
++rustc_codegen_ssa = { path = "../rustc_codegen_ssa", optional = true }
++rustc_const_eval = { path = "../rustc_const_eval", optional = true }
++rustc_data_structures = { path = "../rustc_data_structures", optional = true }
++rustc_errors = { path = "../rustc_errors", optional = true }
++rustc_hir = { path = "../rustc_hir", optional = true }
++rustc_index = { path = "../rustc_index", optional = true }
++rustc_log = { path = "../rustc_log", optional = true }
++rustc_middle = { path = "../rustc_middle", optional = true }
++rustc_session = { path = "../rustc_session", optional = true }
++rustc_span = { path = "../rustc_span", optional = true }
++rustc_symbol_mangling = { path = "../rustc_symbol_mangling", optional = true }
++rustc_target = { path = "../rustc_target", optional = true }
++
+ # Uncomment to use an unreleased version of cranelift
+ #[patch.crates-io]
+ #cranelift-codegen = { git = "https://github.com/bytecodealliance/wasmtime.git", branch = "release-45.0.0" }
+@@ -42,6 +59,7 @@
+ #gimli = { path = "../" }
+ 
+ [features]
++builtin = ["dep:rustc_abi", "dep:rustc_ast", "dep:rustc_codegen_ssa", "dep:rustc_const_eval", "dep:rustc_data_structures", "dep:rustc_errors", "dep:rustc_hir", "dep:rustc_index", "dep:rustc_log", "dep:rustc_middle", "dep:rustc_session", "dep:rustc_span", "dep:rustc_symbol_mangling", "dep:rustc_target"]
+ # Enable features not ready to be enabled when compiling as part of rustc
+ unstable-features = ["jit", "inline_asm_sym"]
+ jit = ["cranelift-jit", "libloading"]
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_codegen_cranelift/src/lib.rs rustc-1.98.1-src/compiler/rustc_codegen_cranelift/src/lib.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_codegen_cranelift/src/lib.rs
++++ rustc-1.98.1-src/compiler/rustc_codegen_cranelift/src/lib.rs
+@@ -1,6 +1,8 @@
+ // tidy-alphabetical-start
+ // Note: please avoid adding other feature gates where possible
+ #![feature(rustc_private)]
++// As a part of rustc the crate is built with rustc's own lints.
++#![cfg_attr(feature = "builtin", allow(rustc::symbol_intern_string_literal, unused_extern_crates))]
+ // Only used to define intrinsics in `compiler_builtins.rs`.
+ #![cfg_attr(feature = "jit", feature(f16))]
+ #![cfg_attr(feature = "jit", feature(f128))]
+@@ -28,6 +30,7 @@
+ 
+ // This prevents duplicating functions and statics that are already part of the host rustc process.
+ #[allow(unused_extern_crates)]
++#[cfg(not(feature = "builtin"))]
+ extern crate rustc_driver;
+ 
+ use std::any::Any;
+@@ -168,6 +171,12 @@
+                 // AArch64 mandates Neon support
+                 _ => vec![sym::neon],
+             },
++            // Cranelift's riscv64 backend generates code for rv64gc, and the
++            // lp64d ABI needs to be told about the D extension.
++            Arch::RiscV64 => ["m", "a", "f", "d", "c", "zicsr", "zifencei"]
++                .into_iter()
++                .map(Symbol::intern)
++                .collect(),
+             _ => vec![],
+         };
+         // FIXME do `unstable_target_features` properly
+@@ -272,7 +281,10 @@
+     let target_triple = crate::target_triple(sess);
+ 
+     let mut flags_builder = settings::builder();
+-    flags_builder.set("is_pic", if jit { "false" } else { "true" }).unwrap();
++    // AROS programs are relocatable objects the system's loader relocates:
++    // there is no GOT and no PLT.
++    let is_pic = !jit && sess.target.os != Os::Aros;
++    flags_builder.set("is_pic", if is_pic { "true" } else { "false" }).unwrap();
+     let enable_verifier = if enable_verifier(sess) { "true" } else { "false" };
+     flags_builder.set("enable_verifier", enable_verifier).unwrap();
+     flags_builder.set("regalloc_checker", enable_verifier).unwrap();
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_codegen_ssa/src/back/link.rs rustc-1.98.1-src/compiler/rustc_codegen_ssa/src/back/link.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_codegen_ssa/src/back/link.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_codegen_ssa/src/back/link.rs	2026-12-28 05:22:21.329479296 +0000
+@@ -1971,6 +1971,10 @@
+             LinkOutputKind::StaticPicExe
+         }
+         (CrateType::Executable, true, _) => LinkOutputKind::StaticNoPicExe,
++        // On AROS a proc macro crate is a program (see `invalid_output_for_target`).
++        (CrateType::ProcMacro, _, _) if sess.target.os == Os::Aros => {
++            LinkOutputKind::DynamicNoPicExe
++        }
+         (_, true, _) => LinkOutputKind::StaticDylib,
+         (_, false, _) => LinkOutputKind::DynamicDylib,
+     };
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_driver/Cargo.toml rustc-1.98.1-src/compiler/rustc_driver/Cargo.toml
+--- rustc-1.98.1-src.orig/compiler/rustc_driver/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_driver/Cargo.toml	2026-12-28 02:59:41.854590304 +0000
+@@ -4,7 +4,8 @@
+ edition = "2024"
+ 
+ [lib]
+-crate-type = ["dylib"]
++# The rlib is for hosts that cannot load dylibs (AROS): rustc is linked statically there.
++crate-type = ["dylib", "rlib"]
+ 
+ [dependencies]
+ # tidy-alphabetical-start
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_driver_impl/Cargo.toml rustc-1.98.1-src/compiler/rustc_driver_impl/Cargo.toml
+--- rustc-1.98.1-src.orig/compiler/rustc_driver_impl/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_driver_impl/Cargo.toml	2026-12-28 03:07:09.038897371 +0000
+@@ -49,7 +49,7 @@
+     "Win32_System_Diagnostics_Debug",
+ ]
+ 
+-[target.'cfg(not(target_family = "wasm"))'.dependencies]
++[target.'cfg(not(any(target_family = "wasm", target_os = "aros")))'.dependencies]
+ # tidy-alphabetical-start
+ ctrlc = "3.4.4"
+ # tidy-alphabetical-end
+@@ -57,6 +57,7 @@
+ [features]
+ # tidy-alphabetical-start
+ check_only = ['rustc_interface/check_only']
++cranelift = ['rustc_interface/cranelift']
+ llvm = ['rustc_interface/llvm']
+ llvm_enzyme = ['rustc_interface/llvm_enzyme']
+ llvm_offload = ['rustc_interface/llvm_offload']
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_driver_impl/src/lib.rs rustc-1.98.1-src/compiler/rustc_driver_impl/src/lib.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_driver_impl/src/lib.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_driver_impl/src/lib.rs	2026-12-28 03:07:09.039534271 +0000
+@@ -1647,7 +1647,8 @@
+ /// Install our usual `ctrlc` handler, which sets [`rustc_const_eval::CTRL_C_RECEIVED`].
+ /// Making this handler optional lets tools can install a different handler, if they wish.
+ pub fn install_ctrlc_handler() {
+-    #[cfg(all(not(miri), not(target_family = "wasm")))]
++    // AROS has no signal the handler could be installed for.
++    #[cfg(all(not(miri), not(target_family = "wasm"), not(target_os = "aros")))]
+     ctrlc::set_handler(move || {
+         // Indicate that we have been signaled to stop, then give the rest of the compiler a bit of
+         // time to check CTRL_C_RECEIVED and run its own shutdown logic, but after a short amount
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_expand/src/proc_macro.rs rustc-1.98.1-src/compiler/rustc_expand/src/proc_macro.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_expand/src/proc_macro.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_expand/src/proc_macro.rs	2026-12-28 05:23:39.779628927 +0000
+@@ -1,3 +1,9 @@
++use std::cell::RefCell;
++use std::io;
++use std::path::{Path, PathBuf};
++use std::process::{ChildStdin, ChildStdout, Command, Stdio};
++use std::sync::{Arc, Mutex};
++
+ use rustc_ast as ast;
+ use rustc_ast::tokenstream::TokenStream;
+ use rustc_data_structures::profiling::TimingGuard;
+@@ -14,9 +20,150 @@
+ use crate::{diagnostics, proc_macro_server};
+ 
+ fn exec_strategy(sess: &Session) -> impl pm::bridge::server::ExecutionStrategy + 'static {
+-    pm::bridge::server::MaybeCrossThread {
++    let local = pm::bridge::server::MaybeCrossThread {
+         cross_thread: sess.opts.unstable_opts.proc_macro_execution_strategy
+             == ProcMacroExecutionStrategy::CrossThread,
++    };
++    let remote = CURRENT_REMOTE.with(|current| current.borrow().clone()).map(|remote| {
++        pm::bridge::server::Remote {
++            client: RefCell::new(Box::new(RemoteLease {
++                krate: Arc::clone(&remote.krate),
++                process: None,
++                failed: false,
++            })),
++            index: remote.index,
++        }
++    });
++    pm::bridge::server::MaybeRemote { local, remote }
++}
++
++/// A proc macro crate that was built as a program of its own, for a host
++/// that cannot load dynamic libraries (AROS). The compiler runs the program
++/// and exchanges the messages of the proc macro bridge with it over the
++/// program's standard input and output. A program serves one macro at a
++/// time and stays for the next, so a macro that is expanded while another
++/// of its crate is running gets a program of its own.
++pub struct RemoteProcMacros {
++    path: PathBuf,
++    idle: Mutex<Vec<RemoteProcess>>,
++}
++
++struct RemoteProcess {
++    stdin: ChildStdin,
++    stdout: ChildStdout,
++}
++
++/// One macro of a [`RemoteProcMacros`] crate.
++pub struct RemoteProcMacro {
++    krate: Arc<RemoteProcMacros>,
++    index: u32,
++}
++
++/// A program of the crate, held for one expansion.
++struct RemoteLease {
++    krate: Arc<RemoteProcMacros>,
++    process: Option<RemoteProcess>,
++    failed: bool,
++}
++
++impl RemoteLease {
++    fn process(&mut self) -> io::Result<&mut RemoteProcess> {
++        if self.process.is_none() {
++            let idle = self.krate.idle.lock().unwrap().pop();
++            let process = match idle {
++                Some(process) => process,
++                None => {
++                    let mut child = Command::new(&self.krate.path)
++                        .stdin(Stdio::piped())
++                        .stdout(Stdio::piped())
++                        .spawn()?;
++                    // The program ends when its standard input is closed.
++                    RemoteProcess {
++                        stdin: child.stdin.take().unwrap(),
++                        stdout: child.stdout.take().unwrap(),
++                    }
++                }
++            };
++            self.process = Some(process);
++        }
++        Ok(self.process.as_mut().unwrap())
++    }
++}
++
++impl pm::bridge::server::RemoteClient for RemoteLease {
++    fn send(&mut self, tag: u8, data: &[u8]) -> io::Result<()> {
++        let result = self
++            .process()
++            .and_then(|process| pm::bridge::remote::write_message(&mut process.stdin, tag, data));
++        self.failed |= result.is_err();
++        result
++    }
++
++    fn receive(&mut self) -> io::Result<(u8, Vec<u8>)> {
++        let result = self
++            .process()
++            .and_then(|process| pm::bridge::remote::read_message(&mut process.stdout));
++        self.failed |= result.is_err();
++        result
++    }
++}
++
++impl Drop for RemoteLease {
++    fn drop(&mut self) {
++        // A program that failed is in an unknown state: it is not used again.
++        if let Some(process) = self.process.take()
++            && !self.failed
++        {
++            self.krate.idle.lock().unwrap().push(process);
++        }
++    }
++}
++
++/// The client slices handed out by `remote_proc_macros`, by address.
++static REMOTE_CRATES: Mutex<Vec<(usize, Arc<RemoteProcMacros>)>> = Mutex::new(Vec::new());
++
++thread_local! {
++    /// The remote macro the expander on this thread is running.
++    static CURRENT_REMOTE: RefCell<Option<Arc<RemoteProcMacro>>> = const { RefCell::new(None) };
++}
++
++/// Registers the proc macro crate in the program `path` with its `count`
++/// macros. The clients returned stand in for the ones a dynamic library
++/// would provide; they are never run.
++pub fn remote_proc_macros(path: &Path, count: usize) -> &'static [pm::bridge::client::Client] {
++    let stand_in = pm::bridge::client::Client::expand1(|input| input);
++    let clients: &'static [pm::bridge::client::Client] = Vec::leak(vec![stand_in; count]);
++    if count > 0 {
++        let krate =
++            Arc::new(RemoteProcMacros { path: path.to_path_buf(), idle: Mutex::new(Vec::new()) });
++        REMOTE_CRATES.lock().unwrap().push((clients.as_ptr() as usize, krate));
++    }
++    clients
++}
++
++/// Macro `index` of the crate `clients` came from, if `remote_proc_macros`
++/// returned them.
++pub fn remote_proc_macro(
++    clients: &'static [pm::bridge::client::Client],
++    index: usize,
++) -> Option<Arc<RemoteProcMacro>> {
++    let crates = REMOTE_CRATES.lock().unwrap();
++    let (_, krate) = crates.iter().find(|(address, _)| *address == clients.as_ptr() as usize)?;
++    Some(Arc::new(RemoteProcMacro { krate: Arc::clone(krate), index: index as u32 }))
++}
++
++/// Makes `remote` the macro `exec_strategy` runs until the guard is dropped.
++struct RemoteGuard(Option<Arc<RemoteProcMacro>>);
++
++impl RemoteGuard {
++    fn enter(remote: &Option<Arc<RemoteProcMacro>>) -> RemoteGuard {
++        RemoteGuard(CURRENT_REMOTE.with(|current| current.replace(remote.clone())))
++    }
++}
++
++impl Drop for RemoteGuard {
++    fn drop(&mut self) {
++        CURRENT_REMOTE.with(|current| *current.borrow_mut() = self.0.take());
+     }
+ }
+ 
+@@ -32,6 +179,8 @@
+ 
+ pub struct BangProcMacro {
+     pub client: pm::bridge::client::Client,
++    /// Set if the macro runs in a program of its own.
++    pub remote: Option<Arc<RemoteProcMacro>>,
+ }
+ 
+ impl base::BangProcMacro for BangProcMacro {
+@@ -42,6 +191,7 @@
+         input: TokenStream,
+     ) -> Result<TokenStream, ErrorGuaranteed> {
+         let _timer = record_expand_proc_macro(ecx, "expand_proc_macro", span);
++        let _remote = RemoteGuard::enter(&self.remote);
+ 
+         let proc_macro_backtrace = ecx.ecfg.proc_macro_backtrace;
+         let strategy = exec_strategy(ecx.sess);
+@@ -59,6 +209,8 @@
+ 
+ pub struct AttrProcMacro {
+     pub client: pm::bridge::client::Client,
++    /// Set if the macro runs in a program of its own.
++    pub remote: Option<Arc<RemoteProcMacro>>,
+ }
+ 
+ impl base::AttrProcMacro for AttrProcMacro {
+@@ -70,6 +222,7 @@
+         annotated: TokenStream,
+     ) -> Result<TokenStream, ErrorGuaranteed> {
+         let _timer = record_expand_proc_macro(ecx, "expand_proc_macro", span);
++        let _remote = RemoteGuard::enter(&self.remote);
+ 
+         let proc_macro_backtrace = ecx.ecfg.proc_macro_backtrace;
+         let strategy = exec_strategy(ecx.sess);
+@@ -89,6 +242,8 @@
+ 
+ pub struct DeriveProcMacro {
+     pub client: DeriveClient,
++    /// Set if the macro runs in a program of its own.
++    pub remote: Option<Arc<RemoteProcMacro>>,
+ }
+ 
+ impl MultiItemModifier for DeriveProcMacro {
+@@ -101,6 +256,7 @@
+         _is_derive_const: bool,
+     ) -> ExpandResult<Vec<Annotatable>, Annotatable> {
+         let _timer = record_expand_proc_macro(ecx, "expand_derive_proc_macro_outer", span);
++        let _remote = RemoteGuard::enter(&self.remote);
+ 
+         // We need special handling for statement items
+         // (e.g. `fn foo() { #[derive(Debug)] struct Bar; }`)
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_interface/Cargo.toml rustc-1.98.1-src/compiler/rustc_interface/Cargo.toml
+--- rustc-1.98.1-src.orig/compiler/rustc_interface/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_interface/Cargo.toml	2026-12-28 02:59:41.856578304 +0000
+@@ -13,6 +13,7 @@
+ rustc_attr_parsing = { path = "../rustc_attr_parsing" }
+ rustc_borrowck = { path = "../rustc_borrowck" }
+ rustc_builtin_macros = { path = "../rustc_builtin_macros" }
++rustc_codegen_cranelift = { path = "../rustc_codegen_cranelift", optional = true, features = ["builtin"] }
+ rustc_codegen_llvm = { path = "../rustc_codegen_llvm", optional = true }
+ rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
+ rustc_const_eval = { path = "../rustc_const_eval" }
+@@ -56,6 +57,7 @@
+ [features]
+ # tidy-alphabetical-start
+ check_only = ['rustc_codegen_llvm?/check_only']
++cranelift = ['dep:rustc_codegen_cranelift']
+ llvm = ['dep:rustc_codegen_llvm']
+ llvm_enzyme = ['rustc_builtin_macros/llvm_enzyme', 'rustc_codegen_llvm/llvm_enzyme']
+ llvm_offload = ['rustc_codegen_llvm/llvm_offload']
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_interface/src/passes.rs rustc-1.98.1-src/compiler/rustc_interface/src/passes.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_interface/src/passes.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_interface/src/passes.rs	2026-12-28 05:45:48.551955530 +0000
+@@ -280,7 +280,12 @@
+         feature_err(sess, sym::export_stable, DUMMY_SP, "`sdylib` crate type is unstable").emit();
+     }
+ 
+-    if is_proc_macro_crate && !sess.panic_strategy().unwinds() {
++    // On AROS a proc macro crate is a program of its own: if it panics that
++    // program ends, and the compiler reports the macro as having panicked.
++    if is_proc_macro_crate
++        && !sess.panic_strategy().unwinds()
++        && sess.target.os != rustc_target::spec::Os::Aros
++    {
+         sess.dcx().emit_warn(diagnostics::ProcMacroCratePanicAbort);
+     }
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_interface/src/util.rs rustc-1.98.1-src/compiler/rustc_interface/src/util.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_interface/src/util.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_interface/src/util.rs	2026-12-28 04:33:54.784059306 +0000
+@@ -146,10 +146,28 @@
+     // the parallel compiler, in particular to ensure there is no accidental
+     // sharing of data between the main thread and the compilation thread
+     // (which might cause problems for the parallel compiler).
++    //
++    // On AROS only the task the program was started on can end the program:
++    // a fatal error raised on another task would leave it waiting. The
++    // compiler runs on that task there, on the stack rustc asks the system
++    // for (`__stack` in rustc's `main.rs`).
++    #[cfg(target_os = "aros")]
++    {
++        let _ = thread_stack_size;
++        return rustc_span::create_session_globals_then(
++            edition,
++            extra_symbols,
++            Some(sm_inputs),
++            || f(CurrentGcx::new(), Proxy::new()),
++        );
++    }
++
++    #[cfg(not(target_os = "aros"))]
+     let builder = thread::Builder::new().name("rustc".to_string()).stack_size(thread_stack_size);
+ 
+     // We build the session globals and run `f` on the spawned thread, because
+     // `SessionGlobals` does not impl `Send` in the non-parallel compiler.
++    #[cfg(not(target_os = "aros"))]
+     thread::scope(|s| {
+         // `unwrap` is ok here because `spawn_scoped` only panics if the thread
+         // name contains null bytes.
+@@ -350,6 +368,8 @@
+             "dummy" => || Box::new(DummyCodegenBackend { target_config_override: None }),
+             #[cfg(feature = "llvm")]
+             "llvm" => rustc_codegen_llvm::LlvmCodegenBackend::new,
++            #[cfg(feature = "cranelift")]
++            "cranelift" => rustc_codegen_cranelift::__rustc_codegen_backend,
+             backend_name => get_codegen_sysroot(early_dcx, sysroot, backend_name),
+         }
+     });
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_metadata/src/creader.rs rustc-1.98.1-src/compiler/rustc_metadata/src/creader.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_metadata/src/creader.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_metadata/src/creader.rs	2026-12-28 05:23:39.785002527 +0000
+@@ -650,7 +650,11 @@
+                 None => (&source, &crate_root),
+             };
+             let dlsym_dylib = dlsym_source.dylib.as_ref().expect("no dylib for a proc-macro crate");
+-            Some(self.dlsym_proc_macros(dlsym_dylib, dlsym_root.stable_crate_id())?)
++            Some(self.dlsym_proc_macros(
++                dlsym_dylib,
++                dlsym_root.stable_crate_id(),
++                dlsym_root.proc_macro_count(),
++            )?)
+         } else {
+             None
+         };
+@@ -947,7 +951,15 @@
+         &self,
+         path: &Path,
+         stable_crate_id: StableCrateId,
++        count: usize,
+     ) -> Result<&'static [ProcMacroClient], CrateError> {
++        // AROS cannot load dynamic libraries: a proc macro crate is a program
++        // there, which is run when one of its macros is first expanded.
++        if cfg!(target_os = "aros") {
++            let _ = stable_crate_id;
++            return Ok(rustc_expand::proc_macro::remote_proc_macros(path, count));
++        }
++        let _ = count;
+         Ok(crate::host_dylib::dlsym_proc_macros(path, stable_crate_id)?)
+     }
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_metadata/src/rmeta/decoder.rs rustc-1.98.1-src/compiler/rustc_metadata/src/rmeta/decoder.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_metadata/src/rmeta/decoder.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_metadata/src/rmeta/decoder.rs	2026-12-28 05:23:39.783940827 +0000
+@@ -947,6 +947,10 @@
+         self.proc_macro_data.is_some()
+     }
+ 
++    pub(crate) fn proc_macro_count(&self) -> usize {
++        self.proc_macro_data.as_ref().map_or(0, |data| data.macros.num_elems)
++    }
++
+     pub(crate) fn name(&self) -> Symbol {
+         self.header.name
+     }
+@@ -986,7 +990,11 @@
+         bug!("missing `{descr}` for {:?}", self.local_def_id(id))
+     }
+ 
+-    fn raw_proc_macro(&self, tcx: TyCtxt<'_>, id: DefIndex) -> (ProcMacroClient, ProcMacroKind) {
++    fn raw_proc_macro(
++        &self,
++        tcx: TyCtxt<'_>,
++        id: DefIndex,
++    ) -> (usize, ProcMacroClient, ProcMacroKind) {
+         // DefIndex's in root.proc_macro_data have a one-to-one correspondence
+         // with items in 'raw_proc_macros'.
+         let (pos, (_id, kind)) = self
+@@ -999,7 +1007,7 @@
+             .enumerate()
+             .find(|(_pos, (i, _))| *i == id)
+             .unwrap();
+-        (self.raw_proc_macros.unwrap()[pos], kind.decode((self, tcx)))
++        (pos, self.raw_proc_macros.unwrap()[pos], kind.decode((self, tcx)))
+     }
+ 
+     fn opt_item_name(&self, item_index: DefIndex) -> Option<Symbol> {
+@@ -1057,21 +1065,32 @@
+     }
+ 
+     fn load_proc_macro<'tcx>(&self, tcx: TyCtxt<'tcx>, id: DefIndex) -> SyntaxExtension {
+-        let (name, kind, helper_attrs) = match self.raw_proc_macro(tcx, id) {
++        let (pos, client, kind) = self.raw_proc_macro(tcx, id);
++        // Set on a host where a proc macro crate is a program of its own.
++        let remote = rustc_expand::proc_macro::remote_proc_macro(self.raw_proc_macros.unwrap(), pos);
++        let (name, kind, helper_attrs) = match (client, kind) {
+             (client, ProcMacroKind::CustomDerive { trait_name, attributes }) => {
+                 let helper_attrs =
+                     attributes.into_iter().map(|attr| Symbol::intern(&attr)).collect();
+                 (
+                     trait_name,
+-                    SyntaxExtensionKind::Derive(Arc::new(DeriveProcMacro { client })),
++                    SyntaxExtensionKind::Derive(Arc::new(DeriveProcMacro { client, remote })),
+                     helper_attrs,
+                 )
+             }
+             (client, ProcMacroKind::Attr { name }) => {
+-                (name, SyntaxExtensionKind::Attr(Arc::new(AttrProcMacro { client })), Vec::new())
++                (
++                    name,
++                    SyntaxExtensionKind::Attr(Arc::new(AttrProcMacro { client, remote })),
++                    Vec::new(),
++                )
+             }
+             (client, ProcMacroKind::Bang { name }) => {
+-                (name, SyntaxExtensionKind::Bang(Arc::new(BangProcMacro { client })), Vec::new())
++                (
++                    name,
++                    SyntaxExtensionKind::Bang(Arc::new(BangProcMacro { client, remote })),
++                    Vec::new(),
++                )
+             }
+         };
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_session/src/filesearch.rs rustc-1.98.1-src/compiler/rustc_session/src/filesearch.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_session/src/filesearch.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_session/src/filesearch.rs	2026-12-30 15:40:00.000000000 +0000
+@@ -57,7 +57,14 @@
+     sysroot.join(rustlib_path).join("bin")
+ }
+ 
+-#[cfg(unix)]
++// An AROS-hosted rustc is one statically linked program in `$sysroot/bin`.
++#[cfg(target_os = "aros")]
++fn current_dll_path() -> Result<PathBuf, String> {
++    let exe = env::current_exe().map_err(|e| e.to_string())?;
++    try_canonicalize(&exe).map_err(|e| e.to_string())
++}
++
++#[cfg(all(unix, not(target_os = "aros")))]
+ fn current_dll_path() -> Result<PathBuf, String> {
+     use std::sync::OnceLock;
+ 
+@@ -86,6 +93,14 @@
+                 };
+                 let bytes = CStr::from_ptr(fname_ptr).to_bytes();
+                 let os = OsStr::from_bytes(bytes);
++                // With the driver linked into rustc itself this is the name
++                // rustc was started by, which is no path when it was found
++                // through PATH.
++                if !Path::new(os).is_absolute() {
++                    if let Ok(exe) = env::current_exe() {
++                        return try_canonicalize(&exe).map_err(|e| e.to_string());
++                    }
++                }
+                 try_canonicalize(Path::new(os)).map_err(|e| e.to_string())
+             }
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_session/src/output.rs rustc-1.98.1-src/compiler/rustc_session/src/output.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_session/src/output.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/compiler/rustc_session/src/output.rs	2026-12-28 05:22:21.327840697 +0000
+@@ -122,6 +122,11 @@
+ 
+ /// Checks if target supports crate_type as output
+ pub fn invalid_output_for_target(sess: &Session, crate_type: CrateType) -> bool {
++    // AROS has no dynamic libraries. A proc macro crate is built as a program
++    // there, which the compiler runs and talks to over pipes.
++    if crate_type == CrateType::ProcMacro && sess.target.os == rustc_target::spec::Os::Aros {
++        return false;
++    }
+     if let CrateType::Cdylib | CrateType::Dylib | CrateType::ProcMacro = crate_type {
+         if !sess.target.dynamic_linking {
+             return true;
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/base/aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/base/aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/base/aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/base/aros.rs	2026-09-14 12:06:24.413770265 +0000
-@@ -0,0 +1,43 @@
-+use crate::spec::{Cc, LinkerFlavor, Lld, Os, PanicStrategy, RelocModel, TargetOptions, cvs};
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/base/aros.rs	2026-12-28 05:35:55.815165635 +0000
+@@ -0,0 +1,63 @@
++use crate::spec::{
++    Cc, LinkerFlavor, Lld, Os, PanicStrategy, RelocModel, StaticCow, TargetOptions, cvs,
++};
 +
 +/// Shared options for the AROS targets.
 +///
@@ -18,6 +1083,9 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +        linker_flavor: LinkerFlavor::Gnu(Cc::Yes, Lld::No),
 +        dynamic_linking: false,
 +        executables: true,
++        // A proc macro crate is linked as a program (it runs as a process
++        // of its own): there are no exports to limit.
++        limit_rdylib_exports: false,
 +        relocation_model: RelocModel::Static,
 +        position_independent_executables: false,
 +        static_position_independent_executables: false,
@@ -35,6 +1103,10 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +        // The AROS driver adds the C library, start-up code and system
 +        // link libraries; do not suppress them with -nodefaultlibs.
 +        no_default_libraries: false,
++        // The loader allocates every section of a program separately and
++        // nothing is garbage collected at link time (see below): a section
++        // for each function and each datum only costs time and memory.
++        function_sections: false,
 +        // collect-aros performs a relocatable link (ld -r), which has no
 +        // entry point for --gc-sections to anchor on; undo the flag rustc
 +        // adds by default.
@@ -43,6 +1115,17 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +            &["-Wl,--no-gc-sections"],
 +        ),
 +        ..Default::default()
++    }
++}
++
++/// The C driver programs are linked with. A cross compiler uses the
++/// `<cpu>-aros-cc` wrapper the AROS build installs beside it; on AROS itself
++/// it is the system's C compiler.
++pub(crate) fn linker(cpu: &str) -> StaticCow<str> {
++    if cfg!(target_os = "aros") {
++        format!("{cpu}-aros-gcc").into()
++    } else {
++        format!("{cpu}-aros-cc").into()
 +    }
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/base/mod.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/base/mod.rs
@@ -84,7 +1167,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
          Dragonfly = "dragonfly",
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/aarch64_unknown_aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/aarch64_unknown_aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/aarch64_unknown_aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/aarch64_unknown_aros.rs	2026-09-14 11:37:43.274011191 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/aarch64_unknown_aros.rs	2026-12-28 03:59:31.613632774 +0000
 @@ -0,0 +1,25 @@
 +use crate::spec::{Arch, CodeModel, StackProbeType, Target, TargetMetadata, base};
 +
@@ -95,7 +1178,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    base.stack_probes = StackProbeType::Inline;
 +    // AROS aarch64 user space is built with -mcmodel=large -fno-pic -fno-pie.
 +    base.code_model = Some(CodeModel::Large);
-+    base.linker = Some("aarch64-aros-cc".into());
++    base.linker = Some(base::aros::linker("aarch64"));
 +
 +    Target {
 +        llvm_target: "aarch64-unknown-none".into(),
@@ -113,7 +1196,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/arm_unknown_aros_eabihf.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/arm_unknown_aros_eabihf.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/arm_unknown_aros_eabihf.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/arm_unknown_aros_eabihf.rs	2026-09-14 11:37:43.274727691 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/arm_unknown_aros_eabihf.rs	2026-12-28 03:59:31.614181274 +0000
 @@ -0,0 +1,27 @@
 +use crate::spec::{Arch, CfgAbi, FloatAbi, Target, TargetMetadata, base};
 +
@@ -126,7 +1209,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    base.llvm_floatabi = Some(FloatAbi::Hard);
 +    base.features = "+strict-align,+v6,+vfp2,-d32,-thumb-mode".into();
 +    base.max_atomic_width = Some(64);
-+    base.linker = Some("arm-aros-cc".into());
++    base.linker = Some(base::aros::linker("arm"));
 +
 +    Target {
 +        llvm_target: "armv6-unknown-none-eabihf".into(),
@@ -144,7 +1227,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/i686_unknown_aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/i686_unknown_aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/i686_unknown_aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/i686_unknown_aros.rs	2026-09-14 11:37:43.273327591 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/i686_unknown_aros.rs	2026-12-28 03:59:31.614280974 +0000
 @@ -0,0 +1,27 @@
 +use crate::spec::{Arch, Cc, LinkerFlavor, Lld, StackProbeType, Target, TargetMetadata, base};
 +
@@ -154,7 +1237,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    base.cpu = "i486".into();
 +    base.max_atomic_width = Some(32);
 +    base.stack_probes = StackProbeType::Inline;
-+    base.linker = Some("i386-aros-cc".into());
++    base.linker = Some(base::aros::linker("i386"));
 +    base.add_pre_link_args(LinkerFlavor::Gnu(Cc::Yes, Lld::No), &["-m32"]);
 +
 +    Target {
@@ -175,7 +1258,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/m68k_unknown_aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/m68k_unknown_aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/m68k_unknown_aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/m68k_unknown_aros.rs	2026-09-14 11:37:43.276223891 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/m68k_unknown_aros.rs	2026-12-28 03:59:31.613877174 +0000
 @@ -0,0 +1,25 @@
 +use crate::spec::{Arch, Endian, LinkSelfContainedDefault, Target, TargetMetadata, base};
 +
@@ -186,7 +1269,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    base.max_atomic_width = Some(32);
 +    base.endian = Endian::Big;
 +    base.link_self_contained = LinkSelfContainedDefault::False;
-+    base.linker = Some("m68k-aros-cc".into());
++    base.linker = Some(base::aros::linker("m68k"));
 +
 +    Target {
 +        llvm_target: "m68k-unknown-none-elf".into(),
@@ -204,7 +1287,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/powerpc_unknown_aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/powerpc_unknown_aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/powerpc_unknown_aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/powerpc_unknown_aros.rs	2026-09-14 11:37:43.276935691 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/powerpc_unknown_aros.rs	2026-12-28 03:59:31.613971374 +0000
 @@ -0,0 +1,24 @@
 +use crate::spec::{Arch, Cc, Endian, LinkerFlavor, Lld, StackProbeType, Target, TargetMetadata, base};
 +
@@ -213,7 +1296,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    base.endian = Endian::Big;
 +    base.max_atomic_width = Some(32);
 +    base.stack_probes = StackProbeType::Inline;
-+    base.linker = Some("ppc-aros-cc".into());
++    base.linker = Some(base::aros::linker("ppc"));
 +    base.add_pre_link_args(LinkerFlavor::Gnu(Cc::Yes, Lld::No), &["-m32"]);
 +
 +    Target {
@@ -232,7 +1315,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/riscv64gc_unknown_aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/riscv64gc_unknown_aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/riscv64gc_unknown_aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/riscv64gc_unknown_aros.rs	2026-09-14 11:37:43.275508191 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/riscv64gc_unknown_aros.rs	2026-12-28 03:59:31.613757574 +0000
 @@ -0,0 +1,33 @@
 +use std::borrow::Cow;
 +
@@ -251,7 +1334,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    base.llvm_abiname = LlvmAbi::Lp64d;
 +    base.max_atomic_width = Some(64);
 +    base.supported_split_debuginfo = Cow::Borrowed(&[SplitDebuginfo::Off]);
-+    base.linker = Some("riscv64-aros-cc".into());
++    base.linker = Some(base::aros::linker("riscv64"));
 +
 +    Target {
 +        llvm_target: "riscv64-unknown-none-elf".into(),
@@ -269,7 +1352,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/x86_64_unknown_aros.rs rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/x86_64_unknown_aros.rs
 --- rustc-1.98.1-src.orig/compiler/rustc_target/src/spec/targets/x86_64_unknown_aros.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/x86_64_unknown_aros.rs	2026-09-14 11:37:43.272567391 +0000
++++ rustc-1.98.1-src/compiler/rustc_target/src/spec/targets/x86_64_unknown_aros.rs	2026-12-28 03:59:31.614085774 +0000
 @@ -0,0 +1,30 @@
 +use crate::spec::{
 +    Arch, Cc, CodeModel, LinkerFlavor, Lld, StackProbeType, Target, TargetMetadata, base,
@@ -283,7 +1366,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    // AROS x86-64 user space is built with -mcmodel=large: programs may be
 +    // loaded anywhere in the address space.
 +    base.code_model = Some(CodeModel::Large);
-+    base.linker = Some("x86_64-aros-cc".into());
++    base.linker = Some(base::aros::linker("x86_64"));
 +    base.add_pre_link_args(LinkerFlavor::Gnu(Cc::Yes, Lld::No), &["-m64"]);
 +
 +    Target {
@@ -338,6 +1421,227 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
      any(
          all(target_family = "windows", target_env = "gnu"),
          target_os = "psp",
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/proc_macro/src/bridge/client.rs rustc-1.98.1-src/library/proc_macro/src/bridge/client.rs
+--- rustc-1.98.1-src.orig/library/proc_macro/src/bridge/client.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/library/proc_macro/src/bridge/client.rs	2026-12-28 05:22:21.327002197 +0000
+@@ -7,7 +7,7 @@
+ 
+ use crate::bridge::{
+     ApiTags, BridgeConfig, Buffer, Decode, Diagnostic, Encode, ExpnGlobals, Literal, PanicMessage,
+-    TokenTree, closure, handle,
++    TokenTree, closure, handle, remote,
+ };
+ 
+ pub(crate) struct TokenStream {
+@@ -297,3 +297,42 @@
+         }
+     }
+ }
++
++/// Serves the macros of a proc macro crate that was built as a program of
++/// its own (see [`remote`]), until the server closes the program's standard
++/// input. Returns the program's exit code.
++pub fn run_remote(macros: &[Client]) -> i32 {
++    let mut input = std::io::stdin().lock();
++    let mut output = std::io::stdout().lock();
++    loop {
++        let Ok((tag, data)) = remote::read_message(&mut input) else {
++            return 0;
++        };
++        if tag != remote::RUN || data.len() < 5 {
++            return 1;
++        }
++        let index = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
++        let Some(client) = macros.get(index) else {
++            return 1;
++        };
++        let result = {
++            let mut dispatch = |request: Buffer| -> Buffer {
++                let reply = remote::write_message(&mut output, remote::REQUEST, &request)
++                    .and_then(|()| remote::read_message(&mut input));
++                match reply {
++                    Ok((remote::REPLY, data)) => Buffer::from(data),
++                    // The server is gone: there is nobody left to expand for.
++                    _ => std::process::exit(1),
++                }
++            };
++            (client.run)(BridgeConfig {
++                input: Buffer::from(data[5..].to_vec()),
++                dispatch: (&mut dispatch).into(),
++                force_show_panics: data[4] != 0,
++            })
++        };
++        if remote::write_message(&mut output, remote::RESULT, &result).is_err() {
++            return 1;
++        }
++    }
++}
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/proc_macro/src/bridge/mod.rs rustc-1.98.1-src/library/proc_macro/src/bridge/mod.rs
+--- rustc-1.98.1-src.orig/library/proc_macro/src/bridge/mod.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/library/proc_macro/src/bridge/mod.rs	2026-12-28 05:22:21.325552597 +0000
+@@ -104,6 +104,8 @@
+ #[allow(unsafe_code)]
+ mod selfless_reify;
+ #[forbid(unsafe_code)]
++pub mod remote;
++#[forbid(unsafe_code)]
+ pub mod server;
+ #[allow(unsafe_code)]
+ mod symbol;
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/proc_macro/src/bridge/remote.rs rustc-1.98.1-src/library/proc_macro/src/bridge/remote.rs
+--- rustc-1.98.1-src.orig/library/proc_macro/src/bridge/remote.rs	1970-01-01 00:00:00.000000000 +0000
++++ rustc-1.98.1-src/library/proc_macro/src/bridge/remote.rs	2026-12-28 05:22:21.291529597 +0000
+@@ -0,0 +1,38 @@
++//! Messages between a server and a proc macro crate that runs as a program
++//! of its own, for hosts that cannot load dynamic libraries (AROS).
++//!
++//! A message is a tag byte, the length of its data as a little-endian `u32`
++//! and the data. The server starts a macro with `RUN`: the index of the
++//! macro in the crate as a little-endian `u32`, a byte that is non-zero to
++//! always show panics, then the input. The client answers with any number of
++//! `REQUEST`s, each of which the server answers with a `REPLY`, and then
++//! with `RESULT`. The client reads the messages on its standard input and
++//! writes them to its standard output, and serves macros until its standard
++//! input ends.
++
++use std::io::{self, Read, Write};
++
++pub const RUN: u8 = b'R';
++pub const REQUEST: u8 = b'q';
++pub const REPLY: u8 = b'p';
++pub const RESULT: u8 = b'f';
++
++pub fn write_message(w: &mut dyn Write, tag: u8, data: &[u8]) -> io::Result<()> {
++    let len = u32::try_from(data.len())
++        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too long"))?;
++    let mut message = Vec::with_capacity(5 + data.len());
++    message.push(tag);
++    message.extend_from_slice(&len.to_le_bytes());
++    message.extend_from_slice(data);
++    w.write_all(&message)?;
++    w.flush()
++}
++
++pub fn read_message(r: &mut dyn Read) -> io::Result<(u8, Vec<u8>)> {
++    let mut head = [0u8; 5];
++    r.read_exact(&mut head)?;
++    let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
++    let mut data = vec![0; len];
++    r.read_exact(&mut data)?;
++    Ok((head[0], data))
++}
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/proc_macro/src/bridge/server.rs rustc-1.98.1-src/library/proc_macro/src/bridge/server.rs
+--- rustc-1.98.1-src.orig/library/proc_macro/src/bridge/server.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/library/proc_macro/src/bridge/server.rs	2026-12-28 05:23:39.772523827 +0000
+@@ -1,7 +1,8 @@
+ //! Server-side traits.
+ 
+-use std::cell::Cell;
++use std::cell::{Cell, RefCell};
+ use std::hash::Hash;
++use std::io;
+ use std::ops::{Bound, Range};
+ use std::sync::atomic::AtomicU32;
+ use std::sync::mpsc;
+@@ -9,7 +10,7 @@
+ 
+ use crate::bridge::{
+     ApiTags, BridgeConfig, Buffer, Decode, Diagnostic, Encode, ExpnGlobals, Literal, Mark, Marked,
+-    PanicMessage, TokenTree, client, handle,
++    PanicMessage, TokenTree, client, handle, remote,
+ };
+ 
+ pub(super) struct HandleStore<S: Server> {
+@@ -222,6 +223,89 @@
+     }
+ }
+ 
++/// A proc macro crate that runs as a program of its own (see [`remote`]).
++pub trait RemoteClient {
++    /// Sends the client a message.
++    fn send(&mut self, tag: u8, data: &[u8]) -> io::Result<()>;
++    /// Waits for the client's next message.
++    fn receive(&mut self) -> io::Result<(u8, Vec<u8>)>;
++}
++
++/// Runs macro `index` of the crate behind `client`, in place of a client in
++/// the server's own address space.
++pub struct Remote {
++    pub client: RefCell<Box<dyn RemoteClient>>,
++    pub index: u32,
++}
++
++/// Runs a macro in the server's address space, or the macro of `remote` if
++/// that is given.
++pub struct MaybeRemote {
++    pub local: MaybeCrossThread,
++    pub remote: Option<Remote>,
++}
++
++impl ExecutionStrategy for MaybeRemote {
++    fn run_bridge_and_client(
++        &self,
++        dispatcher: &mut Dispatcher<impl Server>,
++        input: Buffer,
++        run_client: extern "C" fn(BridgeConfig<'_>) -> Buffer,
++        force_show_panics: bool,
++    ) -> Buffer {
++        match &self.remote {
++            Some(remote) => {
++                remote.run_bridge_and_client(dispatcher, input, run_client, force_show_panics)
++            }
++            None => {
++                self.local.run_bridge_and_client(dispatcher, input, run_client, force_show_panics)
++            }
++        }
++    }
++}
++
++impl ExecutionStrategy for Remote {
++    fn run_bridge_and_client(
++        &self,
++        dispatcher: &mut Dispatcher<impl Server>,
++        input: Buffer,
++        _run_client: extern "C" fn(BridgeConfig<'_>) -> Buffer,
++        force_show_panics: bool,
++    ) -> Buffer {
++        let mut client = self.client.borrow_mut();
++        let mut run = || -> io::Result<Buffer> {
++            let mut start = Vec::with_capacity(5 + input.len());
++            start.extend_from_slice(&self.index.to_le_bytes());
++            start.push(force_show_panics as u8);
++            start.extend_from_slice(&input);
++            client.send(remote::RUN, &start)?;
++            loop {
++                let (tag, data) = client.receive()?;
++                match tag {
++                    remote::REQUEST => {
++                        let reply = dispatcher.dispatch(Buffer::from(data));
++                        client.send(remote::REPLY, &reply)?;
++                    }
++                    remote::RESULT => return Ok(Buffer::from(data)),
++                    _ => {
++                        return Err(io::Error::new(
++                            io::ErrorKind::InvalidData,
++                            "unexpected message from the proc macro",
++                        ));
++                    }
++                }
++            }
++        };
++        run().unwrap_or_else(|e| {
++            // What a client that panicked would have answered.
++            let mut buf = Buffer::new();
++            Err::<(), _>(PanicMessage::String(format!("the proc macro's process failed: {e}")))
++                .encode(&mut buf, &mut ());
++            buf
++        })
++    }
++}
++
+ /// A message pipe used for communicating between server and client threads.
+ struct MessagePipe<T> {
+     tx: mpsc::SyncSender<T>,
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/build.rs rustc-1.98.1-src/library/std/build.rs
 --- rustc-1.98.1-src.orig/library/std/build.rs	2026-09-01 06:56:03.000000000 +0000
 +++ rustc-1.98.1-src/library/std/build.rs	2026-09-14 11:39:18.536567865 +0000
@@ -942,10 +2246,182 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
      #[cfg_attr(target_os = "aix", link_name = "_Errno")]
      // SAFETY: this will always return the same pointer on a given thread.
      #[unsafe(ffi_const)]
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/pal/unix/aros.rs rustc-1.98.1-src/library/std/src/sys/pal/unix/aros.rs
+--- rustc-1.98.1-src.orig/library/std/src/sys/pal/unix/aros.rs	1970-01-01 00:00:00.000000000 +0000
++++ rustc-1.98.1-src/library/std/src/sys/pal/unix/aros.rs	2026-12-28 03:57:09.191113807 +0000
+@@ -0,0 +1,148 @@
++//! dos.library queries std needs on AROS: the command path of the shell the
++//! program was started from, and the path of the program file.
++//!
++//! The calls go through the library's jump table with the base as the last
++//! argument, which is the AROS library ABI of x86_64 and riscv64. The other
++//! CPUs pass arguments in m68k registers; there the queries have no answer
++//! and the callers fall back.
++
++use crate::ffi::OsString;
++use crate::path::PathBuf;
++
++#[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
++mod imp {
++    use crate::ffi::{CStr, OsStr, OsString, c_char, c_void};
++    use crate::os::unix::ffi::OsStrExt;
++
++    unsafe extern "C" {
++        /// dos.library's base, set up by the C start-up code.
++        static DOSBase: *mut c_void;
++    }
++
++    /// The start of dos.library's `struct CommandLineInterface`.
++    #[repr(C)]
++    struct Cli {
++        cli_result2: i32,
++        cli_set_name: *mut c_void,
++        cli_command_dir: *mut PathNode,
++    }
++
++    /// An entry of the command path: the next entry and a lock on the
++    /// directory. BPTRs are plain pointers on these CPUs.
++    #[repr(C)]
++    struct PathNode {
++        next: *mut PathNode,
++        lock: *mut c_void,
++    }
++
++    unsafe fn vector(lvo: isize) -> *const c_void {
++        unsafe { *(DOSBase as *const *const c_void).offset(-lvo) }
++    }
++
++    fn name_from_lock(lock: *mut c_void) -> Option<OsString> {
++        let mut buf = [0u8; 1024];
++        // NameFromLock(), LVO 67
++        let ok = unsafe {
++            let f: unsafe extern "C" fn(*mut c_void, *mut c_char, i32, *mut c_void) -> i16 =
++                crate::mem::transmute(vector(67));
++            f(lock, buf.as_mut_ptr() as *mut c_char, buf.len() as i32, DOSBase)
++        };
++        if ok == 0 {
++            return None;
++        }
++        let name = CStr::from_bytes_until_nul(&buf).ok()?;
++        Some(OsStr::from_bytes(name.to_bytes()).to_os_string())
++    }
++
++    /// `None` if the calling task has no shell.
++    pub fn command_dirs() -> Option<Vec<OsString>> {
++        let mut dirs = Vec::new();
++        unsafe {
++            if DOSBase.is_null() {
++                return None;
++            }
++            // Cli(), LVO 82
++            let f: unsafe extern "C" fn(*mut c_void) -> *mut Cli =
++                crate::mem::transmute(vector(82));
++            let cli = f(DOSBase);
++            if cli.is_null() {
++                return None;
++            }
++            let mut node = (*cli).cli_command_dir;
++            while !node.is_null() {
++                if let Some(name) = name_from_lock((*node).lock) {
++                    dirs.push(name);
++                }
++                node = (*node).next;
++            }
++        }
++        Some(dirs)
++    }
++
++    pub fn program_path() -> Option<OsString> {
++        unsafe {
++            if DOSBase.is_null() {
++                return None;
++            }
++            // GetProgramDir(), LVO 100
++            let f: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
++                crate::mem::transmute(vector(100));
++            let dir = f(DOSBase);
++            if dir.is_null() {
++                return None;
++            }
++            let mut path = name_from_lock(dir)?.into_encoded_bytes();
++
++            let mut buf = [0u8; 1024];
++            // GetProgramName(), LVO 96
++            let f: unsafe extern "C" fn(*mut c_char, i32, *mut c_void) -> i16 =
++                crate::mem::transmute(vector(96));
++            if f(buf.as_mut_ptr() as *mut c_char, buf.len() as i32, DOSBase) == 0 {
++                return None;
++            }
++            let name = CStr::from_bytes_until_nul(&buf).ok()?.to_bytes();
++            // The name is the command as it was given, with any path.
++            let file = name.rsplit(|&b| b == b'/' || b == b':').next()?;
++            if file.is_empty() {
++                return None;
++            }
++            if !matches!(path.last(), Some(b':') | Some(b'/')) {
++                path.push(b'/');
++            }
++            path.extend_from_slice(file);
++            Some(OsStr::from_bytes(&path).to_os_string())
++        }
++    }
++}
++
++#[cfg(not(any(target_arch = "x86_64", target_arch = "riscv64")))]
++mod imp {
++    use crate::ffi::OsString;
++
++    pub fn command_dirs() -> Option<Vec<OsString>> {
++        None
++    }
++
++    pub fn program_path() -> Option<OsString> {
++        None
++    }
++}
++
++static COMMAND_DIRS: crate::sync::OnceLock<Option<Vec<OsString>>> = crate::sync::OnceLock::new();
++
++/// The directories of the command path of the shell the program was started
++/// from. Only the program's first task has that shell, so the path is read
++/// once, when the runtime starts or on the first call.
++pub fn command_dirs() -> &'static [OsString] {
++    COMMAND_DIRS.get_or_init(imp::command_dirs).as_deref().unwrap_or(&[])
++}
++
++/// Whether the program was started from a shell.
++pub fn started_from_shell() -> bool {
++    COMMAND_DIRS.get_or_init(imp::command_dirs).is_some()
++}
++
++/// The full path of the program file, if dos.library knows it.
++pub fn program_path() -> Option<PathBuf> {
++    imp::program_path().map(PathBuf::from)
++}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/pal/unix/mod.rs rustc-1.98.1-src/library/std/src/sys/pal/unix/mod.rs
 --- rustc-1.98.1-src.orig/library/std/src/sys/pal/unix/mod.rs	2026-09-01 06:56:03.000000000 +0000
-+++ rustc-1.98.1-src/library/std/src/sys/pal/unix/mod.rs	2026-09-14 11:47:36.282753402 +0000
-@@ -85,6 +85,7 @@
++++ rustc-1.98.1-src/library/std/src/sys/pal/unix/mod.rs	2026-12-28 03:57:09.191613607 +0000
+@@ -2,6 +2,8 @@
+ 
+ use crate::io;
+ 
++#[cfg(target_os = "aros")]
++pub mod aros;
+ pub mod conf;
+ #[cfg(target_os = "fuchsia")]
+ pub mod fuchsia;
+@@ -26,6 +28,10 @@
+     // resources opened later, we reopen standards streams when they are closed.
+     sanitize_standard_fds();
+ 
++    // Only the program's first task has the shell's command path.
++    #[cfg(target_os = "aros")]
++    let _ = aros::command_dirs();
++
+     // By default, some platforms will send a *signal* when an EPIPE error
+     // would otherwise be delivered. This runtime doesn't install a SIGPIPE
+     // handler, causing it to kill the program, which isn't exactly what we
+@@ -85,6 +91,7 @@
              target_os = "horizon",
              target_os = "vita",
              target_os = "rtems",
@@ -953,6 +2429,20 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
              // The poll on Darwin doesn't set POLLNVAL for closed fds.
              target_vendor = "apple",
          )))]
+@@ -298,6 +305,13 @@
+ // does not use C stdio, even a buggy libc::abort() is, in fact, safe.
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ pub fn abort_internal() -> ! {
++    // The AROS C library's abort() puts up a requester and waits for it to be
++    // answered. A program started from a shell has said what went wrong on
++    // its standard error and must end, with the failure as its return code.
++    #[cfg(target_os = "aros")]
++    if aros::started_from_shell() {
++        unsafe { libc::_exit(20) }
++    }
+     unsafe { libc::abort() }
+ }
+ 
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/pal/unix/sync/condvar.rs rustc-1.98.1-src/library/std/src/sys/pal/unix/sync/condvar.rs
 --- rustc-1.98.1-src.orig/library/std/src/sys/pal/unix/sync/condvar.rs	2026-09-01 06:56:03.000000000 +0000
 +++ rustc-1.98.1-src/library/std/src/sys/pal/unix/sync/condvar.rs	2026-09-14 11:47:36.283819402 +0000
@@ -1035,15 +2525,111 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
          path.has_root() && path.prefix().is_some()
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/paths/unix.rs rustc-1.98.1-src/library/std/src/sys/paths/unix.rs
 --- rustc-1.98.1-src.orig/library/std/src/sys/paths/unix.rs	2026-09-01 06:56:03.000000000 +0000
-+++ rustc-1.98.1-src/library/std/src/sys/paths/unix.rs	2026-09-14 11:47:36.286722102 +0000
-@@ -342,6 +342,16 @@
++++ rustc-1.98.1-src/library/std/src/sys/paths/unix.rs	2026-12-28 04:33:54.782680106 +0000
+@@ -13,6 +13,57 @@
+ 
+ const PATH_SEPARATOR: u8 = b':';
+ 
++// AROS paths name their volume with a colon, the separator of path lists. A
++// list such as `PATH` is in the form the AROS C library gives it, which C
++// programs look their commands up in: `/Volume/directory` for
++// `Volume:directory`. The paths are converted on the way in and out.
++#[cfg(target_os = "aros")]
++fn aros_path_from_list(part: &[u8]) -> PathBuf {
++    let Some(rest) = part.strip_prefix(b"/") else {
++        return PathBuf::from(OsStr::from_bytes(part));
++    };
++    let (volume, rest) = match rest.iter().position(|&b| b == b'/') {
++        Some(i) => (&rest[..i], &rest[i + 1..]),
++        None => (rest, &rest[rest.len()..]),
++    };
++    let mut path = Vec::with_capacity(part.len());
++    path.extend_from_slice(volume);
++    path.push(b':');
++    path.extend_from_slice(rest);
++    PathBuf::from(OsString::from_vec(path))
++}
++
++#[cfg(target_os = "aros")]
++fn aros_path_to_list(path: &[u8], joined: &mut Vec<u8>) -> Result<(), JoinPathsError> {
++    match path.iter().position(|&b| b == b':') {
++        // `:directory` is relative to the root of the current volume.
++        Some(0) => Err(JoinPathsError),
++        Some(i) => {
++            let (volume, rest) = (&path[..i], &path[i + 1..]);
++            if rest.contains(&b':') {
++                return Err(JoinPathsError);
++            }
++            joined.push(b'/');
++            joined.extend_from_slice(volume);
++            if !rest.is_empty() {
++                joined.push(b'/');
++                joined.extend_from_slice(rest);
++            }
++            Ok(())
++        }
++        None => {
++            // A leading slash is the parent directory.
++            let mut rest = path;
++            while let Some(r) = rest.strip_prefix(b"/") {
++                joined.extend_from_slice(b"../");
++                rest = r;
++            }
++            joined.extend_from_slice(rest);
++            Ok(())
++        }
++    }
++}
++
+ #[cfg(target_os = "espidf")]
+ pub fn getcwd() -> io::Result<PathBuf> {
+     Ok(PathBuf::from("/"))
+@@ -69,9 +120,14 @@
+         b == PATH_SEPARATOR
+     }
+ 
++    #[cfg(not(target_os = "aros"))]
+     fn into_pathbuf(part: &[u8]) -> PathBuf {
+         PathBuf::from(OsStr::from_bytes(part))
+     }
++    #[cfg(target_os = "aros")]
++    fn into_pathbuf(part: &[u8]) -> PathBuf {
++        aros_path_from_list(part)
++    }
+ 
+     unparsed.as_bytes().split(is_separator).map(into_pathbuf)
+ }
+@@ -91,10 +147,15 @@
+         if i > 0 {
+             joined.push(PATH_SEPARATOR)
+         }
+-        if path.contains(&PATH_SEPARATOR) {
+-            return Err(JoinPathsError);
++        #[cfg(target_os = "aros")]
++        aros_path_to_list(path, &mut joined)?;
++        #[cfg(not(target_os = "aros"))]
++        {
++            if path.contains(&PATH_SEPARATOR) {
++                return Err(JoinPathsError);
++            }
++            joined.extend_from_slice(path);
+         }
+-        joined.extend_from_slice(path);
+     }
+     Ok(OsStringExt::from_vec(joined))
+ }
+@@ -342,6 +403,20 @@
      }
  }
  
 +#[cfg(target_os = "aros")]
 +pub fn current_exe() -> io::Result<PathBuf> {
-+    // There is no /proc on AROS; the C start-up hands the program name over
-+    // as argv[0], which the DOS loader fills with the path it was run by.
++    // There is no /proc on AROS. dos.library knows the directory the program
++    // was loaded from and its name; failing that the C start-up hands the
++    // program name over as argv[0], the path it was run by.
++    if let Some(path) = crate::sys::pal::aros::program_path() {
++        return Ok(path);
++    }
 +    crate::env::args_os()
 +        .next()
 +        .map(PathBuf::from)
@@ -1053,7 +2639,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
  #[cfg(target_os = "redox")]
  pub fn current_exe() -> io::Result<PathBuf> {
      crate::fs::read_to_string("/scheme/sys/exe").map(PathBuf::from)
-@@ -409,6 +419,7 @@
+@@ -409,6 +484,7 @@
          cfg_select! {
              target_vendor = "apple" => darwin_temp_dir(),
              target_os = "android" => PathBuf::from("/data/local/tmp"),
@@ -1061,7 +2647,7 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
              _ => PathBuf::from("/tmp"),
          }
      })
-@@ -418,8 +429,20 @@
+@@ -418,8 +494,20 @@
      return crate::env::var_os("HOME")
          .filter(|s| !s.is_empty())
          .or_else(|| unsafe { fallback() })
@@ -1094,6 +2680,437 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
          // This is required by the compiler to exist (e.g., it's a lang item),
          // but it's never actually called by the compiler because
          // __CxxFrameHandler3 (msvc) / __gxx_wasm_personality_v0 (wasm) is the
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/process/unix/aros.rs rustc-1.98.1-src/library/std/src/sys/process/unix/aros.rs
+--- rustc-1.98.1-src.orig/library/std/src/sys/process/unix/aros.rs	1970-01-01 00:00:00.000000000 +0000
++++ rustc-1.98.1-src/library/std/src/sys/process/unix/aros.rs	2026-12-28 04:33:54.783643706 +0000
+@@ -0,0 +1,363 @@
++#![forbid(unsafe_op_in_unsafe_fn)]
++//! Processes on AROS.
++//!
++//! There is no `fork()`. The C library's `vfork()` runs the code up to
++//! `exec*()` or `_exit()` on the calling task, with a copy of the descriptor
++//! table and a working directory of its own, and only then starts the new
++//! process; memory is shared throughout. So the child side is kept to the
++//! descriptor moves, `chdir()` and `execve()`, and it reports a failure
++//! through the memory it shares with the parent.
++
++use libc::{self, c_char, c_int};
++
++use super::common::*;
++use crate::ffi::{CStr, CString, OsStr, OsString};
++use crate::io::{self, ErrorKind};
++use crate::num::NonZero;
++use crate::os::unix::ffi::{OsStrExt, OsStringExt};
++use crate::path::Path;
++use crate::process::StdioPipes;
++use crate::sync::{Mutex, PoisonError};
++use crate::sys::cvt;
++use crate::{fmt, sys};
++
++////////////////////////////////////////////////////////////////////////////////
++// Command
++////////////////////////////////////////////////////////////////////////////////
++
++/// While a task is between `vfork()` and `exec*()` the whole program runs on
++/// the child's descriptor table, so only one task may be there at a time.
++static SPAWN_LOCK: Mutex<()> = Mutex::new(());
++
++/// What the child side of `vfork()` works from.
++struct Exec {
++    program: *const c_char,
++    argv: *const *const c_char,
++    envp: *const *const c_char,
++    cwd: *const c_char,
++    /// The descriptors to install as 0, 1 and 2, or -1 to leave one alone.
++    stdio: [c_int; 3],
++    /// errno of the step that failed, written by the child.
++    error: c_int,
++}
++
++/// Returns the child's process id, or -1. Nothing but the return value is
++/// used after `vfork()` returns the second time: the frame may have been
++/// reused by the child side by then.
++#[inline(never)]
++unsafe fn vfork_exec(exec: *mut Exec) -> libc::pid_t {
++    let pid = unsafe { libc::vfork() };
++    if pid == 0 {
++        unsafe { child(exec) }
++    }
++    pid
++}
++
++unsafe fn child(exec: *mut Exec) -> ! {
++    unsafe {
++        let fail = |exec: *mut Exec| -> ! {
++            (*exec).error = *libc::__stdc_geterrnoptr();
++            if (*exec).error == 0 {
++                (*exec).error = libc::EIO;
++            }
++            libc::_exit(127)
++        };
++        for (target, &fd) in (*exec).stdio.iter().enumerate() {
++            let target = target as c_int;
++            if fd < 0 || fd == target {
++                continue;
++            }
++            if libc::dup2(fd, target) < 0 {
++                fail(exec);
++            }
++            // The copy must survive the exec whatever the original said.
++            libc::fcntl(target, libc::F_SETFD, 0);
++        }
++        if !(*exec).cwd.is_null() && libc::chdir((*exec).cwd) < 0 {
++            fail(exec);
++        }
++        if (*exec).envp.is_null() {
++            libc::execv((*exec).program, (*exec).argv);
++        } else {
++            libc::execve((*exec).program, (*exec).argv, (*exec).envp);
++        }
++        fail(exec)
++    }
++}
++
++/// A program named without a directory is looked for in the directories of
++/// `PATH` (the command's, else the program's own), then in the command path
++/// of the shell the program was started from, then in `C:`.
++fn resolve_program(program: &CStr, env_path: Option<OsString>) -> CString {
++    let name = program.to_bytes();
++    if name.is_empty() || name.contains(&b'/') || name.contains(&b':') {
++        return program.to_owned();
++    }
++    let path = env_path.or_else(|| crate::env::var_os("PATH"));
++    let path_dirs = path.iter().flat_map(|p| crate::env::split_paths(p)).map(|p| p.into_os_string());
++    let shell_dirs = sys::pal::aros::command_dirs().iter().cloned();
++    for dir in path_dirs.chain(shell_dirs).chain(Some(OsString::from("C:"))) {
++        let mut candidate = dir.into_vec();
++        if candidate.is_empty() {
++            continue;
++        }
++        if !matches!(candidate.last(), Some(b':') | Some(b'/')) {
++            candidate.push(b'/');
++        }
++        candidate.extend_from_slice(name);
++        if Path::new(OsStr::from_bytes(&candidate)).is_file() {
++            if let Ok(found) = CString::new(candidate) {
++                return found;
++            }
++        }
++    }
++    program.to_owned()
++}
++
++impl Command {
++    pub fn spawn(
++        &mut self,
++        default: Stdio,
++        needs_stdin: bool,
++    ) -> io::Result<(Process, StdioPipes)> {
++        // A C program looks its own commands up in `PATH` once that is set,
++        // and no longer where the shell would find them. A program started
++        // without `PATH` that gives its child one therefore adds the shell's
++        // command path to it.
++        if self.env_saw_path() && crate::env::var_os("PATH").is_none() {
++            let given = self
++                .get_resolved_envs()
++                .find(|(k, _)| k.as_os_str() == OsStr::new("PATH"))
++                .map(|(_, v)| v);
++            if let Some(given) = given {
++                let dirs = crate::env::split_paths(&given)
++                    .map(|p| p.into_os_string())
++                    .chain(sys::pal::aros::command_dirs().iter().cloned())
++                    .chain(Some(OsString::from("C:")));
++                if let Ok(path) = crate::env::join_paths(dirs) {
++                    self.env_mut().set(OsStr::new("PATH"), &path);
++                }
++            }
++        }
++        let envp = self.capture_env();
++
++        if self.saw_nul() {
++            return Err(io::const_error!(
++                ErrorKind::InvalidInput,
++                "nul byte found in provided data",
++            ));
++        }
++        if self.get_chroot().is_some() {
++            return Err(io::const_error!(ErrorKind::Unsupported, "chroot not supported by AROS"));
++        }
++        if !self.get_closures().is_empty() {
++            return Err(io::const_error!(
++                ErrorKind::Unsupported,
++                "pre_exec closures are not supported by AROS",
++            ));
++        }
++        let (ours, theirs) = self.setup_io(default, needs_stdin)?;
++
++        let env_path = if self.env_saw_path() {
++            self.get_resolved_envs()
++                .find(|(k, _)| k.as_os_str() == OsStr::new("PATH"))
++                .map(|(_, v)| v)
++        } else {
++            None
++        };
++        let program = resolve_program(self.get_program_cstr(), env_path);
++
++        let mut exec = Exec {
++            program: program.as_ptr(),
++            argv: self.get_argv().as_ptr(),
++            envp: envp.as_ref().map_or(crate::ptr::null(), |e| e.as_ptr()),
++            cwd: self.get_cwd().map_or(crate::ptr::null(), |c| c.as_ptr()),
++            stdio: [
++                theirs.stdin.fd().unwrap_or(-1),
++                theirs.stdout.fd().unwrap_or(-1),
++                theirs.stderr.fd().unwrap_or(-1),
++            ],
++            error: 0,
++        };
++
++        let pid = {
++            let _spawning = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
++            // ensure that access to the environment is synchronized
++            let _lock = sys::env::env_read_lock();
++            unsafe { vfork_exec(&raw mut exec) }
++        };
++        let error = unsafe { crate::ptr::read_volatile(&raw const exec.error) };
++
++        if pid < 0 {
++            return Err(io::Error::last_os_error());
++        }
++        if error != 0 {
++            // The child side ended with _exit(); collect it.
++            let mut status = 0 as c_int;
++            unsafe { libc::waitpid(pid, &mut status, 0) };
++            return Err(io::Error::from_raw_os_error(error));
++        }
++        Ok((Process { pid, status: None }, ours))
++    }
++
++    pub fn exec(&mut self, default: Stdio) -> io::Error {
++        // The program cannot be replaced in place: run the command, wait for
++        // it and leave with its status.
++        match Command::spawn(self, default, false) {
++            Ok((mut process, _pipes)) => match process.wait() {
++                Ok(status) => unsafe { libc::exit(status.code().unwrap_or(1)) },
++                Err(e) => e,
++            },
++            Err(e) => e,
++        }
++    }
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// Processes
++////////////////////////////////////////////////////////////////////////////////
++
++/// The unique id of the process (this should never be negative).
++pub struct Process {
++    pid: libc::pid_t,
++    status: Option<ExitStatus>,
++}
++
++impl Process {
++    pub fn id(&self) -> u32 {
++        self.pid as u32
++    }
++
++    pub fn kill(&self) -> io::Result<()> {
++        self.send_signal(libc::SIGKILL)
++    }
++
++    pub fn send_signal(&self, signal: i32) -> io::Result<()> {
++        // If we've already waited on this process then the pid can be recycled and
++        // used for another process, and we probably shouldn't be sending signals to
++        // random processes, so return Ok because the process has exited already.
++        if self.status.is_some() {
++            Ok(())
++        } else {
++            cvt(unsafe { libc::kill(self.pid, signal) }).map(drop)
++        }
++    }
++
++    pub fn send_process_group_signal(&self, signal: i32) -> io::Result<()> {
++        // See note in `send_signal` regarding recycled PIDs.
++        if self.status.is_some() {
++            return Ok(());
++        }
++        cvt(unsafe { libc::killpg(self.pid, signal) }).map(drop)
++    }
++
++    pub fn wait(&mut self) -> io::Result<ExitStatus> {
++        use crate::sys::cvt_r;
++        if let Some(status) = self.status {
++            return Ok(status);
++        }
++        let mut status = 0 as c_int;
++        cvt_r(|| unsafe { libc::waitpid(self.pid, &mut status, 0) })?;
++        self.status = Some(ExitStatus::new(status));
++        Ok(ExitStatus::new(status))
++    }
++
++    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++        if let Some(status) = self.status {
++            return Ok(Some(status));
++        }
++        let mut status = 0 as c_int;
++        let pid = cvt(unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) })?;
++        if pid == 0 {
++            Ok(None)
++        } else {
++            self.status = Some(ExitStatus::new(status));
++            Ok(Some(ExitStatus::new(status)))
++        }
++    }
++}
++
++/// Unix exit statuses
++#[derive(PartialEq, Eq, Clone, Copy, Debug, Default)]
++pub struct ExitStatus(c_int);
++
++impl ExitStatus {
++    pub fn new(status: c_int) -> ExitStatus {
++        ExitStatus(status)
++    }
++
++    fn exited(&self) -> bool {
++        libc::WIFEXITED(self.0)
++    }
++
++    pub fn exit_ok(&self) -> Result<(), ExitStatusError> {
++        // This assumes that WIFEXITED(status) && WEXITSTATUS==0 corresponds to status==0. This is
++        // true on all actual versions of Unix, is widely assumed, and is specified in SuS
++        // https://pubs.opengroup.org/onlinepubs/9699919799/functions/wait.html. If it is not
++        // true for a platform pretending to be Unix, the tests (our doctests, and also
++        // unix/tests.rs) will spot it. `ExitStatusError::code` assumes this too.
++        match NonZero::try_from(self.0) {
++            Ok(failure) => Err(ExitStatusError(failure)),
++            Err(_) => Ok(()),
++        }
++    }
++
++    pub fn code(&self) -> Option<i32> {
++        if self.exited() { Some(libc::WEXITSTATUS(self.0)) } else { None }
++    }
++
++    pub fn signal(&self) -> Option<i32> {
++        if !self.exited() { Some(libc::WTERMSIG(self.0)) } else { None }
++    }
++
++    pub fn core_dumped(&self) -> bool {
++        // AROS has no core dumps or job control
++        false
++    }
++
++    pub fn stopped_signal(&self) -> Option<i32> {
++        if libc::WIFSTOPPED(self.0) { Some(libc::WSTOPSIG(self.0)) } else { None }
++    }
++
++    pub fn continued(&self) -> bool {
++        // AROS has no core dumps or job control
++        false
++    }
++
++    pub fn into_raw(&self) -> c_int {
++        self.0
++    }
++}
++
++/// Converts a raw `c_int` to a type-safe `ExitStatus` by wrapping it without copying.
++impl From<c_int> for ExitStatus {
++    fn from(a: c_int) -> ExitStatus {
++        ExitStatus(a)
++    }
++}
++
++impl fmt::Display for ExitStatus {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        if let Some(code) = self.code() {
++            write!(f, "exit code: {code}")
++        } else {
++            let signal = self.signal().unwrap();
++            write!(f, "signal: {signal}")
++        }
++    }
++}
++
++#[derive(PartialEq, Eq, Clone, Copy, Debug)]
++pub struct ExitStatusError(NonZero<c_int>);
++
++impl Into<ExitStatus> for ExitStatusError {
++    fn into(self) -> ExitStatus {
++        ExitStatus(self.0.into())
++    }
++}
++
++impl ExitStatusError {
++    pub fn code(self) -> Option<NonZero<i32>> {
++        ExitStatus(self.0.into()).code().map(|st| st.try_into().unwrap())
++    }
++}
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/process/unix/common.rs rustc-1.98.1-src/library/std/src/sys/process/unix/common.rs
+--- rustc-1.98.1-src.orig/library/std/src/sys/process/unix/common.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/library/std/src/sys/process/unix/common.rs	2026-12-28 02:50:33.344978984 +0000
+@@ -17,7 +17,9 @@
+ use crate::sys::pipe::pipe;
+ use crate::sys::process::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
+ use crate::sys::{FromInner, IntoInner, cvt_r};
+-use crate::{fmt, io, mem};
++#[cfg(not(target_os = "aros"))]
++use crate::mem;
++use crate::{fmt, io};
+ 
+ mod cstring_array;
+ 
+@@ -28,6 +30,9 @@
+     target_os = "vxworks" => {
+         const DEV_NULL: &CStr = c"/null";
+     }
++    target_os = "aros" => {
++        const DEV_NULL: &CStr = c"NIL:";
++    }
+     _ => {
+         const DEV_NULL: &CStr = c"/dev/null";
+     }
+@@ -633,6 +638,25 @@
+ 
+ pub type ChildPipe = crate::sys::pipe::Pipe;
+ 
++// AROS pipes cannot be polled: one is read on a thread of its own.
++#[cfg(target_os = "aros")]
++pub fn read_output(
++    out: ChildPipe,
++    stdout: &mut Vec<u8>,
++    err: ChildPipe,
++    stderr: &mut Vec<u8>,
++) -> io::Result<()> {
++    crate::thread::scope(|s| {
++        let reader = s.spawn(move || err.read_to_end(stderr).map(drop));
++        let out_result = out.read_to_end(stdout).map(drop);
++        let err_result = reader
++            .join()
++            .unwrap_or_else(|_| Err(io::const_error!(io::ErrorKind::Other, "reader panicked")));
++        out_result.and(err_result)
++    })
++}
++
++#[cfg(not(target_os = "aros"))]
+ pub fn read_output(
+     out: ChildPipe,
+     stdout: &mut Vec<u8>,
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/process/unix/mod.rs rustc-1.98.1-src/library/std/src/sys/process/unix/mod.rs
+--- rustc-1.98.1-src.orig/library/std/src/sys/process/unix/mod.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/library/std/src/sys/process/unix/mod.rs	2026-12-28 02:48:17.166147579 +0000
+@@ -10,6 +10,10 @@
+         mod vxworks;
+         use vxworks as imp;
+     }
++    target_os = "aros" => {
++        mod aros;
++        use aros as imp;
++    }
+     any(target_os = "espidf", target_os = "horizon", target_os = "vita", target_os = "nuttx") => {
+         mod unsupported;
+         use unsupported as imp;
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/library/std/src/sys/process/unix/unix.rs rustc-1.98.1-src/library/std/src/sys/process/unix/unix.rs
 --- rustc-1.98.1-src.orig/library/std/src/sys/process/unix/unix.rs	2026-09-01 06:56:03.000000000 +0000
 +++ rustc-1.98.1-src/library/std/src/sys/process/unix/unix.rs	2026-09-14 12:03:37.815725390 +0000
@@ -1151,7 +3168,36 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
          target_os = "l4re",
          target_os = "none",
          target_os = "espidf",
-Binary files rustc-1.98.1-src.orig/src/bootstrap/__pycache__/bootstrap.cpython-313.pyc and rustc-1.98.1-src/src/bootstrap/__pycache__/bootstrap.cpython-313.pyc differ
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/src/bootstrap/src/core/build_steps/compile.rs rustc-1.98.1-src/src/bootstrap/src/core/build_steps/compile.rs
+--- rustc-1.98.1-src.orig/src/bootstrap/src/core/build_steps/compile.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/src/bootstrap/src/core/build_steps/compile.rs	2026-12-28 03:00:06.107759168 +0000
+@@ -2425,6 +2425,8 @@
+                 };
+ 
+                 match backend {
++                    // Linked into rustc itself (see `Build::rustc_features`).
++                    CodegenBackendKind::Cranelift if target_compiler.host.contains("aros") => {}
+                     CodegenBackendKind::Cranelift => {
+                         let stamp = builder
+                             .ensure(CraneliftCodegenBackend { compilers: prepare_compilers() });
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/src/bootstrap/src/lib.rs rustc-1.98.1-src/src/bootstrap/src/lib.rs
+--- rustc-1.98.1-src.orig/src/bootstrap/src/lib.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/src/bootstrap/src/lib.rs	2026-12-28 03:00:06.106021868 +0000
+@@ -873,6 +873,14 @@
+         if (self.config.llvm_enabled(target) || kind == Kind::Check) && check("llvm") {
+             features.push("llvm");
+         }
++        // A host without dylibs (AROS) cannot load a codegen backend: the
++        // cranelift backend is linked into rustc there.
++        if target.contains("aros")
++            && self.config.enabled_codegen_backends(target).contains(&CodegenBackendKind::Cranelift)
++            && check("cranelift")
++        {
++            features.push("cranelift");
++        }
+         if self.config.llvm_enzyme {
+             features.push("llvm_enzyme");
+         }
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/src/librustdoc/clean/cfg.rs rustc-1.98.1-src/src/librustdoc/clean/cfg.rs
 --- rustc-1.98.1-src.orig/src/librustdoc/clean/cfg.rs	2026-09-01 06:56:03.000000000 +0000
 +++ rustc-1.98.1-src/src/librustdoc/clean/cfg.rs	2026-09-14 12:18:25.879639033 +0000
@@ -1163,6 +3209,194 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
          Cuda => "CUDA",
          Cygwin => "Cygwin",
          Dragonfly => "DragonFly BSD",
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/cranelift-module-0.132.0/.cargo-checksum.json rustc-1.98.1-src/vendor/cranelift-module-0.132.0/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/cranelift-module-0.132.0/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/cranelift-module-0.132.0/.cargo-checksum.json	2026-12-28 05:12:09.234376107 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"8c1ab268d29a1a5cae6e6c125ae5606fd9b9aa8fdb3cec292331fd1e321afe66","Cargo.lock":"53207716061297c0ca07103c1deab53b541dc02793e043057d4525cfb23946a1","Cargo.toml":"9754120380e81f45829788e58f1e2f95b9d868281dab68da756b215abd49e36e","Cargo.toml.orig":"3bf0af82dbadd7e32733305eea0781669eb3b855c529178548d8bd727f4c4230","LICENSE":"268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5","README.md":"f3fe085fc51ff25ef00fb460dca785e431629aee5b178a392c61699348f81ca9","src/data_context.rs":"e496787358ff932bd9a7f0997dd078b3daffb936a4f47843f02b6a74129ce122","src/lib.rs":"b071126a92a15708fd25915e008ed23104d99c4a15fa8f28b8f394093da613b4","src/module.rs":"79c28ab0bb7d22203b26666d4f59d43cc05826ad4040bda4b6324a6b7b8d24d6","src/traps.rs":"74a12f48fed59d700da8046705250403279b1276cb4f1c517557f06aae8d7b00"},"package":"28f05d9efce7a4e8c2ceec49c76d26e53f1ee8cb13de822b6ca5118d48f50976"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "28f05d9efce7a4e8c2ceec49c76d26e53f1ee8cb13de822b6ca5118d48f50976"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/cranelift-module-0.132.0/src/module.rs rustc-1.98.1-src/vendor/cranelift-module-0.132.0/src/module.rs
+--- rustc-1.98.1-src.orig/vendor/cranelift-module-0.132.0/src/module.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/cranelift-module-0.132.0/src/module.rs	2026-12-28 05:12:27.505646810 +0000
+@@ -922,7 +922,10 @@
+     /// TODO: Same as above.
+     fn declare_data_in_func(&self, data: DataId, func: &mut ir::Function) -> ir::GlobalValue {
+         let decl = &self.declarations().data_objects[data];
+-        let colocated = decl.linkage.is_final();
++        // The AROS loader places each section of a program wherever memory
++        // is free: data is not known to be within 2GB of the code.
++        let colocated = decl.linkage.is_final()
++            && &*self.isa().triple().operating_system.into_str() != "aros";
+         let user_name_ref = func.declare_imported_user_function(ir::UserExternalName {
+             namespace: 1,
+             index: data.as_u32(),
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/errno-0.3.14/.cargo-checksum.json rustc-1.98.1-src/vendor/errno-0.3.14/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/errno-0.3.14/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/errno-0.3.14/.cargo-checksum.json	2026-12-28 03:05:59.350824973 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"27df27e26defb9e10fa3f2f00e800657237bae0c33dc00c38fbd1c4d4ed47fdd",".github/dependabot.yml":"514557e7c5180a3f89e89cdc98112fd32c362216ae8478bfac4dcfee874f330f",".github/workflows/main.yml":"e917468e0ddc7271bd05463572d7f8d2e61ba97bb71977e3d415a219aae0c2cc","CHANGELOG.md":"8e2bbd60d570bdf1f36df193608f7d1b982b644a9e9e40f90a9ab33d7a67039c","Cargo.lock":"631e3df2b909e0b2012fe10fc22f081290deb1bdde74b9b79055c3636162e385","Cargo.toml":"a25f16ccaa127602fc0cc9d1c80186619a0b8f42331a27b6f04b6bfa4aa29de2","Cargo.toml.orig":"d6bf736fd0ecec39ee8ace1ad1c3e514e82fe22779d2c13eea0875960fe7037e","LICENSE-APACHE":"a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2","LICENSE-MIT":"8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2","README.md":"c3054b1c0013a44cefdfce77d86308fc14d26b5b17feea831a0fedb2ac940b37","clippy.toml":"6409bb805741d8bedfb1e58eb0ce4b63bd1d384ad5e29b7a3c0997a872f31206","src/hermit.rs":"ad03355bc4d79c180ab3210e1d3edd538eccaaea8d4f9a9b7eb8a0dc2d39b5df","src/lib.rs":"abcf06f19da51626d557d8f53955b3361a3f2a86a89227600d01f2d5c2f5562f","src/sys.rs":"eb065c9f20decbcd4afe2191b0aaf3a7c5808527e7f9132731fd555044c9337b","src/unix.rs":"66c64603798cf7d8701de5be077b814b09a324b42ff460e9448686b4d8a330a7","src/wasi.rs":"c83052e5c45c31e2a4630c00a4d0b92f39205774a4d419b4aa5c06dc5992280c","src/windows.rs":"7cbcdb8e74582f357fa945bb1c44c4d19c1a10bec958da1223305bf68ec35baf"},"package":"39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/errno-0.3.14/src/unix.rs rustc-1.98.1-src/vendor/errno-0.3.14/src/unix.rs
+--- rustc-1.98.1-src.orig/vendor/errno-0.3.14/src/unix.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/errno-0.3.14/src/unix.rs	2026-12-28 03:05:59.335885372 +0000
+@@ -88,6 +88,7 @@
+         link_name = "___errno"
+     )]
+     #[cfg_attr(target_os = "haiku", link_name = "_errnop")]
++    #[cfg_attr(target_os = "aros", link_name = "__stdc_geterrnoptr")]
+     #[cfg_attr(
+         any(
+             target_os = "linux",
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.2.16/.cargo-checksum.json rustc-1.98.1-src/vendor/getrandom-0.2.16/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.2.16/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.2.16/.cargo-checksum.json	2026-12-28 03:07:09.025881671 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"3695b6606d55bc22f9697839170bb337006b318e0fe1b82a612afa3df9095932","CHANGELOG.md":"14ebb535b51e08ffe769f3f947c2eddc6c3ecb191e36d55ac2de1ac06f32d25a","Cargo.lock":"9d19c3ac56345db40eb112b207cdf0ca52f685122ffb804cdda0e2d32fe70faa","Cargo.toml":"9159f7c43445be8d9a5f97a1615cd79f243fcfa7a288da4f929ab7c8374ec64a","Cargo.toml.orig":"7d58af4cf953ed57fce5e5f4dce746f73a492e7cdd98494f0749e340ec2b84a8","LICENSE-APACHE":"aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf","LICENSE-MIT":"42fa16951ce7f24b5a467a40e5b449a1d41e662f97ca779864f053f39e097737","README.md":"543f0efa922ff55d3cdc1c96a188dff669f57a2ff3b7dfa0c95368b8e646b5dd","SECURITY.md":"816ea79f8c7937888ab5a972a1efb270c4bada028b448953a195359fe11d526e","benches/buffer.rs":"242f56eaeecd1d0a0f6f9419d1bf312b8d211215355022bd4aef5e5e0f53e2a5","src/apple-other.rs":"75f2c3319068e06ec27135d516953ab645cc7c45033f045cba44136236ef5601","src/custom.rs":"ae5dc94bc12a4a284762e99891b013c509942b1a802ea559e04e572ed44479dc","src/error.rs":"ab5b82ddb8304e8ad75d905d7dc5ba8deec92096930e81e87d7a28f3da382dee","src/error_impls.rs":"4c068e81d876237a7e0a0e91519896bd670c2f999ca729f7fb970caf888cab46","src/espidf.rs":"50f70136fe46f9fe9a728aa7881cdc8144f430620168cf42519c2666a8edc11f","src/fuchsia.rs":"535ed84250cfe8f176494eba226d1c1df9687b5c30cf52d5949f56a591947656","src/getentropy.rs":"5beb52344a9b71c75426bbc56eb989f5fcb81642772737d52e92578b315615a1","src/getrandom.rs":"aad70b8e54710deef974d04d6f5473bf1b47b6fef16c751046b87f2a30a1dbe2","src/hermit.rs":"c9d9d5c78e0e435c2678ef43d1296aef885fd62957d6b454d758ca475cd4e544","src/js.rs":"4306b7a49441e0da2a0737f92f56d3258ddcd1566ec3aea4a4f4a865bbf0ff87","src/lazy.rs":"21764d7cffe5177a331ec37758cc550c6e3be8c5f6fdfb7606053dafbe6a994b","src/lib.rs":"c324eb53fd84375513c89d4beb1b01c85394fbcd2fa8f85b8d480e3e33a947b2","src/linux_android.rs":"92c71e68adcb9bc4ee39e6b2db730e06af1e0c8db0389712b5ea8a1d86991277","src/linux_android_with_fallback.rs":"620577d889d92916aeed62ac0e4f711725fddb7e7bb331f02474160104354e8e","src/netbsd.rs":"765e6820c840d1a6931b7f0d60f373d46a7bca472e5bb1bb9a0b8fcf64b93688","src/rdrand.rs":"ffbe1bfb8f5b30a95f462fa85db07e251f63248c6c0daf3b5f586034cedfa976","src/solaris.rs":"ea2482d6e99a7f18c21c76327c2c61cd462ffa9811e04107ada36dfee42baf7d","src/solid.rs":"a5a6e4b2b43400548b36035b9a513e70ec17809d521757e7228d2214352d24ed","src/use_file.rs":"9a743fbf324120cfb4fd23c925f6b756edb3898f269654bc50dc5a73d6329266","src/util.rs":"e2c1b86ea97ca5c61d562182890cbe24c7eaa37ff8945c17fcfa665b767da1b0","src/util_libc.rs":"39fddfc06948dbd65c4dc696f71d32cf158c5ca91632afa78cbc4c22e0192502","src/vxworks.rs":"3c132cd52df3a8cf903f430ce90d3432c4b4bb99bf069f5546dee43f4f10a555","src/wasi.rs":"45b95d98766cfdc0495cfe5da6c3b63e99dda34c334deee779cf146a29350344","src/windows.rs":"7e3e73fb29a7e2748d32344d1bb9327603c6d78eb0fc5e62f50c6fa93b648c60","tests/common/mod.rs":"b9a36043d71963ba43a9e2899ba8eea80ff9f3284d243d9b9b9f941afa4f4aa4","tests/custom.rs":"1e944ae523b62dba53fe3daf1b964a2498c8fdd21dfa7afe53781bff2fcf276e","tests/normal.rs":"9e1c4b1e468a09ed0225370dfb6608f8b8135e0fabb09bbc1a718105164aade6","tests/rdrand.rs":"fcf3f78e3078e1b262d0efae8f3c4a730f3fbf68df656fceb78e22ee4cc98990"},"package":"335ff9f135e4384c8150d6f27c6daed433577f86b4750418338c01a1a2528592"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "335ff9f135e4384c8150d6f27c6daed433577f86b4750418338c01a1a2528592"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.2.16/src/lib.rs rustc-1.98.1-src/vendor/getrandom-0.2.16/src/lib.rs
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.2.16/src/lib.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.2.16/src/lib.rs	2026-12-28 03:07:09.009189771 +0000
+@@ -239,6 +239,7 @@
+         mod util_libc;
+         #[path = "use_file.rs"] mod imp;
+     } else if #[cfg(any(
++        target_os = "aros",
+         target_os = "macos",
+         target_os = "openbsd",
+         target_os = "vita",
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.2.16/src/util_libc.rs rustc-1.98.1-src/vendor/getrandom-0.2.16/src/util_libc.rs
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.2.16/src/util_libc.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.2.16/src/util_libc.rs	2026-12-28 03:07:09.010084371 +0000
+@@ -19,6 +19,8 @@
+         use libc::__error as errno_location;
+     } else if #[cfg(target_os = "haiku")] {
+         use libc::_errnop as errno_location;
++    } else if #[cfg(target_os = "aros")] {
++        use libc::__stdc_geterrnoptr as errno_location;
+     } else if #[cfg(target_os = "nto")] {
+         use libc::__get_errno_ptr as errno_location;
+     } else if #[cfg(any(all(target_os = "horizon", target_arch = "arm"), target_os = "vita"))] {
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/.cargo-checksum.json rustc-1.98.1-src/vendor/getrandom-0.3.3/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.3.3/.cargo-checksum.json	2026-12-28 03:06:51.103451588 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"9a5d1a0d0a70c70f8b137053595d1a695641445a010b50af7ee1745968f3ed09","CHANGELOG.md":"fc99d55b89ff2dcca19d1d36f4e10b76e5adecc211afff67aac4d199f35e435c","Cargo.lock":"e55b09b283d1685505f5d15a2d79f0a7c1de35c79321eafd02074c815ef67597","Cargo.toml":"c11a6fef961eec45202c915ccde2aeec475c0950f31cb3c5a74e65fea2262bbc","Cargo.toml.orig":"92567187396687d24588310c1c223c6584333d9ee755b03b70b4fd21fb6e7c27","LICENSE-APACHE":"aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf","LICENSE-MIT":"29e9fe5074bd27e0e5d5d110394fbbcd841baee2651a3c4b4560a632702cede4","README.md":"5afb17166a328f69726ae52321b3c6f698adefbfc64898e93e45cd3d4ce3e1e5","SECURITY.md":"816ea79f8c7937888ab5a972a1efb270c4bada028b448953a195359fe11d526e","benches/buffer.rs":"20fb7dd9edafe0c182f1fe037b28d7542f8e0ae742d51e97aeebf418edde49aa","build.rs":"9280e324b69c0c80c65de8074046104ac561cbfe0b7856e02a939e491936aaac","src/backends.rs":"1c43868fdb6b1bfd0f6b6ac1e4f8195ad0045fa472e366821be2249ef5aa6da6","src/backends/apple_other.rs":"f8fa784588f347cfd7c2b5f37a96b23d446f95c3157668069d7146e281fa783b","src/backends/custom.rs":"c8776ff0dda65cef1373b8624043f8a42ce4fd6183fbeb8918f9df5d4a13d457","src/backends/efi_rng.rs":"873b7343a003a5f222753fbd50cba3f2beeacec4386ad3272ec98d654a4466d4","src/backends/esp_idf.rs":"b50d6c582b49488204151c2036a100aac7902b8215fb791f271e1b5fc772db9a","src/backends/fuchsia.rs":"d7c660a62f1da2c41c537ccea085bba6d3f83b82c34e6e63175130feca9dece8","src/backends/getentropy.rs":"a0fdf57546e20be8e76d21ec5f815f07a3a4dfb590d4d693cc2e78b494676304","src/backends/getrandom.rs":"1d165160ab4526534f0981d0cddee4075d6ddfc07d7a3086b0b30544ad755b17","src/backends/hermit.rs":"92e0cf4103b5ddc15ed48cad8d7165ba8e344fde0f07960385b36590466ee67c","src/backends/linux_android_with_fallback.rs":"ba4b820542aceee7b3b0b8b8be6460140cd0f601132b4e79f1abe0051a997af8","src/backends/linux_raw.rs":"eea0428ac3a803ae1c8463cdbaf385b73008ec67a02c7c634eb4ce01589a97f8","src/backends/netbsd.rs":"ca6a6c4c17c04ec987002296debdd7a03b10f5efd5bcb79f159b9a13c4b6821f","src/backends/rdrand.rs":"2a06eb62ad7e97c2486ab1b0159e4b9fe3a1c0a39d479a836d23051f89cb9aed","src/backends/rndr.rs":"bc06a88e3314a06494b6fe70bdae684fe45f9a6a63d28c61dbd90f66595424d0","src/backends/solaris.rs":"b263a3e8bc3c490a0c589d2a1a67d8fdb36119993df1f8d05f43975ff88f9c3e","src/backends/solid.rs":"1c92fc4c5a8ac67b64af560bb7843d6e447efe9785e557f064348fb84b83ceb8","src/backends/use_file.rs":"a2582912793ed985f7c092243405c8ee15fc2d6cb23ef4233a842325cec69492","src/backends/vxworks.rs":"64ee8619c5b5aa267761aabc99552ba8df71d14cda7cc66d6c1e4f4fb1ed8d00","src/backends/wasi_p1.rs":"77755c8fefb9f36509b2e6764edb9f8293dc1efa3d5a9bc85d28723ceeb7aec0","src/backends/wasi_p2.rs":"5821dff8eb2a145a49adcb751f9ec794e0fb8989ff625c70a98afcba48de0731","src/backends/wasm_js.rs":"5913b33ec9cb4076cef65d461ce82af98e9233f621eac8fab44b68fd37080927","src/backends/windows.rs":"60a5c9a87c8b35d3816c8909d051ce76741121806de6ea4f17a847c89b9cd4a2","src/backends/windows7.rs":"a5fac48672fa109eff2dc67f424fe99fabe4ec8af4802ce4ecc2f07706b2201c","src/error.rs":"6497fc88435c341e5547c35f259f9bebf1272b83b782794d8c6251a4c3159d28","src/error_std_impls.rs":"4c068e81d876237a7e0a0e91519896bd670c2f999ca729f7fb970caf888cab46","src/lazy.rs":"9c7e3efcc7b4cc2252751d29e42465bae8cbe49461a4a81a006d8d2c45003fd1","src/lib.rs":"54279c7e2ac54bf990c89c37f12754da7183cde6fb51d9e6900aaaed4e1f995f","src/util.rs":"207e21353f4e402daf84ff137c8d4aa4ffafa48141194ae7148252e06dcadd9f","src/util_libc.rs":"1d3f16d8996295822e6cbfc848e90912795f378913627c6b765f47b2185d9480","tests/mod.rs":"b8e88300a1ec0b2f6cbc03d40cc66eacae625d1fdc1163f4cf50fae7712d2bdc"},"package":"26145e563e54f2cadc477553f1ec5ee650b00862f0a58bcd12cbdc5f0ea2d2f4"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "26145e563e54f2cadc477553f1ec5ee650b00862f0a58bcd12cbdc5f0ea2d2f4"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/Cargo.toml rustc-1.98.1-src/vendor/getrandom-0.3.3/Cargo.toml
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.3.3/Cargo.toml	2026-12-28 03:06:51.087369488 +0000
+@@ -117,7 +117,7 @@
+ version = "0.2.154"
+ default-features = false
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "aros", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/src/backends.rs rustc-1.98.1-src/vendor/getrandom-0.3.3/src/backends.rs
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/src/backends.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.3.3/src/backends.rs	2026-12-28 03:06:51.087547188 +0000
+@@ -54,6 +54,7 @@
+         pub use use_file::*;
+     } else if #[cfg(any(
+         target_os = "macos",
++        target_os = "aros",
+         target_os = "openbsd",
+         target_os = "vita",
+         target_os = "emscripten",
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/src/util_libc.rs rustc-1.98.1-src/vendor/getrandom-0.3.3/src/util_libc.rs
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.3.3/src/util_libc.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.3.3/src/util_libc.rs	2026-12-28 03:06:51.088474288 +0000
+@@ -22,6 +22,8 @@
+         use __errno as errno_location;
+     } else if #[cfg(target_os = "aix")] {
+         use libc::_Errno as errno_location;
++    } else if #[cfg(target_os = "aros")] {
++        use libc::__stdc_geterrnoptr as errno_location;
+     }
+ }
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/.cargo-checksum.json rustc-1.98.1-src/vendor/getrandom-0.4.2/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.4.2/.cargo-checksum.json	2026-12-28 03:06:51.150572189 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"b8458668d98047d4fcbd7f1ccffb0edf72a20c485832450ca8a59bbf6f363b3b","CHANGELOG.md":"ffa0395680034d5493e9a96737f5e393630fc1bd1622c1c6463a85b3bb9c119f","Cargo.lock":"70c549d961ff245cef65753b2ef43260e44ca34dc0a6fbe7e6be7d736eb7595b","Cargo.toml":"002ff7c091117de52e339a38db3e3ce6356caec3d693e6f427e02d129278b36b","Cargo.toml.orig":"4e21a017f5918f5c250abeed112a49fb17900f062f26786659c0295436fdb50e","LICENSE-APACHE":"aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf","LICENSE-MIT":"523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b","README.md":"dc7c2f0442f08fd633b5ad1cce52f0c10d36cb92965f72bf22b3151525862753","SECURITY.md":"816ea79f8c7937888ab5a972a1efb270c4bada028b448953a195359fe11d526e","benches/buffer.rs":"c417c98f7fed41c2f97d3f3ee1a12cb2d311add0866207e8b96074e4b2665510","build.rs":"662faa06d7b2a9c5bea2c17a127a90e00b9f9b31105b0360da516e47cf816e95","src/backends.rs":"b918d1ccebc13d484129b05638346f5f3de489b357f12aca92f6070b94d0f1e7","src/backends/apple_other.rs":"f8fa784588f347cfd7c2b5f37a96b23d446f95c3157668069d7146e281fa783b","src/backends/custom.rs":"448b44a9800b3be95f91a85e35f1f313894bbd4e64e3751afaecf15b3f3532b3","src/backends/efi_rng.rs":"b22e505a5e85eadf1bc0bab8f7e96f226109a5cd3fb289dee06e7ed5a36ac1ef","src/backends/esp_idf.rs":"98d4997dcf7c0869883a617f8b5f341f9c97f4e21365c68de97db783215ae864","src/backends/extern_impl.rs":"0a13d8e059ee5203cf414101017a92d9f7289f86451a23d872c471b24279ece1","src/backends/fuchsia.rs":"4404823618bf1ac30f998a080cf46712596871de954fc0681cd8328b2e598e78","src/backends/getentropy.rs":"10f9486239aea0506eedcb13b553ed064addf27a902d8e19728a811a763dbcc7","src/backends/getrandom.rs":"da934695a424479f4eb80ba3a2aab97316f3bb6ed158523160eae1e3670e2b40","src/backends/hermit.rs":"f485c6431111c0867b1ebb76ce592a8502c4d88f07ea1a9c0650d235298518af","src/backends/linux_android_with_fallback.rs":"78a5c62a17d654cccb66bc0772c7017e57b0b6451e0d7135f834917456f343fb","src/backends/linux_raw.rs":"94f6a494edd6ab99eca1989294b1064b58ba502f401b642aedbc3b97e98c0bf7","src/backends/netbsd.rs":"a4fe488579d20976d4288a18d7059cc2d6cf662f55a95ab369e9866ef8ed8ce6","src/backends/rdrand.rs":"013c90b04f882ea82a73cc82b8d282227e2cfe9fe7d4f8eae9020a1b17aeb3b1","src/backends/rndr.rs":"edded389094deef0207fdf08acdf9c2e10d9ae8576cc64f7af21333cab0d0448","src/backends/solaris.rs":"8f3e51f90f56b64c4c1376cdd5399f1fcac5a19d3a88c7ec04f355c1b543bcaa","src/backends/solid.rs":"c89c809996aa656e2ef13b0753e7c7f742a047b9e72174806467d27946d88385","src/backends/unsupported.rs":"a531ab9883b7d7b584c6f37a5c13543ec63d25d3acc36608d57d5d82ef44cbff","src/backends/use_file.rs":"37dfc2ed2a454064196a2a268fc3bc90318ea1db11a9e24a77d53474c5001d70","src/backends/vxworks.rs":"2e10e1c1039e353353cf7bbeab8c9b2b33368ca28a0b1b1557e8a86e1b705471","src/backends/wasi_p1.rs":"5bf346a3f2e654243bddab1a323f7aa07dee2636d35308d5fac9038ac862bf17","src/backends/wasi_p2_3.rs":"f31b7dee49f2265ad71e4fd5aaaaefa9236a6a4cd950ccd9aa64d80d907d3b2f","src/backends/wasm_js.rs":"d4bedab6a161b545232f751565426ef9bcf604a154eaff49fbd5d68f8d0823f5","src/backends/windows.rs":"814c83c3142e521b5d1d1f03743585328ffe385373b6cdcca58ee11b693b3fb8","src/backends/windows_legacy.rs":"d4619333768daf09c1abf28b08a972a9c6c1e2e57dca9c153821e27feb62b9ed","src/error.rs":"529e5d8e3b119bc8f1cb1cde844c667a321d7f2cda764e5a1b7459d75c7050a3","src/error_std_impls.rs":"32a3469b0a1291f2182d9bd98b9bdb6232ed259b7747b3665cbe8c3124483957","src/lib.rs":"68bd1f2daa0aec1b55da25c07744869728a8be25d7c7d127bc788cd50fd8687b","src/sys_rng.rs":"ff110b2095252c34270d1c88b600e261eb4c2e96cb79b6e6512b41c37529d7eb","src/util.rs":"b1f6bb46c35e1bc71faed96aaaac82be99df636b2e6bdcd676e898a669dee37f","src/utils/get_errno.rs":"d5afe0e5e41a32a85105fb5242156fc1c15096fd0ebb20363cb3368a5e63c7b2","src/utils/lazy_bool.rs":"573d5575c859c816262f44875f36c6aa8c58ecd5b2b1cf484d2415a6a41957d7","src/utils/lazy_ptr.rs":"5c0c29f1d636f303f65be626c998f0ef7f3e3329d6be1696479af07e53370920","src/utils/sanitizer.rs":"f9db2840b940d620efef7c5b6ab3a25ba24c46a15fdb5aecb37a22ed249d4bad","src/utils/sys_fill_exact.rs":"d18e26399844e96b0a8e6ff0e82a9d7d3ee315e97e31eb51498430b201cb768c","tests/mod.rs":"661415759db1e22017b4a7be13e3141a750032c61a85a2721cd19fd5319e7a66","tests/sys_rng.rs":"25aab3742e8c927a2f15a668d5d0808d4fd54cf69c07be9ea794d5bf30f66466"},"package":"0de51e6874e94e7bf76d726fc5d13ba782deca734ff60d5bb2fb2607c7406555"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "0de51e6874e94e7bf76d726fc5d13ba782deca734ff60d5bb2fb2607c7406555"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/Cargo.toml rustc-1.98.1-src/vendor/getrandom-0.4.2/Cargo.toml
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.4.2/Cargo.toml	2026-12-28 03:06:51.133546088 +0000
+@@ -123,7 +123,7 @@
+ version = "0.2.154"
+ default-features = false
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "aros", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/src/backends.rs rustc-1.98.1-src/vendor/getrandom-0.4.2/src/backends.rs
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/src/backends.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.4.2/src/backends.rs	2026-12-28 03:06:51.133704788 +0000
+@@ -51,6 +51,7 @@
+         pub use use_file::*;
+     } else if #[cfg(any(
+         target_os = "macos",
++        target_os = "aros",
+         target_os = "openbsd",
+         target_os = "vita",
+         target_os = "emscripten",
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/src/utils/get_errno.rs rustc-1.98.1-src/vendor/getrandom-0.4.2/src/utils/get_errno.rs
+--- rustc-1.98.1-src.orig/vendor/getrandom-0.4.2/src/utils/get_errno.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/getrandom-0.4.2/src/utils/get_errno.rs	2026-12-28 03:06:51.134802388 +0000
+@@ -19,6 +19,8 @@
+         use __errno as errno_location;
+     } else if #[cfg(target_os = "aix")] {
+         use libc::_Errno as errno_location;
++    } else if #[cfg(target_os = "aros")] {
++        use libc::__stdc_geterrnoptr as errno_location;
+     } else {
+         compile_error!("errno_location is not provided for the target");
+     }
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/jobserver-0.1.34/.cargo-checksum.json rustc-1.98.1-src/vendor/jobserver-0.1.34/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/jobserver-0.1.34/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/jobserver-0.1.34/.cargo-checksum.json	2026-12-28 03:54:21.926926124 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"dbd9aa3854ba91b3f4b37e6bb5558465d2a26771067c5c52f4b50180e56493e3",".github/actions/compile-make/action.yml":"1650fff1ddb637401788b44e83b2a4878ecd932274ce1b728ca9d3000ba3d32e",".github/dependabot.yml":"d04c9b0253b2bbae886b59a11399ea260397b460cd9f5712d692d1c85f8ec090",".github/workflows/main.yml":"b0a2a1e908cad2afc050a60c9e678ceedaa5496abfa7ccbe2443225b7cefef6e",".github/workflows/publish.yml":"825add0fd18d256191ba3fd242c24ec5c878a435b4c07836e18addfc8b13b602","Cargo.lock":"9bd696e6220179a66678d59d6551022baf3c68275eebcfb5c3ef515669e77592","Cargo.toml":"4bcf99a15aa067eea875183e47b015b943599b4102d95a07ab4bdce255548ee4","Cargo.toml.orig":"fbb8e2eac2863f671d9940bea46924393ad23778c754fea8a3c08588c1667830","LICENSE-APACHE":"a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2","LICENSE-MIT":"378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397","README.md":"de412b60535de63bd312ab0df197f72b89d6aaeab166ed090f58a26dcda72bcf","src/error.rs":"f947d858ba95a9a08d16325d163b61fdf0ce40ec95b7fb08cc47c9876de9c8dc","src/lib.rs":"9b82f32a87deae5bd5a0ed36cdab3a195f9419c6befa9f77a682f262b9158722","src/unix.rs":"353cc1b9653bc30e889522dcf31c9f0d1ae120ce4c1248dfc647ea8435171cad","src/wasm.rs":"74db7bd1441b7b4d1b53cd83e23097a2b976faf4d18d3f42f583048d27611d4d","src/windows.rs":"d939574ff187be4fa6bfba4cb9f2cb95541dc8752d0e2915c8b9de90bd833755","tests/client-of-myself.rs":"ca09bf398f69df4bac1730999e954dbbc3faf3c6512678c136e0938e7e9cd0ab","tests/client.rs":"5d9b3606356c0fed0c9f5bf372f0fa09f922f93ffe910a1a9a474898d5ec9fa2","tests/helper.rs":"7b8d9eb8484ccf1e656ed235a23f62c2756045e3a6604121aee5493d8a5b1ede","tests/make-as-a-client.rs":"8be1f3fef1e9e65c7904dbaa04364bf0f44e9deab84a2a247a5a94b5cf0df9bc","tests/server.rs":"da15bf12e1df1883f660892b996c9e0d92485aace3f7b50ee70c4a8e6deae8da"},"package":"9afb3de4395d6b3e67a780b6de64b51c978ecf11cb9a462c66be7d4ca9039d33"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "9afb3de4395d6b3e67a780b6de64b51c978ecf11cb9a462c66be7d4ca9039d33"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/jobserver-0.1.34/src/lib.rs rustc-1.98.1-src/vendor/jobserver-0.1.34/src/lib.rs
+--- rustc-1.98.1-src.orig/vendor/jobserver-0.1.34/src/lib.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/jobserver-0.1.34/src/lib.rs	2026-12-28 03:54:21.926265624 +0000
+@@ -88,13 +88,15 @@
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+ 
+ mod error;
+-#[cfg(unix)]
++// AROS pipes have no non-blocking mode and cannot be polled or interrupted
++// by a signal: the tokens stay inside the process there, as for wasm.
++#[cfg(all(unix, not(target_os = "aros")))]
+ #[path = "unix.rs"]
+ mod imp;
+ #[cfg(windows)]
+ #[path = "windows.rs"]
+ mod imp;
+-#[cfg(not(any(unix, windows)))]
++#[cfg(any(not(any(unix, windows)), target_os = "aros"))]
+ #[path = "wasm.rs"]
+ mod imp;
+ 
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libc-0.2.185/.cargo-checksum.json rustc-1.98.1-src/vendor/libc-0.2.185/.cargo-checksum.json
 --- rustc-1.98.1-src.orig/vendor/libc-0.2.185/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
 +++ rustc-1.98.1-src/vendor/libc-0.2.185/.cargo-checksum.json	2026-09-14 11:45:00.926385450 +0000
@@ -1402,8 +3636,8 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/mod.rs rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/mod.rs
 --- rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/mod.rs	1970-01-01 00:00:00.000000000 +0000
-+++ rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/mod.rs	2026-11-03 12:32:27.265692643 +0000
-@@ -0,0 +1,1175 @@
++++ rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/mod.rs	2026-12-28 02:58:02.502611468 +0000
+@@ -0,0 +1,1173 @@
 +//! Bindings for the AROS C library (posixc.library / stdc.library) and
 +//! pthread.library, as shipped in the AROS SDK.
 +//!
@@ -2205,33 +4439,31 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +    }
 +}
 +
++// waitpid() stores the child's return code as it is: a child always counts
++// as having exited (aros/posixc/sys/wait.h).
 +safe_f! {
-+    pub const fn WIFEXITED(status: c_int) -> bool {
-+        (status & 0x7f) == 0
++    pub const fn WIFEXITED(_status: c_int) -> bool {
++        true
 +    }
 +
 +    pub const fn WEXITSTATUS(status: c_int) -> c_int {
-+        (status >> 8) & 0xff
++        status & 0xff
 +    }
 +
-+    pub const fn WIFSIGNALED(status: c_int) -> bool {
-+        ((status & 0x7f) + 1) as i8 >= 2
++    pub const fn WIFSIGNALED(_status: c_int) -> bool {
++        false
 +    }
 +
-+    pub const fn WTERMSIG(status: c_int) -> c_int {
-+        status & 0x7f
++    pub const fn WTERMSIG(_status: c_int) -> c_int {
++        0
 +    }
 +
-+    pub const fn WIFSTOPPED(status: c_int) -> bool {
-+        (status & 0xff) == 0x7f
++    pub const fn WIFSTOPPED(_status: c_int) -> bool {
++        false
 +    }
 +
-+    pub const fn WSTOPSIG(status: c_int) -> c_int {
-+        (status >> 8) & 0xff
-+    }
-+
-+    pub const fn WCOREDUMP(status: c_int) -> bool {
-+        (status & 0x80) != 0
++    pub const fn WSTOPSIG(_status: c_int) -> c_int {
++        0
 +    }
 +}
 +
@@ -2575,8 +4807,8 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
 +pub const WUNTRACED: c_int = 2;
 +
 +safe_f! {
-+    pub const fn WIFCONTINUED(status: c_int) -> bool {
-+        status == 0xffff
++    pub const fn WIFCONTINUED(_status: c_int) -> bool {
++        false
 +    }
 +}
 diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libc-0.2.185/src/unix/aros/net.rs rustc-1.98.1-src/vendor/libc-0.2.185/src/unix/aros/net.rs
@@ -3616,3 +5848,382 @@ diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.ori
      } else if #[cfg(target_os = "redox")] {
          mod redox;
          pub use self::redox::*;
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libloading-0.8.9/.cargo-checksum.json rustc-1.98.1-src/vendor/libloading-0.8.9/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/libloading-0.8.9/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/libloading-0.8.9/.cargo-checksum.json	2026-12-28 03:18:48.204493748 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"2c2a09896cf605d801de7c91dc9c99904e92c46aa4ec8d7963f67a12bd33f93b",".github/workflows/libloading.yml":"46df13bc0dc7c70e42bd818084fd4a3f5b8ecb74cb9b45cc585542952f96ac54","Cargo.lock":"516b49980abf75390492d18d669219adfce3b87dbabf5186b68d260ae2225c8c","Cargo.toml":"c70a979f3e8987bcf85b377d310b895b4bbeae29f6b0a28735cf48230087d5e2","Cargo.toml.orig":"a3ba7155546bbf086806c8afe512a63af09288d2afd3b26e781d4f999534eb03","LICENSE":"b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f","README.mkd":"707e1cae9fa4b691ce5cb8a3976573158fc60b67cb89948f8f5d51c5908bd0a8","src/changelog.rs":"e3683b87d485ac6369349b9bbd7b04957664b8fdbc2fee845a4c5e56ce226036","src/error.rs":"24dbe0edbe6e0c3635168cc8548a32ef8c9eb939a3f6b976d48e7b7c29d752de","src/lib.rs":"f54281f105189a23f88464b1ad02c5d5073a873e5b5736d59a03d94cb485a861","src/os/mod.rs":"6c59ef8c1120953ae6b6c32f27766c643ca90d85075c49c3545d2fe1ed82cedd","src/os/unix/consts.rs":"61a73d876c19ec0542c1ca32d43eddb3b9991761d05d79351ac831dc88900b2e","src/os/unix/mod.rs":"d080b693c0a235917d6fb462ff7ef39c344883b00d8f741b18dee184538e3530","src/os/windows/mod.rs":"bce75443921d24734fe6ebc38f4b0c5ffb6303db643c88dd54779c93014f2b38","src/safe.rs":"c91c743162488495b28a9735c20c5b9fb6ea3f06fe936cd3d19ba4d1ddb2707c","src/test_helpers.rs":"201403e143e5b3204864124cd38067cf8813d5273dc1a9099288a9dc4bdd15b6","src/util.rs":"0b6dcfb9eafff2d87966460ef6b1b99980f888813037e787ed92deee602f8c2b","tests/constants.rs":"4778c062605ed22238c1bed16de4c076d0857282f090f36e6d985dafb7b4544d","tests/functions.rs":"bfe07fc286693235b12e9e04d8d079722b320871722baf3867bcf20dfb69cc43","tests/library_filename.rs":"5f43ce556e7631a63fd5c1466c82afa8bc3fbc5613210ce185227b40431b81db","tests/markers.rs":"0ebc8f807b92e39452d35732988012cdca7ce96231c57eaac9c3f4217225ad39","tests/nagisa32.dll":"5c69b2bd9c8a6ad04165c221075fc9fade1dd66ca697399ace528a5a62328e36","tests/nagisa64.dll":"e20b95e3036f3289421abd100760874d4f455afd33c3b5b64fec56b191f7d477","tests/windows.rs":"d47752de5ce18b304697a957f430351a91b0188a80a881d6558d601df69f4036"},"package":"d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libloading-0.8.9/Cargo.toml rustc-1.98.1-src/vendor/libloading-0.8.9/Cargo.toml
+--- rustc-1.98.1-src.orig/vendor/libloading-0.8.9/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/libloading-0.8.9/Cargo.toml	2026-12-28 03:18:48.187536648 +0000
+@@ -87,4 +87,5 @@
+ check-cfg = [
+     "cfg(libloading_docs)",
+     'cfg(target_os, values("cygwin"))',
++    'cfg(target_os, values("aros"))',
+ ]
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libloading-0.8.9/src/os/unix/consts.rs rustc-1.98.1-src/vendor/libloading-0.8.9/src/os/unix/consts.rs
+--- rustc-1.98.1-src.orig/vendor/libloading-0.8.9/src/os/unix/consts.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/libloading-0.8.9/src/os/unix/consts.rs	2026-12-28 03:18:48.187709348 +0000
+@@ -88,6 +88,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "aros",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_LAZY: c_int = 1;
+@@ -128,6 +129,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "aros",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_NOW: c_int = 2;
+@@ -182,6 +184,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "aros",
+         ))] {
+             pub(super) const RTLD_GLOBAL: c_int = 0x100;
+         } else {
+@@ -227,6 +230,7 @@
+             target_os = "fuchsia",
+             target_os = "redox",
+             target_os = "hurd",
++            target_os = "aros",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_LOCAL: c_int = 0;
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libloading-0.9.0/.cargo-checksum.json rustc-1.98.1-src/vendor/libloading-0.9.0/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/libloading-0.9.0/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/libloading-0.9.0/.cargo-checksum.json	2026-12-28 03:18:29.654370266 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"b6acd17f23f2ac637c0305ac458a393f183ce733970afd51873b1b984492c5e1",".github/workflows/libloading.yml":"fbfddbb385d86163eaf67835045ea09b2f4a7a1acc19a646d6788457154d7a3e","Cargo.lock":"4c256adc91bec430276dba79e59e27a832883395e4743d7695d1be5ee34bc0b4","Cargo.toml":"4419c3b53bcbe50d15ea020c93a828028d4a35c271d74a059601e9f985b7aeee","Cargo.toml.orig":"314ff537879a9964374ea56bfb7f3c657e407483e71ac1361e50a411541ca17c","LICENSE":"b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f","README.mkd":"707e1cae9fa4b691ce5cb8a3976573158fc60b67cb89948f8f5d51c5908bd0a8","src/as_filename.rs":"ac735183f2d5ce0332486313e8a1aac808c47d6a88960e7cb74371aaf7033a0e","src/as_symbol_name.rs":"25f73e87cb2b5af804bcadb07ac32a0df2e6507766aed55381573d5a45bd9053","src/changelog.rs":"4a58aa79030b88ffc2a74d21f7d2908039acf6f0d8380f2e5501021583cbf44c","src/error.rs":"f18bd8c175cffbe59d47bd4734254d7ca5e97474e38628b1e3633a4c1a74d86c","src/lib.rs":"2672c01795cabaf355b921c51ab8fe3f245e07f02666518f9095c5924e49cf62","src/os/mod.rs":"6c59ef8c1120953ae6b6c32f27766c643ca90d85075c49c3545d2fe1ed82cedd","src/os/unix/consts.rs":"ba4e829cfcb9f6adc7485d4a11b88c8a6fe4d1a3975039686d4e47a2f873ab87","src/os/unix/mod.rs":"4794cff4f4fbe9ff24d53da4ba3495d13da4ed03ec8cbd1e869d21269b50e960","src/os/windows/mod.rs":"ebefde1dd25bf701f821760761bc1440726d23d9390d6dc9260bc6e0664ecf71","src/safe.rs":"a5be7efe1580b0944eada611dabb2f9d21daa852c224afcc13967ddc432c2875","src/test_helpers.rs":"201403e143e5b3204864124cd38067cf8813d5273dc1a9099288a9dc4bdd15b6","src/util.rs":"b489401c44da68219eee6fd3ced6915aeebfb36569b2d0f2d4298da6199e38bc","tests/constants.rs":"13527a6f6d9e0b3a9ae47bb7278eca142cebec9ecd826aba2e9f15507ba3df18","tests/functions.rs":"8760cede50700d326ea76c4177f4392ce605f6adfcd7a14c9e4aea8fb2205d06","tests/library_filename.rs":"f176b5287519ce34b22df98f5d36f172691b4e001e1b0c12c1f3522ebd98f527","tests/markers.rs":"0ebc8f807b92e39452d35732988012cdca7ce96231c57eaac9c3f4217225ad39","tests/nagisa32.dll":"5c69b2bd9c8a6ad04165c221075fc9fade1dd66ca697399ace528a5a62328e36","tests/nagisa64.dll":"e20b95e3036f3289421abd100760874d4f455afd33c3b5b64fec56b191f7d477","tests/windows.rs":"d47752de5ce18b304697a957f430351a91b0188a80a881d6558d601df69f4036"},"package":"754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/libloading-0.9.0/src/os/unix/consts.rs rustc-1.98.1-src/vendor/libloading-0.9.0/src/os/unix/consts.rs
+--- rustc-1.98.1-src.orig/vendor/libloading-0.9.0/src/os/unix/consts.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/libloading-0.9.0/src/os/unix/consts.rs	2026-12-28 03:18:29.638484069 +0000
+@@ -87,6 +87,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "aros",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_LAZY: c_int = 1;
+@@ -127,6 +128,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "aros",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_NOW: c_int = 2;
+@@ -181,6 +183,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "aros",
+         ))] {
+             pub(super) const RTLD_GLOBAL: c_int = 0x100;
+         } else {
+@@ -226,6 +229,7 @@
+             target_os = "fuchsia",
+             target_os = "redox",
+             target_os = "hurd",
++            target_os = "aros",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_LOCAL: c_int = 0;
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/parking_lot_core-0.9.12/.cargo-checksum.json rustc-1.98.1-src/vendor/parking_lot_core-0.9.12/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/parking_lot_core-0.9.12/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/parking_lot_core-0.9.12/.cargo-checksum.json	2026-12-28 03:05:59.323862772 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"1edadbff04fd94da2db69b5a2e34366f108be459beb7a8bc354d22d33c79e5ff","Cargo.lock":"bbe1ea67c9c8f448294a18fee96f8e9e80be73e6c7f4198579619d7618f2de9e","Cargo.toml":"617b6fd7c1133961c993fd5baa560180d688f6d42f59b73da11fb90089a93ca7","Cargo.toml.orig":"65c66e6fa2047c1b4212f3e6de272fc85205831d991b7ff62c8a9ccfdf34c7eb","LICENSE-APACHE":"a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2","LICENSE-MIT":"c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5","build.rs":"3698c936b75f8332d9b6b30a8a6838ea116c1ff0a819a025c9ea9696e4d8ce72","src/lib.rs":"c8c164deb6369857838b886423918383fb80ab4153e7eac5fffacbed12a533e7","src/parking_lot.rs":"ead11d575a1930c241aeec20f0e5e504bcdad637e284449ef4efcb9f9f175777","src/spinwait.rs":"0d73980c72e84fd75c73693f0b351e097353b46f4b8aaa67b3dde7c721817bf7","src/thread_parker/generic.rs":"414bd3114b40f7665efe59fa4c5033d2401eafc58b57a9ba5803949d26cc0454","src/thread_parker/linux.rs":"70bfe6c168fc431965374d921e33b3e04536cb68fde3e807a837aa38a65772b0","src/thread_parker/mod.rs":"8a18f3ac809bf47cce33e13fb94366673e4fada7612d92433a5adb56e260f028","src/thread_parker/redox.rs":"38fbede41817b6606a5612ee9456940eaf627540a4aa39de8452e355ca1df306","src/thread_parker/sgx.rs":"969a706a15b96bfd27c1c4c14aa87c0cbfc7a104cdce667262768470035dc971","src/thread_parker/unix.rs":"4cd468fcee83f29e9c923c5a574d0f5cbff0207741dae2eba99b16509fdb6ffa","src/thread_parker/wasm.rs":"86e954d009d57d2dfdbca71e5c0f116a99a182af83b7e51ed5b14fc55b2f7b01","src/thread_parker/wasm_atomic.rs":"6fbc09accc9df9d42444cec6f55d3eed2c7078a474485fa269a9f503da2ee1c5","src/thread_parker/windows/bindings.rs":"9dcfff2470db042448429f2ddc61e2b50f43613399b733609ac1f090f415ef77","src/thread_parker/windows/keyed_event.rs":"12b72b70ad9d58d943b51246621ac73223debb0b37abff990fa0f895c575f7c7","src/thread_parker/windows/mod.rs":"ff86c7fc19eb139b16d3dd0452a512e3ff3e2f18d1034303682c0b45aebd2528","src/thread_parker/windows/waitaddress.rs":"9ab190cd9aaaf89bed4535f8a0ccb81102b7abb64d4f94b31aa98f8a2acaf8de","src/util.rs":"285e6133150645525f2ca1ece41f6d35bad4e7c5e08b42b20c99d2a97e04a974","src/word_lock.rs":"57133a9da052d8e86eb38ff1968129149838918d69f52761dc8757b541f9d044"},"package":"2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/parking_lot_core-0.9.12/src/thread_parker/unix.rs rustc-1.98.1-src/vendor/parking_lot_core-0.9.12/src/thread_parker/unix.rs
+--- rustc-1.98.1-src.orig/vendor/parking_lot_core-0.9.12/src/thread_parker/unix.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/parking_lot_core-0.9.12/src/thread_parker/unix.rs	2026-12-28 03:05:59.307259972 +0000
+@@ -127,12 +127,12 @@
+ 
+ impl ThreadParker {
+     /// Initializes the condvar to use CLOCK_MONOTONIC instead of CLOCK_REALTIME.
+-    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "espidf"))]
++    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "espidf", target_os = "aros"))]
+     #[inline]
+     unsafe fn init(&self) {}
+ 
+     /// Initializes the condvar to use CLOCK_MONOTONIC instead of CLOCK_REALTIME.
+-    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "espidf")))]
++    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "espidf", target_os = "aros")))]
+     #[inline]
+     unsafe fn init(&self) {
+         let mut attr = MaybeUninit::<libc::pthread_condattr_t>::uninit();
+@@ -200,7 +200,7 @@
+ #[inline]
+ fn timespec_now() -> libc::timespec {
+     let mut now = MaybeUninit::<libc::timespec>::uninit();
+-    let clock = if cfg!(target_os = "android") {
++    let clock = if cfg!(any(target_os = "android", target_os = "aros")) {
+         // Android doesn't support pthread_condattr_setclock, so we need to
+         // specify the timeout in CLOCK_REALTIME.
+         libc::CLOCK_REALTIME
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/stacker-0.1.21/.cargo-checksum.json rustc-1.98.1-src/vendor/stacker-0.1.21/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/stacker-0.1.21/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/stacker-0.1.21/.cargo-checksum.json	2026-12-28 03:16:51.844311323 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"2f51a013eca2eea0eedd8a2a6be3fde2714b1854094ac306406edf47f2a878a5",".github/workflows/test.yml":"386eb750560b5b6e151e01c50937b03d47fd2c27ea63892c21f5588f868632cc","Cargo.lock":"173c0612229ed8202ec68bc97c952948e9f2e9c26f92c541c3c79ec9414fc0fa","Cargo.toml":"8542687e73de565bfba6df183503c77ac80453211cca98779dca9ca01e76b7bd","Cargo.toml.orig":"14a7294f2984a9ac4ec5306017a13b4455131a298f9bdd8c562b1e898f98a62d","LICENSE-APACHE":"a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2","LICENSE-MIT":"378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397","README.md":"3b4db90523bcff7d1381367418fdbdb3c866d13c95f1c4aa8185f2280ae33abb","build.rs":"8a9274309128a737566386f2534a93c69d2991da19a4543113790bc819448a53","src/alloc_stack_restore_guard.rs":"5bc62493772e407494ad48b9bf316688b7eb1b9c85f1f7a8fc183c80903697b6","src/arch/asm.h":"4c4db945e854e4ce3f0b7ba8da3755613c0e4513a7aab0604bd6a67c0ff2192d","src/arch/windows.c":"e98e08f6b5102480b8fa4dfa7ee13441845202f5ba81c60b13da2800e0a8630c","src/backends/fallback.rs":"9314cb7646b0542bf7bafd576c4aa98d6e1dd0e0e0e3632618165487062f6f18","src/backends/macos.rs":"f6a504461e951c14e1cb7c4dc5153c516a2a62039e1293ad3e66cf38a660f878","src/backends/mod.rs":"09286439a8458121cbba1aefc2893951004de40b1863e0cbcbc3dfc6665f58aa","src/backends/openbsd.rs":"bf5f1f9ff35e8b514aadf430004dc5994a8c36a6ca445d30c02595c287d1bef8","src/backends/unix.rs":"547ed9dd5facb3ea15b77f75ce64c1889dec98c3516fff73bb1c6a49be357d26","src/backends/windows.rs":"5224401ef6a157a1caaee4eda3d8a55f3337d73a31b7b0d36ba25ed1d62b66db","src/lib.rs":"509bc15f5f83a74c2bc674631ead30a0737fcc9689c0ca5b6e619cf9081a3be2","src/mmap_stack_restore_guard.rs":"73c578f5345c12263ba693837b0bfd14f32bba333448f54e3c2bd9b4d7d721f1","tests/simple.rs":"672b92078462d762441c7d50c076bdb9135ccb2d9858314af41c43925d237e55","tests/smoke.rs":"db4fd5b210123d9643aefd703be324d626d4b0f9398d7cae7f30871fba71f65b"},"package":"cddb07e32ddb770749da91081d8d0ac3a16f1a569a18b20348cd371f5dead06b"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "cddb07e32ddb770749da91081d8d0ac3a16f1a569a18b20348cd371f5dead06b"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/stacker-0.1.21/src/backends/aros.rs rustc-1.98.1-src/vendor/stacker-0.1.21/src/backends/aros.rs
+--- rustc-1.98.1-src.orig/vendor/stacker-0.1.21/src/backends/aros.rs	1970-01-01 00:00:00.000000000 +0000
++++ rustc-1.98.1-src/vendor/stacker-0.1.21/src/backends/aros.rs	2026-12-28 04:15:23.743996483 +0000
+@@ -0,0 +1,67 @@
++//! AROS: the bounds of the stack a task runs on are kept in its exec `Task`
++//! structure, and exec checks the stack pointer against them. A new stack is
++//! therefore entered through exec's `NewStackSwap()`, which updates them.
++//!
++//! The calls go through exec.library's jump table with the base as the last
++//! argument, the AROS library ABI of x86_64 and riscv64.
++
++use std::ffi::c_void;
++
++extern "C" {
++    /// exec.library's base, set up by the C start-up code.
++    static SysBase: *mut c_void;
++}
++
++/// Offset of `tc_SPLower` in `struct Task` on LP64.
++const TC_SPLOWER: usize = 104;
++
++#[repr(C)]
++struct StackSwapStruct {
++    stk_lower: *mut c_void,
++    stk_upper: *mut c_void,
++    stk_pointer: *mut c_void,
++}
++
++#[repr(C)]
++struct StackSwapArgs {
++    args: [usize; 8],
++}
++
++unsafe fn vector(lvo: isize) -> *const c_void {
++    *(SysBase as *const *const c_void).offset(-lvo)
++}
++
++pub unsafe fn guess_os_stack_limit() -> Option<usize> {
++    if SysBase.is_null() {
++        return None;
++    }
++    // FindTask(NULL), LVO 49
++    let find_task: unsafe extern "C" fn(*const u8, *mut c_void) -> *const u8 =
++        std::mem::transmute(vector(49));
++    let task = find_task(std::ptr::null(), SysBase);
++    if task.is_null() {
++        return None;
++    }
++    Some(*(task.add(TC_SPLOWER) as *const usize))
++}
++
++unsafe extern "C" fn run(callback: *mut &mut dyn FnMut()) -> usize {
++    (*callback)();
++    0
++}
++
++/// Runs `callback` on the `size` bytes of stack at `base`.
++pub unsafe fn on_stack(base: *mut u8, size: usize, mut callback: &mut dyn FnMut()) {
++    let upper = base.add(size) as *mut c_void;
++    let mut stack = StackSwapStruct { stk_lower: base as *mut c_void, stk_upper: upper, stk_pointer: upper };
++    let mut args = StackSwapArgs { args: [0; 8] };
++    args.args[0] = &mut callback as *mut &mut dyn FnMut() as usize;
++    // NewStackSwap(), LVO 134
++    let new_stack_swap: unsafe extern "C" fn(
++        *mut StackSwapStruct,
++        *const c_void,
++        *mut StackSwapArgs,
++        *mut c_void,
++    ) -> usize = std::mem::transmute(vector(134));
++    new_stack_swap(&mut stack, run as *const c_void, &mut args, SysBase);
++}
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/stacker-0.1.21/src/backends/mod.rs rustc-1.98.1-src/vendor/stacker-0.1.21/src/backends/mod.rs
+--- rustc-1.98.1-src.orig/vendor/stacker-0.1.21/src/backends/mod.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/stacker-0.1.21/src/backends/mod.rs	2026-12-28 04:15:23.752676583 +0000
+@@ -18,6 +18,9 @@
+     } else if #[cfg(target_os = "openbsd")] {
+         mod openbsd;
+         pub use openbsd::guess_os_stack_limit;
++    } else if #[cfg(all(target_os = "aros", any(target_arch = "x86_64", target_arch = "riscv64")))] {
++        pub(crate) mod aros;
++        pub use aros::guess_os_stack_limit;
+     } else if #[cfg(target_os = "macos")] {
+         mod macos;
+         pub use macos::guess_os_stack_limit;
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/stacker-0.1.21/src/lib.rs rustc-1.98.1-src/vendor/stacker-0.1.21/src/lib.rs
+--- rustc-1.98.1-src.orig/vendor/stacker-0.1.21/src/lib.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/stacker-0.1.21/src/lib.rs	2026-12-28 04:15:23.753076583 +0000
+@@ -135,11 +135,12 @@
+ 
+ psm_stack_manipulation! {
+     yes {
+-        #[cfg(not(any(target_arch = "wasm32",target_os = "hermit")))]
++        // AROS has no mmap: the new stack comes from the allocator.
++        #[cfg(not(any(target_arch = "wasm32",target_os = "hermit",target_os = "aros")))]
+         #[path = "mmap_stack_restore_guard.rs"]
+         mod stack_restore_guard;
+ 
+-        #[cfg(any(target_arch = "wasm32",target_os = "hermit"))]
++        #[cfg(any(target_arch = "wasm32",target_os = "hermit",target_os = "aros"))]
+         #[path = "alloc_stack_restore_guard.rs"]
+         mod stack_restore_guard;
+ 
+@@ -157,7 +158,15 @@
+                 let (stack_base, allocated_stack_size) = guard.stack_area();
+                 debug_assert!(allocated_stack_size >= requested_stack_size);
+                 set_stack_limit(Some(stack_base as usize));
++                // exec has to know the bounds of the stack the task is on.
++                #[cfg(all(target_os = "aros", any(target_arch = "x86_64", target_arch = "riscv64")))]
++                {
++                    backends::aros::on_stack(stack_base, allocated_stack_size, callback);
++                    drop(guard);
++                    return;
++                }
+                 // TODO should we not pass `allocated_stack_size` here?
++                #[allow(unreachable_code)]
+                 let panic = psm::on_stack(stack_base, requested_stack_size, move || {
+                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback)).err()
+                 });
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/target-lexicon-0.13.4/.cargo-checksum.json rustc-1.98.1-src/vendor/target-lexicon-0.13.4/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/target-lexicon-0.13.4/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/target-lexicon-0.13.4/.cargo-checksum.json	2026-12-28 03:17:39.484061819 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"d7c8105b5baf4ddcc0fe5237de24d21d1b7e27820717dcec3803c47f73a950d9",".github/actions/install-rust/README.md":"ec3413893c747ac6a33cdf3331a5d17b9dfdb5b938c8d8edeb124c739feddfdf","Cargo.lock":"d4365f2f63bdd9703f976c4eb8b632f69d7426a2a827a9b33d08176ede3a4c6b","Cargo.toml":"578368f3a691457a385020541802e06034f03d0884efb6da817f0e230e527791","Cargo.toml.orig":"fb325c550e6298ac9b552e79e7bfbab08d6efcfa70df475f214e06ef59985132","LICENSE":"268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5","README.md":"608a98115ed2846984e68cbbea120473f9803c04297898c06435336a24bf4c32","build.rs":"678ba872ef2254e8901d6a00536f64d74d375d919f845113bd3ded709b6edb4a","src/data_model.rs":"17d2a169891723972f726c95d03a20c4a1482464c685028685f48ca976482a1c","src/host.rs":"f51aae5e56e531648b94afd85012f73aad5615e634df64d2b1445a0e0285d8ba","src/lib.rs":"c372de38d232f90d1aa7142702fd122b00f3b8fcb87b9bb0a2177ed9b7c4b6e7","src/parse_error.rs":"b3735eabc0fd0a9dfdd6375662f20ec96a79852a00a05a98fb2e421545285e53","src/targets.rs":"e51c256e555be425b8a912460e7c68c42b2788d3ea611908bc6727f7bb4f678a","src/triple.rs":"76ca408aeb22b5ac334483dba9024975a65c7d470ae71c9bfd0cf7b8bfa1b5ec"},"package":"b1dd07eb858a2067e2f3c7155d54e929265c264e6f37efe3ee7a8d1b5a1dd0ba"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "b1dd07eb858a2067e2f3c7155d54e929265c264e6f37efe3ee7a8d1b5a1dd0ba"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/target-lexicon-0.13.4/src/targets.rs rustc-1.98.1-src/vendor/target-lexicon-0.13.4/src/targets.rs
+--- rustc-1.98.1-src.orig/vendor/target-lexicon-0.13.4/src/targets.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/target-lexicon-0.13.4/src/targets.rs	2026-12-28 03:17:39.483798119 +0000
+@@ -693,6 +693,7 @@
+ pub enum OperatingSystem {
+     Unknown,
+     Aix,
++    Aros,
+     AmdHsa,
+     Bitrig,
+     Cloudabi,
+@@ -769,6 +770,7 @@
+         match self {
+             Unknown => Cow::Borrowed("unknown"),
+             Aix => Cow::Borrowed("aix"),
++            Aros => Cow::Borrowed("aros"),
+             AmdHsa => Cow::Borrowed("amdhsa"),
+             Bitrig => Cow::Borrowed("bitrig"),
+             Cloudabi => Cow::Borrowed("cloudabi"),
+@@ -1624,6 +1626,7 @@
+         Ok(match s {
+             "unknown" => Unknown,
+             "aix" => Aix,
++            "aros" => Aros,
+             "amdhsa" => AmdHsa,
+             "bitrig" => Bitrig,
+             "cloudabi" => Cloudabi,
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/tempfile-3.23.0/.cargo-checksum.json rustc-1.98.1-src/vendor/tempfile-3.23.0/.cargo-checksum.json
+--- rustc-1.98.1-src.orig/vendor/tempfile-3.23.0/.cargo-checksum.json	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/tempfile-3.23.0/.cargo-checksum.json	2026-12-28 03:12:15.508507465 +0000
+@@ -1 +1 @@
+-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{".cargo_vcs_info.json":"9ef03d26d68ac6451f9d809285dd6bbeb58435a743a31dd2c6e6ae145fb570d5",".github/dependabot.yml":"514557e7c5180a3f89e89cdc98112fd32c362216ae8478bfac4dcfee874f330f",".github/workflows/ci.yml":"9ab438da227aa294b3b38076029c71eee0a2a337439866b2a682fc15bc4eabff",".github/workflows/run-on-host.sh":"1a96781236b34e9bb4df9245a0b6d5fe9ebe7c460e9521b556b57485bf8f6251","CHANGELOG.md":"eb3a625436922238a02d1d237ff5f00051cca76b8da22b7a0491240589136107","Cargo.lock":"1446579b9a4a8d84b6ad93423b53f91d33da1e82f5199607d602ecb79cb664d9","Cargo.toml":"c1c815395a328c40cd1785787a0abd8b431512918e97eebd7d013f5a8b602158","Cargo.toml.orig":"198c2c53322211e5435a22a9762dd44deee0e57aba3cbfaf72a6515468d067b5","LICENSE-APACHE":"a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2","LICENSE-MIT":"8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36","README.md":"972f1c35ec653943e067fd2c3d09e78f593b2e9e1eafd5b9668bf3653513de3e","deny.toml":"f959a3082e83c28f3f5ea4a91bd45b90ceca252385fa61257c95cbb68ef4c3e1","src/dir/imp/any.rs":"744ee1f31d934f8acf54e1412fee93def3321b153b33c28ace71b12c65cf1e4b","src/dir/imp/mod.rs":"4df49b0c0e25a436ceaf566cfc0ca3da6793a91e6e29774d5628a482848f630c","src/dir/imp/unix.rs":"fd1f2162b5fd741f6395c8ef0b34c2430fe9ffb1414bc381c17d5193828e3806","src/dir/mod.rs":"d144325a6528a9a6e7c78a42e0eec42ee401c3b834ef5851376323725756f219","src/env.rs":"97e63846efec09c77d3f784424a717a804004cafc095f53db8574658bf4a8a81","src/error.rs":"cc7d8eace0fff11cb342158d2885d5637bfb14b24ef30755e808554772039c5f","src/file/imp/mod.rs":"09a9e287ffd0c6bfa6750608bd52b2c747885412312c5ccddf37e31b9a8ebb8d","src/file/imp/other.rs":"9efa22cc67555bef747e1870e8deb74c3d57b4c0fed751b34f81eeff910b5a88","src/file/imp/unix.rs":"41afe2e04d6d7e687d0764662af6504e55bb1ad3feeabd8353ecf510dc97ad1e","src/file/imp/windows.rs":"52c5b6498f22b0834d713ade6ab791526bd8c930e29aa78507026f7c11add22b","src/file/mod.rs":"42deb79b269885bb228a173ca170c66d88999b3a985f9002f0925155ac798ce9","src/lib.rs":"a2f0ce6ef67b51e5ad69283657851135b630cd4cdaec1e374e7697f04a3ca7dc","src/spooled.rs":"f53a0dbff8a596ca3728f28744ee4b89a31ea5f903d6501c8396fd328b663208","src/util.rs":"dbcb3cb6dd114e83afdab8e0d2a7c4e521383025313f8397570a71ee5d5cfa78","tests/env.rs":"50f6ffe70080adec84ae883fe5a756aa98b07b88c77f22ca20a8478d355ae74c","tests/namedtempfile.rs":"568223d7fa4f7a3dcfcb862f91ac387716061afc8c2e7268fcd6a5cceb26ab1f","tests/spooled.rs":"a0d08fc5546fa7f93662919ca4cec99f2f5d7fc030a90cfe1c97efbf67ecd84f","tests/tempdir.rs":"b52cbe9937525075c83091da520734ef0c4eac35cd13c9c121000e2dcef87cc5","tests/tempfile.rs":"f3c3db1e577c3100d49c09d1f49567c04cb5992743441b4172cd15847444d5f1"},"package":"2d31c77bdf42a745371d260a26ca7163f1e0924b64afa0b688e61b5a9fa02f16"}
+\ No newline at end of file
++{"$comment": "This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.", "files": {}, "package": "2d31c77bdf42a745371d260a26ca7163f1e0924b64afa0b688e61b5a9fa02f16"}
+\ No newline at end of file
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/tempfile-3.23.0/Cargo.toml rustc-1.98.1-src/vendor/tempfile-3.23.0/Cargo.toml
+--- rustc-1.98.1-src.orig/vendor/tempfile-3.23.0/Cargo.toml	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/tempfile-3.23.0/Cargo.toml	2026-12-28 03:12:15.508362165 +0000
+@@ -80,7 +80,7 @@
+ [dev-dependencies.doc-comment]
+ version = "0.3"
+ 
+-[target.'cfg(any(unix, target_os = "wasi"))'.dependencies.rustix]
++[target.'cfg(all(any(unix, target_os = "wasi"), not(target_os = "aros")))'.dependencies.rustix]
+ version = "1.0.0"
+ features = ["fs"]
+ 
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/vendor/tempfile-3.23.0/src/file/imp/unix.rs rustc-1.98.1-src/vendor/tempfile-3.23.0/src/file/imp/unix.rs
+--- rustc-1.98.1-src.orig/vendor/tempfile-3.23.0/src/file/imp/unix.rs	2026-09-01 06:56:03.000000000 +0000
++++ rustc-1.98.1-src/vendor/tempfile-3.23.0/src/file/imp/unix.rs	2026-12-28 03:12:15.502935565 +0000
+@@ -5,11 +5,14 @@
+ use crate::util;
+ use std::path::Path;
+ 
+-#[cfg(not(target_os = "redox"))]
++#[cfg(not(any(target_os = "redox", target_os = "aros")))]
+ use {
+     rustix::fs::{rename, unlink},
+     std::fs::hard_link,
+ };
++// AROS: std has all that is needed here.
++#[cfg(target_os = "aros")]
++use std::fs::{hard_link, remove_file as unlink, rename};
+ 
+ pub fn create_named(
+     path: &Path,
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc/build.rs rustc-1.98.1-src/compiler/rustc/build.rs
+--- rustc-1.98.1-src.orig/compiler/rustc/build.rs
++++ rustc-1.98.1-src/compiler/rustc/build.rs
+@@ -7,6 +7,11 @@
+     let target_env = env::var("CARGO_CFG_TARGET_ENV");
+     if Ok("windows") == target_os.as_deref() && Ok("msvc") == target_env.as_deref() {
+         set_windows_exe_options();
++    } else if Ok("aros") == target_os.as_deref() {
++        // The C library then takes paths in the form make and the shell of
++        // the build tools use (/Volume/directory) as well as AROS ones.
++        println!("cargo:rustc-link-arg-bin=rustc-main=-nix");
++        println!("cargo:rerun-if-changed=build.rs");
+     } else {
+         // Avoid rerunning the build script every time.
+         println!("cargo:rerun-if-changed=build.rs");
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_data_structures/src/profiling.rs rustc-1.98.1-src/compiler/rustc_data_structures/src/profiling.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_data_structures/src/profiling.rs
++++ rustc-1.98.1-src/compiler/rustc_data_structures/src/profiling.rs
+@@ -994,7 +994,8 @@
+             }
+         }
+     }
+-    unix => {
++    // AROS has no /proc; a path there asks the user for a volume of that name.
++    all(unix, not(target_os = "aros")) => {
+         pub fn get_resident_set_size() -> Option<usize> {
+             use libc::{sysconf, _SC_PAGESIZE};
+             let field = 1;
+diff -ruN -x build -x bootstrap.toml -x '*.orig' -x '*.rej' rustc-1.98.1-src.orig/compiler/rustc_span/src/source_map.rs rustc-1.98.1-src/compiler/rustc_span/src/source_map.rs
+--- rustc-1.98.1-src.orig/compiler/rustc_span/src/source_map.rs
++++ rustc-1.98.1-src/compiler/rustc_span/src/source_map.rs
+@@ -1071,10 +1071,13 @@
+                     // We can only use the heuristic because `add_external_src` checks the file
+                     // content hash.
+                     let maybe_remapped_path = name.path(RemapPathScopeComponents::DIAGNOSTICS);
+-                    self.path_mapping
+-                        .reverse_map_prefix_heuristically(maybe_remapped_path)
+-                        .map(Cow::from)
+-                        .unwrap_or(maybe_remapped_path.into())
++                    match self.path_mapping.reverse_map_prefix_heuristically(maybe_remapped_path) {
++                        Some(path) => Cow::from(path),
++                        // A remapped name is not a file of this machine. AROS would
++                        // ask the user for a volume named after its first component.
++                        None if cfg!(target_os = "aros") => return None,
++                        None => maybe_remapped_path.into(),
++                    }
+                 }
+             };
+ 

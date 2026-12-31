@@ -1284,7 +1284,9 @@ LONG CONMain(struct ExecBase *SysBase)
                     fh->usecount--;
                     D(bug("[con:handler] ACTION_END (usecount %d)\n", fh->usecount));
                     if (fh->usecount <= 0) {
-                        if (fh->flags & FHFLG_WAIT) {
+                        /* A console opened AUTO may have no window. Then there is nothing to wait for. */
+                        if ((fh->flags & FHFLG_WAIT) &&
+                            (fh->window || (fh->flags & FHFLG_ICONIFIED))) {
                             D(bug("[con:handler] Delayed close, waiting...\n"));
 
                             /*

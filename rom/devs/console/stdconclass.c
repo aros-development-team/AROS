@@ -640,7 +640,8 @@ static VOID stdcon_docommand(Class *cl, Object *o,
         {
             IPTR origin = msg->NumParams ? params[0] :
                 (w->Flags & WFLG_GIMMEZEROZERO ? 0 : w->BorderLeft);
-            IPTR limit = (IPTR)w->Width - (IPTR)w->BorderRight;
+            IPTR limit = (w->Flags & WFLG_GIMMEZEROZERO) ? w->GZZWidth :
+                w->Width - w->BorderRight;
             BOOL manual =
                 (ICU(o)->conFlags & CF_MANUAL_LINE_LENGTH) != 0;
 
@@ -659,7 +660,8 @@ static VOID stdcon_docommand(Class *cl, Object *o,
         {
             IPTR origin = msg->NumParams ? params[0] :
                 (w->Flags & WFLG_GIMMEZEROZERO ? 0 : w->BorderTop);
-            IPTR limit = (IPTR)w->Height - (IPTR)w->BorderBottom;
+            IPTR limit = (w->Flags & WFLG_GIMMEZEROZERO) ? w->GZZHeight :
+                w->Height - w->BorderBottom;
             BOOL manual =
                 (ICU(o)->conFlags & CF_MANUAL_PAGE_LENGTH) != 0;
 

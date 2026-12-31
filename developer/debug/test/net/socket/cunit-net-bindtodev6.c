@@ -31,7 +31,7 @@ static struct in6_addr linklocal[2];
 static int exists[2];    /* the interface is there */
 static int have[2];      /* ...and has a link-local address */
 
-#define NEED_IF(n) do { if (!have[0] || ((n) > 1 && !have[1])) { CU_PASS("no suitable interfaces - skipping"); return; } } while (0)
+#define NEED_IF(n) do { if (!have[0] || ((n) > 1 && !have[1])) { ST_SKIP("no suitable interfaces"); return; } } while (0)
 
 /* The interface's index: asked of a socket of whichever family there is. */
 static int index_of(const char *name, unsigned *index)
@@ -292,7 +292,7 @@ void testBINDTODEV6_TCP4_LISTENER(void)
     int l;
 
     if (!exists[0]) {
-        CU_PASS("no such interface - skipping");
+        ST_SKIP("no such interface");
         return;
     }
     CU_ASSERT_FATAL((l = tcp_listener(AF_INET, 0, &port)) >= 0);

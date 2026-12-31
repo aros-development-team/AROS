@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
  
     Desc: Dir CLI command
 */
@@ -15,6 +15,7 @@
 #include <dos/dos.h>
 #include <dos/exall.h>
 #include <dos/datetime.h>
+#include <dos/dostags.h>
 #include <utility/tagitem.h>
 #include <utility/utility.h>
 
@@ -72,15 +73,24 @@
                commands are:
  
                Return      --  Goto the next file or directory.
-               E/ENTER     --  Enters a directory.
-               B/BACK      --  Go back one directory level.
+               E/ENTER     --  Enter a directory (directories only).
+               B/BACK      --  Go back one directory level. In the
+                               directory DIR was started with, this skips
+                               the remaining directories and goes on with
+                               the files, or ends the listing if entered
+                               at a file.
                DEL/DELETE  --  Delete a file or an empty directory.
-               T/TYPE      --  Display content of a file.
-               C/COM       --  Let the file or directory be the input of
-                               a DOS command (which specified after the C or
-                               COM or specified separately later).
+               T/TYPE      --  Display content of a file (files only).
+               C/COM       --  Execute a DOS command. The command can be
+                               given in quotes after the C or COM,
+                               otherwise DIR asks for it. It is executed
+                               in the current directory of the Shell, not
+                               in the listed directory.
                Q/QUIT      --  Quit interactive mode.
- 
+               ?           --  Display a list of the available commands.
+
+               After T and C the same name is offered again.
+
     RESULT
  
     NOTES
@@ -89,9 +99,6 @@
  
     BUGS
  
-    Interactive mode isn't fully working. It only walks stepwise
-    through the directory.
-
     SEE ALSO
  
     INTERNALS
@@ -103,6 +110,7 @@ struct table
     char **entries;
     LONG  *types;       /* typed tables only: ALL reads a directory's type */
     BOOL   typed;
+    BOOL   paths;       /* the entries are paths, show only their file part */
     int    num;
     int    max;
 };
@@ -117,6 +125,7 @@ struct DirLock
 /* Global variables */
 int g_indent;
 int g_skipped;      /* directories ALL could not list */
+BOOL g_quit;        /* QUIT was entered in interactive mode */
 struct UtilityBase *UtilityBase;
 
 /*  Prototypes  */
@@ -131,9 +140,8 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL dirs,
 static
 void showline(char *fmt, RAWARG args);
 static
-void maybeShowline(char *format, RAWARG args, BOOL doIt, BOOL inter);
-static
-void maybeShowlineCR(char *format, RAWARG args, BOOL doIt, BOOL inter);
+LONG interact(char *format, CONST_STRPTR shown, BPTR dirlock,
+              CONST_STRPTR name, BOOL isdir);
 
 static
 int CheckDir(BPTR lock, struct ExAllData *ead, ULONG eadSize,
@@ -153,23 +161,37 @@ static
 LONG skipFailed(LONG error, CONST_STRPTR dir);
 
 static
-TEXT* getLine(CONST_STRPTR prompt, TEXT *buffer, LONG buflen);
+BOOL getLine(CONST_STRPTR prompt, TEXT *buffer, LONG buflen);
 
-#define  INTERARG_TEMPLATE  "E=ENTER/S,B=BACK/S,T=TYPE/S,DEL=DELETE/S,Q=QUIT/S,C=COM/S,COMMAND"
+/* Both templates must have the same layout, see the enum below */
+#define INTERARG_TEMPLATE_DIR   "E=ENTER/S,B=BACK/S,DEL=DELETE/S,Q=QUIT/S,C=COM/S,COMMAND"
+#define INTERARG_TEMPLATE_FILE  "T=TYPE/S,B=BACK/S,DEL=DELETE/S,Q=QUIT/S,C=COM/S,COMMAND"
 
 enum
 {
-    INTERARG_ENTER = 0,
+    INTERARG_ENTERTYPE = 0,     /* ENTER for directories, TYPE for files */
     INTERARG_BACK,
     INTERARG_DELETE,
-    INTERARG_TYPE,
     INTERARG_QUIT,
     INTERARG_COM,
     INTERARG_COMMAND,
     NOOFINTERARGS
 };
 
-AROS_SH6(Dir, 50.10,
+#define INTER_LINE_LEN          512
+
+/* What to do after a name was shown */
+enum
+{
+    ACTION_NEXT = 0,    /* go on with the next name */
+    ACTION_ENTER,       /* list this directory */
+    ACTION_BACK,        /* go back one directory level */
+    ACTION_DELETED,     /* the object is gone, go on with the next name */
+    ACTION_QUIT,        /* end everything, g_quit is set */
+    ACTION_BREAK        /* CTRL-C, IoErr() is set */
+};
+
+AROS_SH6(Dir, 50.12,
         AROS_SHA(CONST_STRPTR, ,DIR  ,    , NULL),
         AROS_SHA(CONST_STRPTR, ,OPT  , /K , NULL),
         AROS_SHA(BOOL,         ,ALL  , /S , FALSE),
@@ -191,6 +213,8 @@ AROS_SH6(Dir, 50.10,
     LONG iswild;
 
     g_indent = 0;
+    g_skipped = 0;
+    g_quit = FALSE;
 
     UtilityBase = (struct UtilityBase *)OpenLibrary("utility.library", 37);
     if (!UtilityBase)
@@ -384,78 +408,218 @@ int compare_strings(const void * s1, const void * s2)
 
 
 static
-void maybeShowlineCR(char *format, RAWARG args, BOOL doIt, BOOL inter)
+int compare_paths(const void * s1, const void * s2)
 {
-    maybeShowline(format, args, doIt, inter);
-
-    if (!inter)
-    {
-        PutStr("\n");
-    }
+    return mystrcasecmp(FilePart(*(char **)s1), FilePart(*(char **)s2));
 }
 
 
+/* Interactive mode: copy a file to the output */
 static
-void maybeShowline(char *format, RAWARG args, BOOL doIt, BOOL inter)
+void typeFile(CONST_STRPTR name)
 {
-    if (doIt)
+    TEXT buffer[INTER_LINE_LEN];
+    TEXT last = '\n';
+    LONG len;
+    LONG ioerr = 0;
+    BPTR fh = Open(name, MODE_OLDFILE);
+
+    if (fh == BNULL)
     {
-        showline(format, args);
+        PrintFault(IoErr(), name);
+        return;
+    }
 
-        if (inter)
+    Flush(Output());
+
+    while ((len = Read(fh, buffer, sizeof(buffer))) > 0)
+    {
+        if (SetSignal(0L, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
         {
-            struct RDArgs *inter_rdargs = AllocDosObject(DOS_RDARGS, NULL);
-            if (inter_rdargs)
-            {
-                IPTR  interArgs[NOOFINTERARGS] = { (IPTR)FALSE,
-                                                   (IPTR)FALSE,
-                                                   (IPTR)FALSE,
-                                                   (IPTR)FALSE,
-                                                   (IPTR)FALSE,
-                                                   (IPTR)FALSE,
-                                                   (IPTR)NULL };
-                TEXT buffer[80];
-                memset(inter_rdargs, 0, sizeof *inter_rdargs);
-                
-                if (getLine(" ? ", buffer, sizeof buffer))
-                {
-                    inter_rdargs->RDA_Source.CS_Buffer = buffer;
-                    inter_rdargs->RDA_Source.CS_Length = sizeof buffer;
+            ioerr = ERROR_BREAK;
+            break;
+        }
+        if (Write(Output(), buffer, len) != len)
+        {
+            ioerr = IoErr();
+            break;
+        }
+        last = buffer[len - 1];
+    }
+    if (len < 0)
+        ioerr = IoErr();
 
-                    if (ReadArgs(INTERARG_TEMPLATE, interArgs, inter_rdargs))
-                    {
-#if 0
-                        if (interArgs[ARG_ENTER])
-                        {
-                            return c_Enter;
-                        }
-                        else if (interArgs[ARG_BACK])
-                        {
-                            return c_Back;
-                        }
-                        else if (interArgs[ARG_DELETE])
-                        {
-                            return c_Delete;
-                        }
-                        else if (interArgs[ARG_QUIT])
-                        {
-                            return c_Quit;
-                        }
-                        else if (interArgs[ARG_COM])
-                        {
-                            return c_Com;
-                        }
-                        else if (interArgs[ARG_COMMAND] != NULL)
-                        {
-                            command =
-                                return c_Command;
-                        }
-#endif
-                        FreeArgs(inter_rdargs);
-                    }
-                }
-                FreeDosObject(DOS_RDARGS, inter_rdargs);
+    Close(fh);
+
+    if (last != '\n')
+        PutStr("\n");
+    if (ioerr != 0)
+        PrintFault(ioerr, name);
+}
+
+
+/* Interactive mode: execute a DOS command in the Shell's current directory */
+static
+void runCommand(CONST_STRPTR command)
+{
+    if (command[0] == '\0')
+        return;
+
+    Flush(Output());
+    /* The command shares our input stream and would discard what is
+       buffered there. This seeks back to what we have not read yet. */
+    Flush(Input());
+
+    if (SystemTags(command, SYS_UserShell, TRUE, TAG_DONE) == -1)
+        PrintFault(IoErr(), command);
+
+    /* A break was meant for the command */
+    SetSignal(0L, SIGBREAKF_CTRL_C);
+}
+
+
+/* Is '?' the only thing on the line? */
+static
+BOOL isHelp(CONST_STRPTR line)
+{
+    while (*line == ' ' || *line == '\t')
+        line++;
+    if (*line++ != '?')
+        return FALSE;
+    while (*line == ' ' || *line == '\t')
+        line++;
+
+    return *line == '\0';
+}
+
+
+/* Interactive mode: show a name and execute the commands entered for it
+   until one of them leaves the name. The object is addressed by name
+   relative to dirlock, or to the current directory if that is BNULL. */
+static
+LONG interact(char *format, CONST_STRPTR shown, BPTR dirlock,
+              CONST_STRPTR name, BOOL isdir)
+{
+    CONST_STRPTR template = isdir ? INTERARG_TEMPLATE_DIR
+                                  : INTERARG_TEMPLATE_FILE;
+    TEXT line[INTER_LINE_LEN + 1];      /* + 1 for the newline */
+    TEXT command[INTER_LINE_LEN];
+    BOOL help = FALSE;
+
+    for (;;)
+    {
+        IPTR args[NOOFINTERARGS] = { 0 };
+        struct RDArgs *rdargs;
+        BPTR olddir = BNULL;
+        BOOL ok;
+
+        if (help)
+        {
+            PutStr(template);
+            ok = getLine(": ", line, INTER_LINE_LEN);
+        }
+        else
+        {
+            showline(format, (RAWARG)&shown);
+            ok = getLine(" ? ", line, INTER_LINE_LEN);
+        }
+        help = FALSE;
+
+        if (SetSignal(0L, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
+        {
+            SetIoErr(ERROR_BREAK);
+            return ACTION_BREAK;
+        }
+
+        if (!ok)
+        {
+            /* End of input */
+            g_quit = TRUE;
+            return ACTION_QUIT;
+        }
+
+        if (isHelp(line))
+        {
+            help = TRUE;
+            continue;
+        }
+
+        rdargs = AllocDosObject(DOS_RDARGS, NULL);
+        if (rdargs == NULL)
+        {
+            PrintFault(ERROR_NO_FREE_STORE, NULL);
+            g_quit = TRUE;
+            return ACTION_QUIT;
+        }
+
+        /* ReadArgs() wants the line to end with a newline */
+        strcat(line, "\n");
+        rdargs->RDA_Source.CS_Buffer = line;
+        rdargs->RDA_Source.CS_Length = strlen(line);
+        rdargs->RDA_Source.CS_CurChr = 0;
+        rdargs->RDA_Flags |= RDAF_NOPROMPT;
+
+        command[0] = '\0';
+        ok = ReadArgs(template, args, rdargs) != NULL;
+        if (ok)
+        {
+            /* The string is gone after FreeArgs() */
+            if (args[INTERARG_COMMAND])
+                strcpy(command, (char *)args[INTERARG_COMMAND]);
+            FreeArgs(rdargs);
+        }
+        FreeDosObject(DOS_RDARGS, rdargs);
+
+        if (!ok || (command[0] != '\0' && !args[INTERARG_COM]))
+        {
+            PutStr("Invalid response - try again\n");
+        }
+        else if (args[INTERARG_COM])
+        {
+            if (command[0] != '\0' ||
+                getLine("Command ? ", command, sizeof(command)))
+            {
+                runCommand(command);
             }
+        }
+        else if (args[INTERARG_QUIT])
+        {
+            g_quit = TRUE;
+            return ACTION_QUIT;
+        }
+        else if (args[INTERARG_BACK])
+        {
+            return ACTION_BACK;
+        }
+        else if (args[INTERARG_DELETE])
+        {
+            LONG ioerr = 0;
+
+            if (dirlock != BNULL)
+                olddir = CurrentDir(dirlock);
+            if (!DeleteFile(name))
+                ioerr = IoErr();
+            if (dirlock != BNULL)
+                CurrentDir(olddir);
+
+            if (ioerr == 0)
+                return ACTION_DELETED;
+            PrintFault(ioerr, shown);
+        }
+        else if (args[INTERARG_ENTERTYPE])
+        {
+            if (isdir)
+                return ACTION_ENTER;
+
+            if (dirlock != BNULL)
+                olddir = CurrentDir(dirlock);
+            typeFile(name);
+            if (dirlock != BNULL)
+                CurrentDir(olddir);
+        }
+        else
+        {
+            return ACTION_NEXT;
         }
     }
 }
@@ -473,20 +637,23 @@ void showline(char *fmt, RAWARG args)
 }
 
 
-// Returns TRUE if all lines shown, FALSE if broken by SIGBREAKF_CTRL_C
+// Returns TRUE if all lines shown or the user left the listing,
+// FALSE if broken by SIGBREAKF_CTRL_C
 static
-BOOL showfiles(struct table *files, BOOL inter)
+BOOL showfiles(struct table *files, BPTR dirlock, BOOL inter)
 {
     CONST_STRPTR argv[2];
     ULONG t;
 
-    qsort(files->entries, files->num, sizeof(char *),compare_strings);
+    qsort(files->entries, files->num, sizeof(char *),
+          files->paths ? compare_paths : compare_strings);
 
     if (inter)
     {
         for (t = 0; t < files->num; t++)
         {
-            argv[0] = files->entries[t];
+            CONST_STRPTR name = files->entries[t];
+            LONG action;
 
             if (SetSignal(0L,SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
             {
@@ -494,7 +661,12 @@ BOOL showfiles(struct table *files, BOOL inter)
                 return FALSE;
             }
 
-            maybeShowlineCR("  %s", (RAWARG)argv, TRUE, inter);
+            action = interact("  %s", files->paths ? FilePart(name) : name,
+                              dirlock, name, FALSE);
+            if (action == ACTION_BREAK)
+                return FALSE;
+            if (action == ACTION_BACK || action == ACTION_QUIT)
+                break;
         }
     }
     else
@@ -510,18 +682,80 @@ BOOL showfiles(struct table *files, BOOL inter)
                 return FALSE;
             }
 
-            maybeShowlineCR("  %-32.s %s", (RAWARG)argv, TRUE, inter);
+            showline("  %-32.s %s", (RAWARG)argv);
+            PutStr("\n");
         }
     }
     return TRUE;
 }
 
 
+/* Show a directory name. In interactive mode the directory is addressed
+   by name relative to dirlock, see interact(). */
 static
-BOOL showdir(char *dirName, BOOL inter)
+LONG showdir(CONST_STRPTR shown, BPTR dirlock, CONST_STRPTR name, BOOL inter)
 {
-    maybeShowlineCR("%s (dir)", (RAWARG)&dirName, TRUE, inter);
-    return TRUE;
+    if (inter)
+        return interact("%s (dir)", shown, dirlock, name, TRUE);
+
+    showline("%s (dir)", (RAWARG)&shown);
+    PutStr("\n");
+
+    return ACTION_NEXT;
+}
+
+
+/* Show the full name of a directory found by a pattern */
+static
+LONG showPatternDir(CONST_STRPTR path, BOOL inter)
+{
+    LONG action = ACTION_NEXT;
+    BPTR l = Lock(path, SHARED_LOCK);
+
+    if (l != BNULL)
+    {
+        UBYTE name[512];
+        name[0] = 0;
+        NameFromLock(l, name, 512);
+        UnLock(l);
+        action = showdir(name, BNULL, path, inter);
+    }
+
+    return action;
+}
+
+
+/* Interactive mode: walk through the directories found by a pattern. This
+   is done after the matching, which could be confused by deleted entries.
+   The type of an entry tells if ALL may enter it. */
+static
+LONG interPatternDirs(struct table *dirs, BOOL all, BOOL doDirs,
+                      BOOL doFiles)
+{
+    LONG error = RETURN_OK;
+    int  t;
+
+    for (t = 0; t < dirs->num && error == RETURN_OK && !g_quit; t++)
+    {
+        CONST_STRPTR path = dirs->entries[t];
+        LONG action = ACTION_NEXT;
+
+        if (doDirs)
+            action = showPatternDir(path, TRUE);
+
+        if (action == ACTION_BREAK)
+            return RETURN_FAIL;
+        if (action == ACTION_BACK)
+            break;
+        if (action == ACTION_ENTER ||
+            (action == ACTION_NEXT && all && dirs->types[t]))
+        {
+            error = doDir(path, NULL, all, doDirs, doFiles, TRUE);
+            error = skipFailed(error, path);
+        }
+    }
+
+    return error;
 }
 
 
@@ -529,6 +763,7 @@ static
 LONG doPatternDir(CONST_STRPTR dirPat, BOOL all, BOOL doDirs, BOOL doFiles, BOOL inter)
 {
     struct table files;
+    struct table dirs;          /* only used in interactive mode */
     struct AnchorPath *ap;      /* Matching structure */
 
     LONG  match;                /* Loop variable */
@@ -539,8 +774,16 @@ LONG doPatternDir(CONST_STRPTR dirPat, BOOL all, BOOL doDirs, BOOL doFiles, BOOL
     files.entries = NULL;
     files.types = NULL;
     files.typed = FALSE;
+    files.paths = inter;        /* the commands need the whole path */
     files.max = 0;
     files.num = 0;
+
+    dirs.entries = NULL;
+    dirs.types = NULL;
+    dirs.typed = TRUE;
+    dirs.paths = TRUE;
+    dirs.max = 0;
+    dirs.num = 0;
 
     ap = (struct AnchorPath *)AllocVec(sizeof(struct AnchorPath) + MAX_PATH_LEN, MEMF_CLEAR);
 
@@ -561,37 +804,39 @@ LONG doPatternDir(CONST_STRPTR dirPat, BOOL all, BOOL doDirs, BOOL doFiles, BOOL
                 if (ap->ap_Info.fib_DirEntryType > 0)
 #endif /* USE_SOFTLINKCHECK */
                 {
-                    if (doDirs)
+                    struct DirLock up;
+                    BOOL enter;
+
+                    if (doDirs && !inter)
+                        showPatternDir(ap->ap_Buf, FALSE);
+
+                    up.lock = ap->ap_Current->an_Lock;
+                    up.parent = NULL;
+
+                    enter = all && canEnter(ap->ap_Info.fib_DirEntryType,
+                                            up.lock,
+                                            ap->ap_Info.fib_FileName, &up);
+                    if (inter)
                     {
-                        BPTR l = Lock(ap->ap_Buf, SHARED_LOCK);
-                        if (l != BNULL)
+                        if (!AddEntry(&dirs, ap->ap_Buf, enter))
                         {
-                            UBYTE name[512];
-                            name[0] = 0;
-                            NameFromLock(l, name, 512);
-                            UnLock(l);
-                            showdir(name, inter);
+                            ioerr = ERROR_NO_FREE_STORE;
+                            error = RETURN_FAIL;
+                            break;
                         }
                     }
-                    if (all)
+                    else if (enter)
                     {
-                        struct DirLock up;
-
-                        up.lock = ap->ap_Current->an_Lock;
-                        up.parent = NULL;
-
-                        if (canEnter(ap->ap_Info.fib_DirEntryType, up.lock,
-                                     ap->ap_Info.fib_FileName, &up))
-                        {
-                            error = doDir(ap->ap_Buf, &up, all, doDirs,
-                                          doFiles, inter);
-                            error = skipFailed(error, ap->ap_Buf);
-                        }
+                        error = doDir(ap->ap_Buf, &up, all, doDirs,
+                                      doFiles, inter);
+                        error = skipFailed(error, ap->ap_Buf);
                     }
                 }
                 else if (doFiles)
                 {
-                    if (!AddEntry(&files, ap->ap_Info.fib_FileName,
+                    if (!AddEntry(&files,
+                                  inter ? (char *)ap->ap_Buf
+                                        : (char *)ap->ap_Info.fib_FileName,
                                   ap->ap_Info.fib_DirEntryType))
                     {
                         ioerr = ERROR_NO_FREE_STORE;
@@ -610,11 +855,17 @@ LONG doPatternDir(CONST_STRPTR dirPat, BOOL all, BOOL doDirs, BOOL doFiles, BOOL
                 if (match != 0)
                     break;
             }
-            g_indent--;
-            if (error == RETURN_OK && files.num != 0)
+            if (error == RETURN_OK && inter)
             {
-                if (!showfiles(&files, inter))
+                error = interPatternDirs(&dirs, all, doDirs, doFiles);
+                ioerr = IoErr();
+            }
+            g_indent--;
+            if (error == RETURN_OK && files.num != 0 && !g_quit)
+            {
+                if (!showfiles(&files, BNULL, inter))
                 {
+                    ioerr = IoErr();
                     error = RETURN_FAIL;
                 }
 
@@ -629,6 +880,7 @@ LONG doPatternDir(CONST_STRPTR dirPat, BOOL all, BOOL doDirs, BOOL doFiles, BOOL
         FreeVec(ap);
     }
 
+    freeTable(&dirs);
     freeTable(&files);
 
     SetIoErr(ioerr);
@@ -654,6 +906,7 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL doDirs,
     dirs.types = files.types = NULL;
     dirs.typed = TRUE;
     files.typed = FALSE;
+    dirs.paths = files.paths = FALSE;
     dirs.max = files.max = 0;
     dirs.num = files.num = 0;
 
@@ -668,6 +921,8 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL doDirs,
 
         if (eac != NULL)
         {
+            BOOL start = (g_indent == 0);   /* not in a subdirectory */
+            BOOL back = FALSE;
             int t;
 
             eac->eac_LastKey = 0;
@@ -695,9 +950,30 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL doDirs,
                     for (t = 0; t < dirs.num; t++)
                     {
                         STRPTR dirname = dirs.entries[t];
+                        LONG action = ACTION_NEXT;
+
+                        if (doDirs)
+                            action = showdir(dirname, lock, dirname, inter);
+
+                        if (action == ACTION_BREAK)
+                        {
+                            error = RETURN_FAIL;
+                            break;
+                        }
+                        if (action == ACTION_BACK || action == ACTION_QUIT)
+                        {
+                            // There is no level above the start directory:
+                            // go on with its files (like AmigaOS)
+                            back = !start;
+                            break;
+                        }
+                        if (action == ACTION_DELETED)
+                            continue;
 
                         // Recurse into subdirectories if "ALL" was specified by the user
-                        if (all && canEnter(dirs.types[t], lock, dirname, &here))
+                        // or if ENTER was chosen in interactive mode
+                        if (action == ACTION_ENTER ||
+                            (all && canEnter(dirs.types[t], lock, dirname, &here)))
                         {
                             char *newpath;
                             int len;
@@ -711,8 +987,6 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL doDirs,
                                 CopyMem(dir, newpath, pathlen + 1);
                                 if (AddPart(newpath, dirs.entries[t], len))
                                 {
-                                    if (doDirs)
-                                        showdir(dirname, inter);
                                     error = doDir(newpath, &here, all, doDirs, doFiles, inter);
                                 }
                                 else
@@ -728,12 +1002,8 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL doDirs,
                                 SetIoErr(ERROR_NO_FREE_STORE);
                                 error = RETURN_FAIL;
                             }
-                            if (error != RETURN_OK)
+                            if (error != RETURN_OK || g_quit)
                                 break;
-                        }
-                        else if (doDirs)
-                        {
-                            showdir(dirname, inter);
                         }
                     }
                     g_indent--;
@@ -741,9 +1011,10 @@ LONG doDir(CONST_STRPTR dir, struct DirLock *path, BOOL all, BOOL doDirs,
             }
 
             // Output the files
-            if (error == RETURN_OK && (files.num != 0 && doFiles))
+            if (error == RETURN_OK && !back && !g_quit &&
+                files.num != 0 && doFiles)
             {
-                if (!showfiles(&files, inter))
+                if (!showfiles(&files, lock, inter))
                 {
                     error = RETURN_FAIL;
                 }
@@ -961,13 +1232,34 @@ LONG skipFailed(LONG error, CONST_STRPTR dir)
 }
 
 
+/* Read a line without its newline. What doesn't fit in the buffer is
+   dropped. Returns FALSE at the end of the input. */
 static
-TEXT* getLine(CONST_STRPTR prompt, TEXT *buffer, LONG buflen)
+BOOL getLine(CONST_STRPTR prompt, TEXT *buffer, LONG buflen)
 {
-    if (prompt)
-    {
-        PutStr(prompt);
-    }
+    LONG len;
+
+    PutStr(prompt);
     Flush(Output());
-    return FGets(Input(), buffer, buflen);
+
+    if (FGets(Input(), buffer, buflen) == NULL)
+        return FALSE;
+
+    len = strlen(buffer);
+    if (len > 0 && buffer[len - 1] == '\n')
+    {
+        buffer[len - 1] = '\0';
+    }
+    else if (len == buflen - 1)
+    {
+        LONG c;
+
+        do
+        {
+            c = FGetC(Input());
+        }
+        while (c != '\n' && c != -1);
+    }
+
+    return TRUE;
 }

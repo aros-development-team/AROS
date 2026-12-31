@@ -98,6 +98,9 @@ void cleanup(void)
     RX <filename> [arguments]
     RX "commands"
 
+    LOCATION
+    SYS:Rexxc
+
     FUNCTION
     Sends a Rexx command or script request to the REXX message port.
     Attempts to start RexxMast when that port is not yet available.

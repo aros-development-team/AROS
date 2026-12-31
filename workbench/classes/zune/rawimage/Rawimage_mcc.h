@@ -2,8 +2,8 @@
 #define RAWIMAGE_MCC_H
 
 /*
-    Copyright © 2011, Thore Böckelmann. All rights reserved.
-    Copyright © 2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 2011, Thore Bï¿½ckelmann. All rights reserved.
+    Copyright (C) 2012, The AROS Development Team. All rights reserved.
     $Id$
 */
 
@@ -16,7 +16,7 @@
 /*** Identifier base ********************************************************/
 
 /*** Protected Attributes ***************************************************/
-#define MUIA_Rawimage_Data  0xFED10014ul   /* [IS.]  struct MUI_RawimageData *   v20.1 (06.01.2007)   */
+#define MUIA_Rawimage_Data  0xFED10014ul   /* IS-  struct MUI_RawimageData *   v20.1 (06.01.2007)   */
 
 /*** Macros *****************************************************************/
 #define RawimageObject MUIOBJMACRO_START(MUIC_Rawimage)

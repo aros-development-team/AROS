@@ -133,6 +133,11 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
                      the display; 1: every swap waits until its frame is on
                      screen. See glASwapInterval().
 
+        GLA_NoScanout - GL_TRUE: never show the context's own target as a
+                     display plane; glASwapBuffers() always blits it into
+                     the window's bitmap. Does not apply to drawables from
+                     glACreateDrawable().
+
     RESULT
 
         A valid GL context or NULL of creation was not succesfull.
@@ -315,6 +320,8 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
     ctx->own.framebuffer->drawable = &ctx->own;
     ctx->own.driver = ctx->driver;
     ctx->own.shared = ctx->shared;
+    if (GetTagData(GLA_NoScanout, GL_FALSE, tagList))
+        ctx->own.framebuffer->noscanout = TRUE;
 
     /* The state tracker is the current Mesa object; glAGetCurrentContext
      * answers with its frontend owner, this context (codex's fix). */

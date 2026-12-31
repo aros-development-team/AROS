@@ -2173,11 +2173,28 @@ BOOL M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx)
     return TRUE;
 }
 
+static ULONG input_sp(const struct M68KEmuContext *ctx)
+{
+    return ctx->input_stack + INPUT_STACK_SIZE - 16;
+}
+
+BOOL M68KEmu_CallSlider(struct M68KEmuContext *ctx, ULONG entry, ULONG gadget, WORD level, ULONG *result)
+{
+    ULONG regs[15] = {0};
+    ULONG sp = input_sp(ctx);
+
+    /* startNested pushes the return address below the two C argument slots. */
+    m68k_write32(ctx, sp, gadget);
+    m68k_write32(ctx, sp + 4, (ULONG)(LONG)level);
+    regs[14] = ctx->m68k_sysbase;
+    return M68KEmu_CallInputCallback(ctx, entry, regs, result);
+}
+
 BOOL M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const ULONG regs[15], ULONG *result)
 {
     AROSMoira *cpu = static_cast<AROSMoira *>(ctx->input_cpu);
 
-    cpu->startNested(entry, ctx->input_stack + INPUT_STACK_SIZE - 16, regs);
+    cpu->startNested(entry, input_sp(ctx), regs);
     for (unsigned i = 0; i < 8192 && !cpu->input_failure && !ctx->faulted; i++)
     {
         if (cpu->nested_done)

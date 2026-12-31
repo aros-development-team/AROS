@@ -39,7 +39,7 @@ static struct in6_addr linklocal;
 static int ready;
 static ULONG sigmask;
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 static int index_of(const char *name, unsigned *index)
 {

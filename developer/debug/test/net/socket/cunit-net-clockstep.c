@@ -49,7 +49,7 @@ static int ready, dns_ready;
 
 #define DAY     86400
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 #define ROUNDUP(a) ((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
 
@@ -519,7 +519,7 @@ void testCLOCKSTEP_RDNSS_FORWARD(void)
 {
     NEED_IF();
     if (!dns_ready) {
-        CU_PASS("the test's DNS server is not running - skipping");
+        ST_SKIP("the test's DNS server is not running");
         return;
     }
     CU_ASSERT_EQUAL_FATAL(send_rdnss(600), 0);
@@ -569,7 +569,7 @@ void testCLOCKSTEP_DNSCACHE_FORWARD(void)
 {
     NEED_IF();
     if (!dns_ready) {
-        CU_PASS("the test's DNS server is not running - skipping");
+        ST_SKIP("the test's DNS server is not running");
         return;
     }
     CU_ASSERT_EQUAL_FATAL(send_rdnss(600), 0);
@@ -586,7 +586,7 @@ void testCLOCKSTEP_DNSCACHE_BACK(void)
 {
     NEED_IF();
     if (!dns_ready) {
-        CU_PASS("the test's DNS server is not running - skipping");
+        ST_SKIP("the test's DNS server is not running");
         return;
     }
     CU_ASSERT_EQUAL_FATAL(send_rdnss(600), 0);

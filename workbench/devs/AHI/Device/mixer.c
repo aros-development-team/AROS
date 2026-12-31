@@ -227,6 +227,65 @@ CleanUpMixroutine(struct AHIPrivAudioCtrl *audioctrl)
 
 
 /******************************************************************************
+** ApplyDelayedChanges ********************************************************
+******************************************************************************/
+
+// Makes every change that waits for a zero crossing, and selects the mixing
+// routine and scales for the channel's volumes and sample type as they are
+// afterwards. Called with the mixer disabled.
+
+void
+ApplyDelayedChanges(struct AHIChannelData    *cd,
+                    struct AHIPrivAudioCtrl  *audioctrl)
+{
+    if(cd->cd_VolDelayed) {
+        cd->cd_VolumeLeft  = cd->cd_DelayedVolumeLeft;
+        cd->cd_VolumeRight = cd->cd_DelayedVolumeRight;
+    }
+
+    if(cd->cd_FreqDelayed) {
+        cd->cd_FreqOK      = cd->cd_DelayedFreqOK;
+        cd->cd_Add         = cd->cd_DelayedAdd;
+
+        // Since we have advanced, cd_Samples must be recalculated!
+        cd->cd_Samples     = CalcSamples(cd->cd_Add,
+                                         cd->cd_Type,
+                                         cd->cd_LastOffset,
+                                         cd->cd_Offset);
+    }
+
+    if(cd->cd_SoundDelayed) {
+        cd->cd_SoundOK       = cd->cd_DelayedSoundOK;
+
+        cd->cd_StartPointL   = 0;
+        cd->cd_StartPointR   = 0;
+
+        cd->cd_Offset        = cd->cd_DelayedOffset;
+        cd->cd_FirstOffsetI  = cd->cd_DelayedFirstOffsetI;
+        cd->cd_LastOffset    = cd->cd_DelayedLastOffset;
+        cd->cd_DataStart     = cd->cd_DelayedDataStart;
+        cd->cd_Type          = cd->cd_DelayedType;
+        cd->cd_Samples       = cd->cd_DelayedSamples;
+    }
+
+    cd->cd_VolDelayed     = FALSE;
+    cd->cd_FreqDelayed    = FALSE;
+    cd->cd_SoundDelayed   = FALSE;
+    cd->cd_AntiClickCount = 0;
+
+    // A routine selected when a change was requested may be for another
+    // sample type than the one playing now.
+    SelectAddRoutine(cd->cd_VolumeLeft,
+                     cd->cd_VolumeRight,
+                     cd->cd_Type,
+                     audioctrl,
+                     &cd->cd_ScaleLeft,
+                     &cd->cd_ScaleRight,
+                     (ADDFUNC **) &cd->cd_AddRoutine);
+}
+
+
+/******************************************************************************
 ** SelectAddRoutine ***********************************************************
 ******************************************************************************/
 
@@ -781,49 +840,7 @@ Mix(struct Hook             *unused_Hook,
 
                         // Now start the delayed sound.
 
-                        if(cd->cd_VolDelayed) {
-                            cd->cd_VolDelayed = FALSE;
-                            cd->cd_VolumeLeft  = cd->cd_DelayedVolumeLeft;
-                            cd->cd_VolumeRight = cd->cd_DelayedVolumeRight;
-                            cd->cd_ScaleLeft   = cd->cd_DelayedScaleLeft;
-                            cd->cd_ScaleRight  = cd->cd_DelayedScaleRight;
-                            cd->cd_AddRoutine  = cd->cd_DelayedAddRoutine;
-                        }
-
-                        if(cd->cd_FreqDelayed) {
-                            cd->cd_FreqDelayed = FALSE;
-                            cd->cd_FreqOK      = cd->cd_DelayedFreqOK;
-                            cd->cd_Add         = cd->cd_DelayedAdd;
-
-                            // Since we have advanced, cd_Samples must be recalculated!
-                            cd->cd_Samples     = CalcSamples(cd->cd_Add,
-                                                             cd->cd_Type,
-                                                             cd->cd_LastOffset,
-                                                             cd->cd_Offset);
-                        }
-
-                        if(cd->cd_SoundDelayed) {
-                            cd->cd_SoundDelayed = FALSE;
-
-                            cd->cd_SoundOK       = cd->cd_DelayedSoundOK;
-
-                            cd->cd_StartPointL   = 0;
-                            cd->cd_StartPointR   = 0;
-
-                            cd->cd_Offset        = cd->cd_DelayedOffset;
-                            cd->cd_FirstOffsetI  = cd->cd_DelayedFirstOffsetI;
-                            cd->cd_LastOffset    = cd->cd_DelayedLastOffset;
-                            cd->cd_DataStart     = cd->cd_DelayedDataStart;
-
-                            cd->cd_Type          = cd->cd_DelayedType;
-                            cd->cd_AddRoutine    = cd->cd_DelayedAddRoutine;
-
-                            cd->cd_Samples       = cd->cd_DelayedSamples;
-
-                            cd->cd_ScaleLeft     = cd->cd_DelayedScaleLeft;
-                            cd->cd_ScaleRight    = cd->cd_DelayedScaleRight;
-                            cd->cd_AddRoutine    = cd->cd_DelayedAddRoutine;
-                        }
+                        ApplyDelayedChanges(cd, audioctrl);
                     }
 
                     if(cd->cd_VolDelayed || cd->cd_FreqDelayed || cd->cd_SoundDelayed) {

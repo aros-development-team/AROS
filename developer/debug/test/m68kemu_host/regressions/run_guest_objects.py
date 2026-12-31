@@ -261,7 +261,8 @@ def run(args, output):
     defines = []
     for path, names in (
         ('intuition/gadgetclass.h', ('GA_Dummy', 'GA_BackFill', 'STRINGA_Dummy', 'STRINGA_EditHook',
-                                     'STRINGA_MaxChars', 'STRINGA_TextVal')),
+                                     'STRINGA_MaxChars', 'STRINGA_TextVal', 'PGA_Dummy', 'PGA_DisplayHook')),
+        ('intuition/screens.h', ('SA_Dummy', 'SA_AlphaPreCompositingHook')),
         ('intuition/intuition.h', ('WA_Dummy', 'WA_BackFill')),
         ('graphics/layers.h', ('LAYERS_BACKFILL', 'LAYERS_NOBACKFILL')),
         ('reaction/reaction.h', ('REACTION_Dummy',)),

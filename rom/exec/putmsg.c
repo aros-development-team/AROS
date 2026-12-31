@@ -81,6 +81,9 @@
  *    that is not on any list and free the port under the replier.
  *  - everything the signalling needs is read under the lock: once the
  *    message is visible the receiver may run, consume it and free the port.
+ *  - a task is signalled under the lock as well: a receiver that is already
+ *    running could otherwise consume the message, exit and have its task
+ *    structure freed before the signal is sent to it.
  * Type 0 leaves ln_Type alone (remtask.c / service.c rely on that).
  */
 void InternalPutMsgType(struct MsgPort *port, struct Message *message, UBYTE type, struct ExecBase *SysBase)
@@ -103,6 +106,17 @@ void InternalPutMsgType(struct MsgPort *port, struct Message *message, UBYTE typ
         __atomic_store_n(&message->mn_Node.ln_Type, type, __ATOMIC_RELEASE);
     D(bug("[EXEC] PutMsg: Port MsgList->lh_TailPred =  0x%p\n", port->mp_MsgList.lh_TailPred);)
 #if defined(__AROSEXEC_SMP__)
+    /*
+     * The owner is signalled before the lock is released. It takes this
+     * lock to collect the message, so it cannot have acted on the message,
+     * finished and been removed while its task structure is still to be
+     * used here.
+     */
+    if (sigtask && (flags & PF_ACTION) == PA_SIGNAL)
+    {
+        Signal((struct Task *)sigtask, (1 << sigbit));
+        sigtask = NULL;
+    }
     EXEC_SPINLOCK_UNLOCK(&port->mp_SpinLock);
 #endif
     Enable();

@@ -58,6 +58,8 @@
             NP_Synchrounous
             NP_UserData
 
+        NP_Priority defaults to the priority of the calling process.
+
     INPUTS
         command - program and arguments as a string
         tags    - see <dos/dostags.h>. Note that both SystemTagList() tags and
@@ -408,7 +410,8 @@
             proctags[pi].ti_Tag  = NP_Dummy + proctag_ids[pi];
             proctags[pi].ti_Data = 0;
         }
-        proctags[0].ti_Data  = me->pr_Task.tc_Node.ln_Pri;
+        proctags[0].ti_Data  = GetTagData(NP_Priority,
+                               me->pr_Task.tc_Node.ln_Pri, tags);
         proctags[1].ti_Data  = (IPTR)shellName;
         proctags[8].ti_Data  = ((cliType == CLI_NEWCLI) || (cliType == CLI_ASYSTEM)) ? TRUE : FALSE;
         proctags[9].ti_Data  = GetTagData(NP_WindowPtr,

@@ -23,12 +23,13 @@
 #define MUIA_PatternGrid_Quiet          (MUIB_PatternGrid | 0x0c) /* ISG BOOL */
 #define MUIA_PatternGrid_Changed        (MUIB_PatternGrid | 0x0d) /* ..GN ULONG */
 #define MUIA_PatternGrid_FirstField     (MUIB_PatternGrid | 0x0e) /* ..G ULONG */
+
 #define MUIM_PatternGrid_SetModel       (MUIB_PatternGrid | 0x20)
 #define MUIM_PatternGrid_SetCursor      (MUIB_PatternGrid | 0x21)
 #define MUIM_PatternGrid_SetView        (MUIB_PatternGrid | 0x22)
 #define MUIM_PatternGrid_SetSelection   (MUIB_PatternGrid | 0x23)
 #define MUIM_PatternGrid_GetSelection   (MUIB_PatternGrid | 0x24)
-#define MUIM_PatternGrid_EnsureVisible   (MUIB_PatternGrid | 0x25)
+#define MUIM_PatternGrid_EnsureVisible  (MUIB_PatternGrid | 0x25)
 #define MUIM_PatternGrid_RedrawCell     (MUIB_PatternGrid | 0x26)
 #define MUIM_PatternGrid_RedrawRange    (MUIB_PatternGrid | 0x27)
 #define MUIM_PatternGrid_Copy           (MUIB_PatternGrid | 0x28)

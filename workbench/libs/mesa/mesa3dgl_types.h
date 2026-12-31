@@ -43,7 +43,7 @@ struct mesa3dgl_framebuffer
     LONG                        scanout_top;
     ULONG                       scanout_back;    /* buffer rendered next */
     BOOL                        scanout_tried;   /* creation attempted for this size */
-    BOOL                        noscanout;       /* ENV:MESA3DGL_NOSCANOUT */
+    BOOL                        noscanout;       /* ENV:MESA3DGL_NOSCANOUT or GLA_NoScanout */
     ULONG                       scanout_buffers; /* wanted (ENV:MESA3DGL_SCANOUT_BUFFERS, default 3) */
     int                         scanout_vsync;   /* swap interval applied to the scan-out framebuffer, -1 = not yet */
 };

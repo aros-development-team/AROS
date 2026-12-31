@@ -6,6 +6,7 @@
 */
 
 #include <exec/types.h>
+#include <exec/tasks.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +70,12 @@ LONG FD_Free(LONG fd, fd_owner_t owner);
    synchronize replacement and object destruction with hook users under its
    own lock; checking FD_GetData() alone does not keep the object alive. */
 LONG FD_Retain(LONG fd, fd_owner_t owner);
+/* Version 52: descriptor numbers belong to a program - a task and the tasks
+   that run as its threads. FD_ThreadAttach() makes the calling task a thread
+   of the program that the given task belongs to, so that it uses that
+   program's numbers, until it calls FD_ThreadAttach(NULL). It is for a task
+   that prepares the descriptors of a program it is about to start. */
+LONG FD_ThreadAttach(struct Task *parent);
 LONG FD_Check(LONG fd);
 fd_owner_t FD_GetOwner(LONG fd);
 APTR FD_GetData(LONG fd);

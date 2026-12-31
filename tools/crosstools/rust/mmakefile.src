@@ -21,12 +21,9 @@ include $(SRCDIR)/config/aros.cfg
 #MM- crosstools-rust-quick : tools-crosstools-rust
 #MM crosstools-rust-create-patch : crosstools-rust-src-create-patch
 
-RUST_SRC_ARCHBASE       := rustc-$(RUST_VERSION)-src
-RUST_SRCDIR             := $(HOSTDIR)/Ports/host/rust/$(RUST_SRC_ARCHBASE)
+# RUST_SRCDIR, RUST_BUILDDIR, RUST_BOOTSTRAP_TOML and RUST_XPY are in rust.cfg.
 RUST_STAGE0_PORTDIR     := $(HOSTDIR)/Ports/host/rust-stage0
 RUST_STAGE0_DIR         := $(HOSTGENDIR)/$(CURDIR)/stage0
-RUST_BUILDDIR           := $(HOSTGENDIR)/$(CURDIR)/build
-RUST_BOOTSTRAP_TOML     := $(HOSTGENDIR)/$(CURDIR)/bootstrap.toml
 
 rust-installflag        := $(CROSSTOOLSDIR)/.installflag-rust-$(RUST_VERSION)-$(AROS_TARGET_CPU)
 rust-stage0-installflag := $(RUST_STAGE0_DIR)/.installflag-rust-stage0-$(RUST_STAGE0_VERSION)
@@ -56,8 +53,6 @@ RUST_CCACHE             := true
 else
 RUST_CCACHE             := false
 endif
-
-RUST_XPY                := cd $(RUST_SRCDIR) && $(PYTHON) x.py --config $(RUST_BOOTSTRAP_TOML) --build-dir $(RUST_BUILDDIR)
 
 ## Sources ###
 
@@ -103,7 +98,9 @@ crosstools-rust-stage0 :
 ## bootstrap.toml ###
 
 # Written on every run: it only holds paths and versions, and x.py re-uses
-# its build directory when nothing in it changed.
+# its build directory when nothing in it changed. The codegen backend of the
+# target only matters when a compiler that runs on the target is built from
+# this configuration (contrib/development/compilers/rust).
 $(RUST_BOOTSTRAP_TOML) : $(TOP)/$(CURDIR)/mmakefile $(SRCDIR)/tools/crosstools/rust.cfg
 	%mkdirs_q $(HOSTGENDIR)/$(CURDIR)
 	@$(ECHO) "Writing    $(subst $(TOP)/,,$@)"
@@ -160,6 +157,7 @@ $(RUST_BOOTSTRAP_TOML) : $(TOP)/$(CURDIR)/mmakefile $(SRCDIR)/tools/crosstools/r
 	    $(ECHO) 'ranlib = "$(RUST_TARGET_RANLIB)"' ; \
 	    $(ECHO) 'no-std = false' ; \
 	    $(ECHO) 'crt-static = true' ; \
+	    $(ECHO) 'codegen-backends = ["cranelift"]' ; \
 	) > $@
 
 ## Linker wrapper ###

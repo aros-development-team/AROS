@@ -31,8 +31,8 @@ static int ready;        /* the interface is there and the signal is ours */
 static int ready6;       /* ...and it has a link-local address */
 static ULONG sigmask;
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
-#define NEED_IF6() do { if (!ready6) { CU_PASS("no link-local address on the interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
+#define NEED_IF6() do { if (!ready6) { ST_SKIP("no link-local address on the interface"); return; } } while (0)
 
 /* The interface's index: asked of a socket of whichever family there is. */
 static int index_of(const char *name, unsigned *index)

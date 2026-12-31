@@ -181,14 +181,14 @@ static inline int
 ida_alloc_max(struct ida *ida, unsigned int max, gfp_t gfp)
 {
 
-	return (ida_simple_get(ida, 0, max, gfp));
+	return (ida_simple_get(ida, 0, max + 1, gfp));
 }
 
 static inline int
 ida_alloc_range(struct ida *ida, unsigned int min, unsigned int max, gfp_t gfp)
 {
 
-	return (ida_simple_get(ida, min, max, gfp));
+	return (ida_simple_get(ida, min, max + 1, gfp));
 }
 
 static inline int ida_alloc(struct ida *ida, gfp_t gfp)

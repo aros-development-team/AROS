@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <string.h>
@@ -381,6 +381,8 @@ MathTestPrint("two: %x <-> %x \n",SPTwo,*ptr);
     CHECK_DOUBLE1A(IEEEDPSqrt, ((double)IEEEDPFlt(9)), DEF_DPThree);
     CHECK_DOUBLE1A(IEEEDPCos,  ((double)IEEEDPFlt(1)), 0x3fe14a280fb5068bULL);
     CHECK_DOUBLE1A(IEEEDPSin,  ((double)IEEEDPFlt(1)), 0x3feaed548f090ceeULL);
+    CHECK_DOUBLE1A(IEEEDPAsin, ((double)IEEEDPFlt(1)), 0x3ff921fb54442d18ULL);
+    CHECK_DOUBLE1A(IEEEDPAsin, ((double)IEEEDPFlt(-1)), 0xbff921fb54442d18ULL);
 
     double_res = IEEEDPSincos(&double_res2, (double)IEEEDPFlt(1));
     CHECK_DOUBLE1AF(IEEEDPSincos, 0x3feaed548f090ceeULL);

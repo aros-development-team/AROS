@@ -41,7 +41,7 @@ static int ready;
 
 #define ROUNDUP(a) ((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no two suitable interfaces - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no two suitable interfaces"); return; } } while (0)
 
 static int index_of(const char *name, unsigned *index)
 {

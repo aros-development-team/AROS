@@ -370,7 +370,7 @@ static void testADMIN_ROUTE_SOCKET(void)
     int rs, got;
 
     if (!need_out()) {
-        CU_PASS("module in use - skipping");
+        ST_SKIP("module in use");
         return;
     }
     CU_ASSERT_FALSE_FATAL(admin_running());
@@ -417,7 +417,7 @@ static void testADMIN_LISTS(void)
     struct List *l;
 
     if (!need_out()) {
-        CU_PASS("module in use - skipping");
+        ST_SKIP("module in use");
         return;
     }
 
@@ -455,11 +455,11 @@ static void testADMIN_ADDRSIG_WITHOUT_MODULE(void)
     int v4 = st_have_family(AF_INET);
 
     if (sigmask == 0) {
-        CU_PASS("no signal - skipping");
+        ST_SKIP("no signal");
         return;
     }
     if (!need_out()) {
-        CU_PASS("module in use - skipping");
+        ST_SKIP("module in use");
         return;
     }
     SetSignal(0, sigmask);
@@ -482,7 +482,7 @@ static void testADMIN_NOT_INSTALLED(void)
     int builtin, rs;
 
     if (!need_out()) {
-        CU_PASS("module in use - skipping");
+        ST_SKIP("module in use");
         return;
     }
     builtin = admin_builtin();

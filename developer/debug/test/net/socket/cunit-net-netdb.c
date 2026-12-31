@@ -44,7 +44,7 @@ void testNETDB_BYNAME(void)
     struct netent *n = getnetbyname("loopback");
 
     if (n == NULL) {
-        CU_PASS("no loopback network in db/networks - skipping");
+        ST_SKIP("no loopback network in db/networks");
         return;
     }
     CU_ASSERT_EQUAL(n->n_addrtype, AF_INET);
@@ -57,7 +57,7 @@ void testNETDB_BYADDR(void)
     struct netent *n;
 
     if (getnetbyname("loopback") == NULL) {
-        CU_PASS("no loopback network in db/networks - skipping");
+        ST_SKIP("no loopback network in db/networks");
         return;
     }
     n = getnetbyaddr(127, AF_INET);

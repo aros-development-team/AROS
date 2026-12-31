@@ -1,8 +1,9 @@
 #ifndef ZUNE_CURVE_H
 #define ZUNE_CURVE_H
 
-/* Copyright (C) 2026, The AROS Development Team. All rights reserved.
- */
+/* 
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+*/
 
 #include <libraries/mui.h>
 

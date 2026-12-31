@@ -1399,6 +1399,12 @@ suppressed. `netinet/in_var.h` follows this pattern to carry the IPv4 multicast 
 - **cunit socket tests:** `developer/debug/test/net/socket/` (`socktest.h` helpers;
   `cunit-net-{socket,tcp,udp,inet6}.c`; `tapecho.c` echo server; `v6diag.c` diagnostic). Build with
   `make test-socket-cunit` (the non-cunit `test-socket` builds only `v6diag`/`tapecho`).
+- **Skipped tests:** CUnit has no line in its log for a test left out, so the test prints one,
+  `SKIP <test>: <reason>`, or `SKIP part of <test>: <reason>` when some of it was done; look for
+  them (`^SKIP `) before calling a run complete. In a test function use `ST_SKIP("reason")` or
+  `ST_SKIP_PART("reason")`, then clean up and return; `st_add_test()` and `st_skip_program()` say
+  it for what needs a missing address family. Never a bare `return` or `CU_PASS("skipping")`. Skip
+  only for what the machine or its set-up lacks; what the stack has to do is asserted.
 - **Hosted run:** the AROSTCP daemon must be running (it provides `bsdsocket.library` and
   auto-configures `lo0`/`127.0.0.1`/`::1`). Install a focused `S/User-Startup` that `Run`s
   `SYS:System/Network/AROSTCP/C/AROSTCP`, `WaitForPort AROSTCP`, runs the test, then `Shutdown`;

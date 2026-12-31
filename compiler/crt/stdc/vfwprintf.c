@@ -1,6 +1,13 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 */
+
+#include <wchar.h>
+
+static wint_t vfwprintf_outwc(wchar_t wc, void *stream)
+{
+    return fputwc((wint_t)wc, stream);
+}
 
 /*****************************************************************************
 
@@ -43,5 +50,5 @@
 
 ******************************************************************************/
 {
-    return __vwformat(stream, (unsigned int (*)(unsigned int,  void *))fputwc, format, arg);
+    return __vwformat(stream, vfwprintf_outwc, format, arg);
 }

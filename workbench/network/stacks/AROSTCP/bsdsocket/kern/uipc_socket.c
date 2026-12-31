@@ -414,19 +414,19 @@ static inline void uioread(caddr_t cp, int n, struct uio *uio)
 
     while(n > 0 && uio->uio_resid) {
         iov = uio->uio_iov;
-        cnt = iov->iov_len;
+        cnt = iov->iov_len - uio->uio_done;
         if(cnt == 0) {
             uio->uio_iov++;
             uio->uio_iovcnt--;
+            uio->uio_done = 0;
             continue;
         }
         if(cnt > n)
             cnt = n;
 
-        bcopy(iov->iov_base, cp, cnt);
+        bcopy((caddr_t)iov->iov_base + uio->uio_done, cp, cnt);
 
-        iov->iov_base += cnt;
-        iov->iov_len -= cnt;
+        uio->uio_done += cnt;
         uio->uio_resid -= cnt;
         cp += cnt;
         n -= cnt;
@@ -659,19 +659,19 @@ static inline void uiowrite(caddr_t cp, int n, struct uio *uio)
 
     while(n > 0 && uio->uio_resid) {
         iov = uio->uio_iov;
-        cnt = iov->iov_len;
+        cnt = iov->iov_len - uio->uio_done;
         if(cnt == 0) {
             uio->uio_iov++;
             uio->uio_iovcnt--;
+            uio->uio_done = 0;
             continue;
         }
         if(cnt > n)
             cnt = n;
 
-        bcopy(cp, iov->iov_base, cnt);
+        bcopy(cp, (caddr_t)iov->iov_base + uio->uio_done, cnt);
 
-        iov->iov_base += cnt;
-        iov->iov_len -= cnt;
+        uio->uio_done += cnt;
         uio->uio_resid -= cnt;
         cp += cnt;
         n -= cnt;

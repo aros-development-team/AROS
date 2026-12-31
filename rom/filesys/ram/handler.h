@@ -39,7 +39,6 @@ MA 02111-1307, USA.
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/alib.h>
-#include <proto/locale.h>
 #include <proto/utility.h>
 
 
@@ -84,7 +83,6 @@ static inline UPINT MemBlocks(UPINT size)
 #define PUBLIC_PUDDLE_THRESH (2 * 1024)
 #define DOS_VERSION 39
 #define UTILITY_VERSION 37
-#define LOCALE_VERSION 38
 
 
 struct Block
@@ -155,7 +153,6 @@ struct Handler
    struct MsgPort *notify_port;
    UPINT block_count;
    UPINT lock_count;
-   struct Locale *locale;
    ULONG min_block_size;
    ULONG max_block_size;
    BOOL locked;
@@ -170,7 +167,6 @@ struct Handler
    TEXT b_buffer2[256];
    struct DosLibrary *DOSBase;
    struct UtilityBase *UtilityBase;
-   struct LocaleBase *LocaleBase;
 
    /* multi-user support (ram_security.c) */
    struct Library *sec_base;
@@ -184,7 +180,6 @@ struct Handler
 /* FIXME: Remove these #define xxxBase hacks
    Do not use this in new code !
 */
-#define LocaleBase (handler->LocaleBase)
 #define UtilityBase (handler->UtilityBase)
 #define DOSBase (handler->DOSBase)
 

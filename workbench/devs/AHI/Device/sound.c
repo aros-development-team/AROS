@@ -186,7 +186,8 @@ _AHI_SetVol(UWORD                    channel,
             cd->cd_ScaleRight  = cd->cd_DelayedScaleRight;
             cd->cd_AddRoutine  = cd->cd_DelayedAddRoutine;
 
-            cd->cd_AntiClickCount = 0;
+            // Make any other waiting change too, so none is left behind
+            ApplyDelayedChanges(cd, audioctrl);
         } else {
             cd->cd_VolDelayed = TRUE;
         }
@@ -324,7 +325,8 @@ _AHI_SetFreq(UWORD                    channel,
                                          cd->cd_LastOffset,
                                          cd->cd_Offset);
 
-            cd->cd_AntiClickCount = 0;
+            // Make any other waiting change too, so none is left behind
+            ApplyDelayedChanges(cd, audioctrl);
         } else {
             cd->cd_FreqDelayed = TRUE;
         }
@@ -509,7 +511,8 @@ _AHI_SetSound(UWORD                    channel,
                 cd->cd_ScaleRight    = cd->cd_DelayedScaleRight;
                 cd->cd_AddRoutine    = cd->cd_DelayedAddRoutine;
                 cd->cd_Samples       = cd->cd_DelayedSamples;
-                cd->cd_AntiClickCount = 0;
+                // Make any other waiting change too, so none is left behind
+                ApplyDelayedChanges(cd, audioctrl);
             } else {
                 cd->cd_SoundDelayed = TRUE;
             }

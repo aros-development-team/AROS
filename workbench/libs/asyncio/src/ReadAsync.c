@@ -14,22 +14,28 @@
         struct Library *, AsyncIOBase, 9, Asyncio)
 
 /*  FUNCTION
+        Copies data from the asynchronous read buffers into the caller's
+        buffer. When necessary, waits for the pending DOS read packet and
+        queues the next request.
 
     INPUTS
+        file - Valid AsyncFile opened with MODE_READ.
+        buffer - Destination of at least numBytes bytes when numBytes
+            is positive.
+        numBytes - Requested byte count; must not be negative.
 
     RESULT
+        Number of bytes copied, zero for a zero-length request or end of
+        file with no available data, or -1 on failure. Check IoErr() for
+        error information.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        A positive request may block waiting for a DOS packet. An error
+        may be returned after earlier bytes in the request were copied;
+        -1 does not report that partial byte count.
 
     SEE ALSO
-
-    INTERNALS
-
-    HISTORY
+        OpenAsync(), PeekAsync(), ReadCharAsync(), SeekAsync()
 
 *****************************************************************************/
 {
@@ -37,6 +43,26 @@
 
 	LONG totalBytes = 0;
 	LONG bytesArrived;
+
+	if( !file )
+	{
+		SetIoErr( ERROR_INVALID_LOCK );
+		return( -1 );
+	}
+	if( !file->af_ReadMode )
+	{
+		SetIoErr( ERROR_OBJECT_WRONG_TYPE );
+		return( -1 );
+	}
+	if( numBytes < 0 || ( numBytes > 0 && !buffer ) )
+	{
+		SetIoErr( ERROR_BAD_NUMBER );
+		return( -1 );
+	}
+	if( !numBytes )
+	{
+		return( 0 );
+	}
 
 	/* if we need more bytes than there are in the current buffer, enter the
 	 * read loop

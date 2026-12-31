@@ -1,3 +1,40 @@
+/****** Calculator
+    NAME
+        Calculator -- Perform basic arithmetic calculations.
+
+    SYNOPSIS
+        Calculator [PUBSCREEN] [TAPE <filename>]
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Enter the first number, select an arithmetic operator (+, -, *, /),
+        enter the second number, and select =. Repeated use of = repeats
+        the operation with the stored second operand.
+        CA resets the calculation. CE clears the current operand during
+        entry. The << button removes the last character during entry.
+        The +/- button changes the sign except while awaiting an operand.
+        Keyboard shortcuts include digits, operators, period, Backspace,
+        A (CA), E (CE), s (sign), and =. The displayed decimal separator
+        follows the locale.
+
+    INPUTS
+        PUBSCREEN - Public screen name. If locking it fails, Calculator
+                    attempts to use the Workbench screen.
+        TAPE      - File for recording operands, operators and results.
+                    An empty filename requests a RAW console tape.
+
+    EXAMPLE
+        Calculator TAPE RAM:Calculation.txt
+
+    NOTES
+        An existing tape file may be overwritten. Failure to open the
+        tape does not necessarily prevent calculation.
+        Results use floating-point arithmetic and have limited precision.
+        Close the window to quit.
+*******/
+
 /*
     Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
     Command line options:

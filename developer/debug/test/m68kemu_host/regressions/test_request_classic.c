@@ -59,7 +59,7 @@ struct M68KEmuContext
     UWORD num_shadows;
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
     ULONG num_gadmap;
-    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; void *msi_buffer, *msi_undo; } gadmap[M68KEMU_MAX_GADGETS];
+    struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; void *msi_buffer, *msi_undo; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_menumap;
     UWORD num_requesters, num_ended_requesters;
 };

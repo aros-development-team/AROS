@@ -118,7 +118,7 @@ static int unreach_for(const struct in6_addr *dst, unsigned scope, int port, int
     return code;
 }
 
-#define NEED_IF() do { if (!have_if) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!have_if) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #ifndef AROS_ATOMIC_H
@@ -19,6 +19,10 @@
 #include <aros/aarch64/atomic.h>
 #elif defined(__mc68000)
 #include <aros/m68k/atomic.h>
+#elif defined(__riscv) && (__riscv_xlen == 64)
+#include <aros/riscv64/atomic.h>
+#elif defined(__riscv)
+#include <aros/riscv/atomic.h>
 #endif
 
 /* Porting to other archs? Just define your asm atomics as above... else deadlock below will hit you! */

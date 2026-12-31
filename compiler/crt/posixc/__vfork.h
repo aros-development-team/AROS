@@ -25,6 +25,7 @@ struct vfork_data
     struct Task *parent;
     int *parent_olderrorptr;
     jmp_buf parent_oldexitjmp;
+    struct Task *parent_oldexitjmp_owner;
     jmp_buf parent_newexitjmp;
     BYTE parent_signal;
     BYTE parent_state;

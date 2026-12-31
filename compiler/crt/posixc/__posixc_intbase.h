@@ -158,8 +158,14 @@ struct PosixCIntBase {
    process until execve() is called. */
 #define PRETEND_CHILD 0x00000004
 
+/* Set by __exit_fd() while it closes the descriptors of a base that is
+   going away. */
+#define EXIT_FD 0x00000008
+
 /* __threadhook.c: picks the malloc pool of the stdc bases this task opens */
 void __posixc_inherit_mempool(struct StdCBase *StdCBase, int inherit);
+struct PosixCIntBase *__posixc_thread_base(void);
+int __posixc_thread_opening(void);
 
 /* __upath.c: frees the path buffers of other Tasks (upath_others) */
 void __upath_free_others(struct PosixCIntBase *PosixCBase);

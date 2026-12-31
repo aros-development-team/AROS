@@ -42,6 +42,38 @@ void test_snprintf_return_truncate(void)
     CU_ASSERT_EQUAL(strlen(buf), 7);
 }
 
+/* With a precision the string need not be terminated (C99 7.19.6.1p8): nothing
+   after the last character printed may be read. */
+void test_snprintf_string_unterminated(void)
+{
+    static const char c[4] = { 'a', 'b', 'c', 'd' };
+    static const wchar_t w[4] = { L'a', L'b', L'c', L'd' };
+    char buf[32];
+    wchar_t wbuf[32];
+
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%.4s", c), 4);
+    CU_ASSERT_STRING_EQUAL(buf, "abcd");
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%.*s", 2, c), 2);
+    CU_ASSERT_STRING_EQUAL(buf, "ab");
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%6.4s", c), 6);
+    CU_ASSERT_STRING_EQUAL(buf, "  abcd");
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%.0s", c), 0);
+    CU_ASSERT_STRING_EQUAL(buf, "");
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%.4ls", w), 4);
+    CU_ASSERT_STRING_EQUAL(buf, "abcd");
+    /* A terminator before the precision still ends the string. */
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%.9s", "xyz"), 3);
+    CU_ASSERT_STRING_EQUAL(buf, "xyz");
+    /* A negative precision counts as none. */
+    CU_ASSERT_EQUAL(snprintf(buf, sizeof(buf), "%.*s", -1, "xyz"), 3);
+    CU_ASSERT_STRING_EQUAL(buf, "xyz");
+
+    CU_ASSERT_EQUAL(swprintf(wbuf, 32, L"%.4ls", w), 4);
+    CU_ASSERT_EQUAL(wcscmp(wbuf, L"abcd"), 0);
+    CU_ASSERT_EQUAL(swprintf(wbuf, 32, L"%.4s", c), 4);
+    CU_ASSERT_EQUAL(wcscmp(wbuf, L"abcd"), 0);
+}
+
 /* %ls and %S print a whole wchar_t string (not just the first character). */
 void test_snprintf_wide_string(void)
 {
@@ -275,6 +307,7 @@ int main(void)
     }
 
     if ((NULL == CU_add_test(pSuite, "snprintf_return_truncate", test_snprintf_return_truncate)) ||
+        (NULL == CU_add_test(pSuite, "snprintf_string_unterminated", test_snprintf_string_unterminated)) ||
         (NULL == CU_add_test(pSuite, "snprintf_wide_string", test_snprintf_wide_string)) ||
         (NULL == CU_add_test(pSuite, "snprintf_wide_string_width", test_snprintf_wide_string_width)) ||
         (NULL == CU_add_test(pSuite, "snprintf_wide_char", test_snprintf_wide_char)) ||

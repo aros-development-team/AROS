@@ -487,17 +487,22 @@ static VOID console_newwindowsize(Class *cl, Object *o,
 
     win = unit->cu_Window;
 
+    /* GimmeZeroZero origins are relative to the inner drawing area. */
     if (!(data->intunit.conFlags & CF_MANUAL_LINE_LENGTH))
     {
+        WORD right = (win->Flags & WFLG_GIMMEZEROZERO) ? win->GZZWidth :
+            win->Width - win->BorderRight;
+
         unit->cu_XMax =
-            (win->Width - win->BorderRight -
-            unit->cu_XROrigin) / unit->cu_XRSize - 1;
+            (right - unit->cu_XROrigin) / unit->cu_XRSize - 1;
     }
     if (!(data->intunit.conFlags & CF_MANUAL_PAGE_LENGTH))
     {
+        WORD bottom = (win->Flags & WFLG_GIMMEZEROZERO) ? win->GZZHeight :
+            win->Height - win->BorderBottom;
+
         unit->cu_YMax =
-            (win->Height - win->BorderBottom -
-            unit->cu_YROrigin) / unit->cu_YRSize - 1;
+            (bottom - unit->cu_YROrigin) / unit->cu_YRSize - 1;
     }
 
     unit->cu_XRExtant =

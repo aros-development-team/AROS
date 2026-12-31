@@ -33,7 +33,6 @@ typedef int BOOL;
 #define AG_OpenLib 2
 #define AO_DOSLib 4
 #define AN_FreeVec 8
-#define SIGF_CHILD (1U << 20)
 
 static const char k_arguments[] = "original\n";
 #define ARGUMENTS_LEN ((ULONG)(sizeof(k_arguments) - 1u))
@@ -44,7 +43,6 @@ struct Node { CONST_STRPTR ln_Name; };
 struct Task { struct Node tc_Node; };
 struct Message { int identity; };
 struct MsgPort { int identity; };
-struct ETask { struct Task *et_Parent; };
 struct Process {
     struct Task pr_Task;
     struct MsgPort pr_MsgPort;
@@ -73,8 +71,6 @@ static void check(BOOL ok, const char *description)
 enum { IN, OUT, ERR, CLIERR, NEWIN, NEWOUT, NEWERR, STREAMS };
 static struct {
     struct Process process;
-    struct Task parent;
-    struct ETask etask;
     struct DosLibrary dos;
     struct Library engine;
     BPTR *segments;
@@ -91,7 +87,7 @@ static struct {
     unsigned opens_dos, opens_engine, closes_dos, closes_engine, queries;
     unsigned native_calls, native_entries, wrong_entry_calls, hunk_calls, callbacks;
     unsigned frees_args, frees_segments, frees_cli, unloads, free_vars, root_removals;
-    unsigned closes[STREAMS], unlocks_current, unlocks_home, completions, notifications;
+    unsigned closes[STREAMS], unlocks_current, unlocks_home, completions;
     char events[64]; unsigned event_count;
     BOOL args_live, segments_live, cli_live, module_live, stream_live[STREAMS];
 } f;
@@ -102,8 +98,6 @@ static SIPTR SetIoErr(SIPTR error) { SIPTR old = IoErr(); f.process.pr_Result2 =
 static void cleanup_error(void) { if (f.clobber_cleanup) SetIoErr(-999); }
 static struct Task *FindTask(CONST_STRPTR name)
 { check(name == NULL, "entry uses its current native Process"); return &f.process.pr_Task; }
-static struct ETask *GetETask(struct Process *process)
-{ check(process == &f.process, "notification uses the same Process"); return &f.etask; }
 static void bug(const char *format, ...) { (void)format; }
 static void Alert(ULONG flags) { (void)flags; check(FALSE, "no unexpected dead-end alert"); }
 static APTR TaggedOpenLibrary(ULONG tag)
@@ -231,8 +225,6 @@ static void removefromrootnode(struct Process *process, struct DosLibrary *dos)
 { check(process == &f.process && dos == &f.dos, "removes dying CLI process from root"); ++f.root_removals; event('R'); }
 static void internal_ChildFree(APTR process, struct DosLibrary *dos)
 { check(process == &f.process && dos == &f.dos, "completion uses dying Process"); ++f.completions; event('Y'); }
-static void Signal(struct Task *task, ULONG signals)
-{ check(task == &f.parent && signals == SIGF_CHILD, "notifies its own parent"); ++f.notifications; event('P'); }
 
 #include "production_dosentry.inc"
 
@@ -243,7 +235,6 @@ static void prepare(const char *description, BOOL owned)
     case_name = description;
     memset(&f, 0, sizeof(f));
     f.process.pr_Task.tc_Node.ln_Name = "dosentry-fixture";
-    f.etask.et_Parent = &f.parent;
     f.dos.dl_GV = &f.dos;
     f.process.pr_GlobVec = f.dos.dl_GV;
     f.arguments = allocate(sizeof(k_arguments));
@@ -286,12 +277,9 @@ static void cleanup_checks(BOOL owned)
     BOOL replaced_ok = TRUE;
     for (unsigned i = NEWIN; i <= NEWERR; ++i) replaced_ok &= f.closes[i] == (unsigned)f.replace_streams;
     check(replaced_ok, "the streams that the process replaced its own with are closed");
-    check(f.completions == (unsigned)owned && f.notifications == (unsigned)owned,
-          "synchronous completion and death notification survive dispatch refusal");
+    check(f.completions == (unsigned)owned,
+          "synchronous completion survives dispatch refusal");
     if (owned) {
-        char *completion = memchr(f.events, 'Y', f.event_count), *notification = memchr(f.events, 'P', f.event_count);
-        check(completion && notification && completion < notification,
-              "synchronous completion precedes death notification");
         check(f.process.pr_CLI == BNULL, "freed CLI is cleared from Process");
     }
     check(f.events[f.event_count - 1] == 'Z', "own DOS library closes after all process cleanup");

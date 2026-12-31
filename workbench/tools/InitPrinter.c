@@ -1,3 +1,27 @@
+/****** InitPrinter
+    NAME
+        InitPrinter -- Initialize a printer.
+
+    TEMPLATE
+        UNIT/N
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Opens printer.device and sends the printer initialization command.
+        Waits for the command to complete before closing the device.
+
+    INPUTS
+        UNIT - Printer unit number. Default: 0.
+
+    RESULT
+        RETURN_OK (0) on success; RETURN_ERROR (10) on failure.
+
+    EXAMPLE
+        InitPrinter 1
+*******/
+
 /*
     Copyright (C) 2012, The AROS Development Team. All rights reserved.
 */

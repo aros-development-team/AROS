@@ -61,10 +61,16 @@ static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); 
 /* Count the descriptors on an fcb. io_lock is not taken for this: a Task
    that waits in a read holds it for as long as the read takes, and a
    descriptor must be dup'd, inherited or closed meanwhile (a child started
-   while a thread of the program reads a pipe inherits that pipe). Both
-   return the new count. */
+   while a thread of the program reads a pipe inherits that pipe). The
+   descriptors of one fcb belong to several programs, which run on
+   different CPUs: the count is changed atomically. Where the CPU has no
+   lock-free atomic add (the 68000), the system has one CPU and Forbid()
+   is enough. Both return the new count. */
 static inline unsigned int __fcb_retain(fcb *f)
 {
+#if __GCC_ATOMIC_INT_LOCK_FREE == 2
+    return __atomic_add_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
+#else
     unsigned int count;
 
     Forbid();
@@ -72,10 +78,14 @@ static inline unsigned int __fcb_retain(fcb *f)
     Permit();
 
     return count;
+#endif
 }
 
 static inline unsigned int __fcb_release(fcb *f)
 {
+#if __GCC_ATOMIC_INT_LOCK_FREE == 2
+    return __atomic_sub_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
+#else
     unsigned int count;
 
     Forbid();
@@ -83,6 +93,7 @@ static inline unsigned int __fcb_release(fcb *f)
     Permit();
 
     return count;
+#endif
 }
 
 /* privflags */
@@ -124,6 +135,9 @@ void __setfdarray(APTR array, int slots);
 void __setfdarraybase(struct PosixCIntBase *PosixCBase2);
 fdesc *__getfdesc(register int fd);
 void __setfdesc(register int fd, fdesc *fdesc);
+fdesc *__take_fdesc(int fd);
+fcb *__getfcb(int fd);
+void __fcb_close(fcb *f);
 int __getfdslot(int wanted_fd);
 /* wanted_fd for __getfdslot()/__open(): the lowest free fd, picked and
    reserved under the table lock so two Tasks cannot get the same one */
@@ -148,5 +162,7 @@ void __flock_release(fcb *f);
    file descriptor (handled locally) or when fd.library is unavailable. */
 struct fd_hooks;
 const struct fd_hooks *__getfdhooks(int fd, APTR *datap);
+
+void __fd_thread_attach(struct Task *parent);
 
 #endif /* ___FDESC_H */

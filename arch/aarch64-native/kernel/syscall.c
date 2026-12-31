@@ -160,14 +160,6 @@ void cache_clear_e(void *addr, uint64_t length, uint64_t flags)
     }
 }
 
-/* PM watchdog block: BCM2712 has it at /soc/watchdog@7d200000 */
-static uintptr_t pm_base(void)
-{
-    uintptr_t base = (uintptr_t)__arm_arosintern.ARMI_PeripheralBase;
-
-    return base + ((__arm_arosintern.ARMI_Platform == 0x2712) ? 0x1200000 : 0x100000);
-}
-
 void handle_syscall(void *regs)
 {
     uint64_t esr;
@@ -254,15 +246,12 @@ void handle_syscall(void *regs)
             {
                 D(bug("[Kernel] ## REBOOT...\n"));
                 /*
-                 * Trigger a full chip reset through the BCM283x PM
-                 * watchdog. Jumping to address 0 (the arm32 idiom) does
-                 * not work here: 0 is ordinary boot memory on AArch64,
-                 * not a reset vector.
+                 * Jumping to address 0 (the arm32 idiom) does not work
+                 * here: 0 is ordinary boot memory on AArch64, not a reset
+                 * vector.
                  */
-                uintptr_t pm = pm_base();
-                uint32_t rstc = rd32le(pm + 0x1c);          /* PM_RSTC */
-                wr32le(pm + 0x24, 0x5a000000 | 10);         /* PM_WDOG: short timeout */
-                wr32le(pm + 0x1c, 0x5a000000 | (rstc & ~0x30) | 0x20); /* full reset */
+                if (__arm_arosintern.ARMI_Reset)
+                    __arm_arosintern.ARMI_Reset();
                 for (;;)
                     asm volatile("wfe");
                 break;
@@ -271,23 +260,8 @@ void handle_syscall(void *regs)
             case SC_POWEROFF:
             {
                 D(bug("[Kernel] ## POWEROFF...\n"));
-                /*
-                 * Halt through the same PM watchdog as the reboot above,
-                 * but with the boot partition set to 63 first: the firmware
-                 * reads that as "do not boot" and drops the board into its
-                 * low-power state instead. The partition number lives in
-                 * the even bits of PM_RSTS, so 63 is 0x555.
-                 */
-                uintptr_t pm = pm_base();
-                uint32_t rsts = rd32le(pm + 0x20);          /* PM_RSTS */
-                uint32_t rstc;
-
-                rsts &= ~0xfffffaaa;
-                wr32le(pm + 0x20, 0x5a000000 | rsts | 0x555);
-
-                rstc = rd32le(pm + 0x1c);                   /* PM_RSTC */
-                wr32le(pm + 0x24, 0x5a000000 | 10);         /* PM_WDOG */
-                wr32le(pm + 0x1c, 0x5a000000 | (rstc & ~0x30) | 0x20);
+                if (__arm_arosintern.ARMI_PowerOff)
+                    __arm_arosintern.ARMI_PowerOff();
                 for (;;)
                     asm volatile("wfe");
                 break;

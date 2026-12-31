@@ -257,7 +257,13 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
         (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
         (IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuNumber != cpunum))
     {
-        if (signal_Forward(task, signalSet, state, cpunum, SysBase))
+        /*
+         * The bits are set already, so none are sent along: bits sent as
+         * well would be set again on that CPU, after the task may have
+         * taken the first ones, and it would see a signal nobody sent.
+         * The call there only has the task woken if it waits for them.
+         */
+        if (signal_Forward(task, 0, state, cpunum, SysBase))
         {
             Enable();
             return;

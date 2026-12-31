@@ -32,7 +32,7 @@ int main(void)
     LONG next = -1;
     LONG released_fd;
 
-    held_library = OpenLibrary((CONST_STRPTR)"fd.library", 51);
+    held_library = OpenLibrary((CONST_STRPTR)"fd.library", 52);
     TEST(held_library != NULL);
     FDBase = held_library;
 
@@ -51,7 +51,18 @@ int main(void)
     TEST(FD_Free(held_fd, FD_OWNER_POSIXC) == 0);
     --references;
     TEST(FD_Check(held_fd) == 0);
-    TEST(FD_Retain(held_fd, FD_OWNER_POSIXC) == EBADF);
+    TEST(FD_Free(held_fd, FD_OWNER_POSIXC) == EBADF);
+
+    /* Numbers belong to a program. One that this program does not hold, as
+       when it was inherited from the parent, is reserved without data. */
+    TEST(FD_Retain(held_fd, FD_OWNER_POSIXC) == 0);
+    references = 1;
+    TEST(FD_GetOwner(held_fd) == FD_OWNER_POSIXC);
+    TEST(FD_GetData(held_fd) == NULL);
+    TEST(FD_Retain(held_fd, FD_OWNER_BSDSOCKET) == EBADF);
+    TEST(FD_Free(held_fd, FD_OWNER_POSIXC) == 0);
+    --references;
+    TEST(FD_Check(held_fd) == 0);
 
     released_fd = held_fd;
     TEST(FD_Alloc(released_fd, FD_OWNER_BSDSOCKET, NULL, &next) == 0);

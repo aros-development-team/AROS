@@ -2,7 +2,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-ICONS := Clock Installer More MultiView
+ICONS := Clock Installer MultiView
 
 #MM- iconset-Gorilla-old-icons-aros-clean : iconset-Gorilla-old-icons-aros-utilities-clean
 #MM- iconset-Gorilla-old-icons-aros : iconset-Gorilla-old-icons-aros-utilities

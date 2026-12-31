@@ -4,43 +4,28 @@
     Exchange -- controls commodities.
 */
 
-/******************************************************************************
-
+/****** Exchange
     NAME
-
-        Exchange
+        Exchange -- Manage running commodities.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K,CX_POPKEY/K,CX_POPUP/S
+        Exchange [CX_PRIORITY <n>] [CX_POPKEY <expression>] [CX_POPUP]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Manages the commodities in the system
+        Open Exchange with the popup shortcut to view registered commodities,
+        their descriptions and enabled states. Select a commodity to enable,
+        disable or remove it. Commodities that support showing and hiding a
+        window can also be shown or hidden from Exchange.
 
     INPUTS
-
-        CX_PRIORITY  --  Priority of the Exchange broker
-        CX_POPKEY    --  Hotkey combination for Exchange
-        CX_POPUP     --  Appear at startup
-
-    RESULT
-
-    NOTES
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
-
-******************************************************************************/
+        CX_PRIORITY - Commodity priority (default 0).
+        CX_POPKEY   - Popup shortcut (default ctrl alt h).
+        CX_POPUP    - Open the window at startup (default off).
+        Use CX_POPUP=YES in the Workbench icon tooltypes.
+*******/
 
 #define MUIMASTER_YES_INLINE_STDARG
 
