@@ -63,16 +63,37 @@ static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); 
    descriptor must be dup'd, inherited or closed meanwhile (a child started
    while a thread of the program reads a pipe inherits that pipe). The
    descriptors of one fcb belong to several programs, which run on
-   different CPUs: the count is changed atomically. Both return the new
-   count. */
+   different CPUs: the count is changed atomically. Where the CPU has no
+   lock-free atomic add (the 68000), the system has one CPU and Forbid()
+   is enough. Both return the new count. */
 static inline unsigned int __fcb_retain(fcb *f)
 {
+#if __GCC_ATOMIC_INT_LOCK_FREE == 2
     return __atomic_add_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
+#else
+    unsigned int count;
+
+    Forbid();
+    count = ++f->opencount;
+    Permit();
+
+    return count;
+#endif
 }
 
 static inline unsigned int __fcb_release(fcb *f)
 {
+#if __GCC_ATOMIC_INT_LOCK_FREE == 2
     return __atomic_sub_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
+#else
+    unsigned int count;
+
+    Forbid();
+    count = --f->opencount;
+    Permit();
+
+    return count;
+#endif
 }
 
 /* privflags */
