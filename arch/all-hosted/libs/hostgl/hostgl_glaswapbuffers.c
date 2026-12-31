@@ -1,5 +1,5 @@
 /*
-    Copyright 2011-2025, The AROS Development Team. All rights reserved.
+    Copyright 2011-2026, The AROS Development Team. All rights reserved.
 */
 
 #include "hostgl_ctx_manager.h"
