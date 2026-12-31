@@ -78,6 +78,7 @@ typedef enum
 #define KRN_FrameBufferPitch    (KRN_Dummy + 37) /* Framebuffer bytes per line			*/
 #define KRN_PeripheralBase      (KRN_Dummy + 38) /* SoC peripheral IO physical base address */
 #define KRN_DebugUartBase       (KRN_Dummy + 39) /* CPU address of the boot debug UART */
+#define KRN_EFI32BitFirmware    (KRN_Dummy + 40) /* TRUE if a 64-bit kernel gets the EFI system table of 32-bit firmware */
 /*
  * KRN_MEMLower/KRN_MEMUpper may appear more than once, one pair per physical
  * memory range the bootstrap found, lower first. The first pair describes the
