@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: FreeDeviceProc() - Clean up after calls to GetDeviceProc()
 */
@@ -45,11 +45,7 @@
     AROS_LIBFUNC_INIT
 
     if( dp )
-    {
-        if( dp->dvp_Flags & DVPF_UNLOCK )
-            UnLock( dp->dvp_Lock );
-        FreeMem( dp, sizeof(struct DevProc) );
-    }
+        devproc_free( dp, DOSBase );
 
     AROS_LIBFUNC_EXIT
 } /* FreeDeviceProc */

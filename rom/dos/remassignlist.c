@@ -24,7 +24,8 @@
 
 /*  FUNCTION
         Remove the first target of an assign that SameLock() identifies as
-        the same object as lock. The stored lock is released. If the primary
+        the same object as lock. The stored lock is released as soon as no
+        result of GetDeviceProc() uses it any more. If the primary
         target is removed, the next target, if present, becomes primary and
         its filesystem handler is used. If no target remains, the assign is
         removed.
@@ -83,10 +84,9 @@
                 break;
             }
 
-            UnLock(dl->dol_Lock);
-
             if (al)
             {
+                assign_unlock(dl->dol_Lock, DOSBase);
                 dl->dol_misc.dol_assign.dol_List = al->al_Next;
                 dl->dol_Lock = al->al_Lock;
                 dl->dol_Task = ((struct FileLock *)BADDR(dl->dol_Lock))->fl_Task;
@@ -95,8 +95,7 @@
             else
             {
                 RemDosEntry(dl);
-                FreeVec(dl->dol_misc.dol_assign.dol_AssignName);
-                FreeDosEntry(dl);
+                assign_free(dl, DOSBase);
             }
             
             res = DOSTRUE;
@@ -118,7 +117,7 @@
                         lastal->al_Next = al->al_Next;
                     }
 
-                    UnLock(al->al_Lock);
+                    assign_unlock(al->al_Lock, DOSBase);
                     FreeVec(al);
                     al = NULL;
                     res = DOSTRUE;
