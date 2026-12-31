@@ -24,9 +24,9 @@
 /*
  * The kernel format language extends printf with a few %p forms that the
  * C library cannot know about (%pV nested formats, %pe errno pointers,
- * %ps symbols, %*ph hex dumps). Each conversion is therefore parsed and
- * emitted on its own, so that those forms can be handled here and
- * everything else handed to snprintf one argument at a time.
+ * %ps symbols, %*ph and %6ph hex dumps). Each conversion is therefore
+ * parsed and emitted on its own, so that those forms can be handled here
+ * and everything else handed to snprintf one argument at a time.
  */
 
 struct outbuf {
@@ -132,6 +132,7 @@ static int format_into(struct outbuf *o, const char *fmt, va_list ap)
         size_t sl;
         int have_star_width = 0, have_star_prec = 0;
         int star_width = 0, star_prec = 0;
+        int hex_len = 1;     /* bytes in a hex dump, one if there is no width */
         int lenmod = 0;      /* 0 int, 1 long, 2 long long, 3 size_t, 4 short, 5 char, 6 ptrdiff */
         char conv;
         int n;
@@ -153,10 +154,15 @@ static int format_into(struct outbuf *o, const char *fmt, va_list ap)
         if (*fmt == '*') {
             have_star_width = 1;
             star_width = va_arg(ap2, int);
+            hex_len = star_width;
             fmt++;
-        } else {
-            while (*fmt >= '0' && *fmt <= '9')
+        } else if (*fmt >= '0' && *fmt <= '9') {
+            hex_len = 0;
+            while (*fmt >= '0' && *fmt <= '9') {
+                if (hex_len <= 64)
+                    hex_len = hex_len * 10 + (*fmt - '0');
                 fmt++;
+            }
         }
         /* precision */
         if (*fmt == '.') {
@@ -192,16 +198,16 @@ static int format_into(struct outbuf *o, const char *fmt, va_list ap)
 
         switch (conv) {
         case 'p':
-            if (*fmt == 'h' && have_star_width) {
-                /* %*ph: hex dump of star_width bytes */
+            if (*fmt == 'h') {
+                /* %*ph, %6ph: hex dump of as many bytes as the width says */
                 const u8 *data = va_arg(ap2, const u8 *);
                 char sep = ' ';
                 fmt++;
                 if (*fmt == 'C') { sep = ':'; fmt++; }
                 else if (*fmt == 'D') { sep = '-'; fmt++; }
                 else if (*fmt == 'N') { sep = 0; fmt++; }
-                if (star_width > 64) star_width = 64;
-                out_hex(o, data, star_width, sep);
+                if (hex_len > 64) hex_len = 64;
+                out_hex(o, data, hex_len, sep);
             } else if (*fmt == 'V' || *fmt == 'e' || (*fmt >= 'a' && *fmt <= 'z') || (*fmt >= 'A' && *fmt <= 'Z')) {
                 format_pointer(o, &fmt, &ap2);
             } else {
