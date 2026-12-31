@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     OpenLocale() - Give access to a new locale.
 */
@@ -152,6 +152,8 @@ extern void InitLocale(
                                     ("OpenLocale: locale 0x%lx\n", locale));
                                 if (locale)
                                 {
+                                    /* CloseLocale() frees it at zero */
+                                    locale->il_Count = 1;
                                     InitLocale(name, locale, lp,
                                         LocaleBase);
                                     break;
