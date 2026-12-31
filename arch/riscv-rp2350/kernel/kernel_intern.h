@@ -34,6 +34,9 @@ struct KernelBase;
 #define MMODE_MTIME         RP2350_MTIME
 #define MMODE_MTIMECMP      RP2350_MTIMECMP
 
+/* The scheduler tick (krnTimerInit()) */
+#define RP2350_TICK_HZ      100
+
 /* The hart we were booted on */
 extern unsigned long __boot_hartid;
 
@@ -43,15 +46,25 @@ static inline uint64_t krnReadTime(void)
     return krnRVReadTime();
 }
 
-/* The console (kernel_mmode.h's krnUart*) is UART0, a polled PL011
-   (kernel_console.c); this waits until it has sent everything */
+/* The console (kernel_mmode.h's krnUart*) is UART0, a PL011
+   (kernel_console.c). krnUartDrain() waits until it has sent
+   everything; krnUartRxInit() moves its input to the receive interrupt
+   once kernel.resource is up. */
 void krnUartDrain(void);
+void krnUartRxInit(void);
+/* Bytes the receive interrupt put in the console's ring, bytes it
+   dropped with the ring full, and bytes received with an error */
+extern volatile ULONG __rp2350_rx_irq;
+extern volatile ULONG __rp2350_rx_dropped;
+extern volatile ULONG __rp2350_rx_errors;
 
 /* The platform's FAIL bits, after kernel_mmode.h's */
 #define FAIL_ATOMIC         64      /* testatomic */
 #define FAIL_PLL            128     /* PLL_SYS lock or clk_sys switch */
 #define FAIL_PSRAM          256     /* testpsram */
 #define FAIL_PSRAMFIRST     512     /* psramfirst */
+#define FAIL_IRQ            1024    /* testirq */
+#define FAIL_UARTRX         2048    /* testuartrx */
 
 /* testatomic (atomic_test.c): runs if its word is on the command line;
    returns 1 if it ran */
@@ -93,6 +106,19 @@ uint32_t krnClkSysKHz(void);
 
 /* psram_test.c: testpsram and psramfirst; returns how many ran */
 int krnPSRAMTests(const char *cmdline, unsigned int *fail);
+
+/* kernel_irq.c: Hazard3's external interrupt controller (Xh3irq) */
+void krnXh3irqInit(void);
+void krnXh3irqDispatch(void);
+void krnRP2350TimerTick(struct ExceptionContext *ctx);
+/* Deliveries per line, and dispatch hook calls (interrupt traps) */
+extern volatile ULONG __rp2350_irq_counts[RP2350_IRQ_COUNT];
+extern volatile ULONG __rp2350_irq_traps;
+/* Lines throttled for storming, since boot */
+extern volatile ULONG __rp2350_irq_throttles;
+
+/* irq_test.c: testirq and testuartrx; returns how many ran */
+int krnIRQTests(const char *cmdline, unsigned int *fail);
 
 /* One hart: the logical CPU number is always 0 */
 static inline int GetCPUNumber(void)

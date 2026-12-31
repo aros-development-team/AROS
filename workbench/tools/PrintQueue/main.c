@@ -1,3 +1,44 @@
+/****** PrintQueue
+    NAME
+        PrintQueue -- Monitor and control spooled print jobs.
+
+    SYNOPSIS
+        PrintQueue
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Displays jobs managed by printspool.device, with their title,
+        printer unit, size (rounded up to units of 1024 bytes) and state.
+        The list refreshes every second.
+        The spool directory is SPOOL: if present, otherwise T:PrintSpool.
+        Select a job to control it:
+
+        Hold - Hold a waiting job or pause an active transfer between blocks.
+        Release - Remove the hold on a job.
+        Stop - Stop an active transfer and retain the job on hold.
+            A waiting job is simply held.
+        Restart - Request a new transfer from the beginning of an active
+            job, or release a waiting job.
+        Cancel job - Request cancellation of the selected job.
+        Cancel all - Request cancellation of all listed jobs that have
+            finished spooling, across all printer units.
+
+        Select Unit 0 through Unit 9 in the Queue control to pause or
+        resume that unit's queue. Pause queue and Resume queue act on the
+        selected unit, independently of the selected job.
+
+    NOTES
+        Jobs still being spooled cannot be controlled by the job buttons.
+        A paused active transfer retains the open output device.
+        Restarting a job or releasing a stopped job sends it from the
+        beginning. Pages already printed may be printed again.
+        Cancellation cannot undo pages already printed. Control requests
+        are processed by the spooler; they need not take effect immediately.
+        Close the window to quit PrintQueue, not the spooler.
+*******/
+
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 

@@ -1,10 +1,59 @@
+/****** AHIRecord
+    NAME
+        AHIRecord -- Record audio to disk using AHI.
+
+    SYNOPSIS
+        AHIRecord [parameter=value ...]
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Select an audio mode, input and recording format. Prepare a file,
+        then use Record to start or pause recording. Use Stop to finish
+        recording and Close AHI to release the audio mode.
+        The level meter and status display help monitor the recording.
+        Recording requires a suitable AHI driver and input device.
+        With NAME set, the program prepares successive recordings.
+        AUTONUM enables automatic track numbering starting at 1.
+        Without AUTONUM, the program requests a final name after recording.
+
+    INPUTS
+        MODE - Initial AHI mode ID (default 0).
+        FREQ - Initial sampling frequency (default 0).
+        INPUT - Input number, starting at 1 (default 1).
+        FORMAT - AIFF_16bit, AIFF_24bit, WAVE_16bit, WAVE_24bit or
+            FLAC_16bit. Default AIFF_16bit, also used for unknown values.
+        COMPLEVEL - FLAC compression level (default 5 on AROS).
+        NAME - Initial recording filename.
+        AUTONUM - Automatically number recordings when NAME is set.
+        BUFFERS - Number of asynchronous buffers (default 4).
+        GPEN, YPEN, RPEN - Override level meter pens (default -1).
+        ICONS - Create recording icons using the default sound icon.
+        TIMER - Recording time limit in minutes (default 0, disabled).
+        TOTALTIME - Include pauses in the elapsed time.
+        ALC - Enable automatic level control.
+        SAVEPRI - Save task priority (default 5).
+        GAIN - Initial gain, 0 to 100 (default 0).
+        AUTOBIAS - Enable automatic bias correction.
+        PUBSCREEN - Public screen name.
+
+        Boolean parameters default to NO; set them to YES to enable them.
+        Parameters can also be supplied as Workbench tooltypes.
+
+    NOTES
+        OUT OF SYNC indicates a recording overrun. Check the resulting
+        file before relying on the recording. FLAC compression is lossless
+        but requires sufficient processing capacity.
+*******/
+
 
 #define WDH 130
 
 #define VERSION  1
 #define REVISION 23
-#define DATE     11.02.2026
-#define BUILD    45
+#define DATE     24.12.2026
+#define BUILD    46
 
 #define NUM2STR(a) NUM2STR_SUB(a)
 #define NUM2STR_SUB(a) #a
@@ -471,8 +520,6 @@ void FreePens(void);
 void ComputeLevelCoordinates(void);
 void PrintStatus(char *, char *);
 void ConvertToIeeeExtended(double, char *);
-void ConvLong(ULONG *);
-void ConvWord(UWORD *);
 #ifdef __SASC
 void __asm __saveds LevelSlave(void);
 void __asm __saveds SaveSlave(void);
@@ -641,20 +688,20 @@ struct waveheader {
     0x57415645,
 
     0x4C495354,
-    0x34000000,	// 52
+    52,
     0x494E464F,
     0x49534654,
-    0x28000000,	// 40
+    40,
     "Program: AHIRecord, Platform: AmigaOS\0\0",
 
     0x666D7420,	// fmtid
-    0x10000000,	// fmtsize : 16
-    0x0100,			// format
-    0x0200,			// mode
+    16,				// fmtsize
+    1,				// format
+    2,				// mode
     0,					// freq
     0,					// bytes_per_sec
-    0x0400,			// bytes_per_smpl
-    0x1000,			// bits_per_smpl
+    4,				// bytes_per_smpl
+    16,				// bits_per_smpl
 
     0x64617461,	// dataid
     0						// datasize
@@ -1989,47 +2036,89 @@ void updatebottomgadgets(void)
     }
 }
 
+/* The headers are kept in the host's byte order and written in the file's:
+   AIFF is big endian, WAVE little endian, chunk IDs are characters in order */
+static void WriteBE32(struct AsyncFile *OutFile, ULONG v)
+{
+    UBYTE b[4];
+
+    b[0] = (UBYTE)(v >> 24);
+    b[1] = (UBYTE)(v >> 16);
+    b[2] = (UBYTE)(v >> 8);
+    b[3] = (UBYTE)v;
+    WriteAsync(OutFile, b, 4);
+}
+
+static void WriteBE16(struct AsyncFile *OutFile, UWORD v)
+{
+    UBYTE b[2];
+
+    b[0] = (UBYTE)(v >> 8);
+    b[1] = (UBYTE)v;
+    WriteAsync(OutFile, b, 2);
+}
+
+static void WriteLE32(struct AsyncFile *OutFile, ULONG v)
+{
+    UBYTE b[4];
+
+    b[0] = (UBYTE)v;
+    b[1] = (UBYTE)(v >> 8);
+    b[2] = (UBYTE)(v >> 16);
+    b[3] = (UBYTE)(v >> 24);
+    WriteAsync(OutFile, b, 4);
+}
+
+static void WriteLE16(struct AsyncFile *OutFile, UWORD v)
+{
+    UBYTE b[2];
+
+    b[0] = (UBYTE)v;
+    b[1] = (UBYTE)(v >> 8);
+    WriteAsync(OutFile, b, 2);
+}
+
 void WriteAIFFHeader(struct AsyncFile *OutFile, struct aiffheader *AIFFheader)
 {
-    WriteAsync(OutFile, &AIFFheader->FORMid,	4);
-    WriteAsync(OutFile, &AIFFheader->FORMsize,	4);
-    WriteAsync(OutFile, &AIFFheader->AIFFid,	4);
-    WriteAsync(OutFile, &AIFFheader->COMMid,	4);
-    WriteAsync(OutFile, &AIFFheader->COMMsize, 4);
-    WriteAsync(OutFile, &AIFFheader->nTracks,	2);
-    WriteAsync(OutFile, &AIFFheader->nFrames,	4);
-    WriteAsync(OutFile, &AIFFheader->bpSmpl,	2);
+    WriteBE32(OutFile, AIFFheader->FORMid);
+    WriteBE32(OutFile, AIFFheader->FORMsize);
+    WriteBE32(OutFile, AIFFheader->AIFFid);
+    WriteBE32(OutFile, AIFFheader->COMMid);
+    WriteBE32(OutFile, AIFFheader->COMMsize);
+    WriteBE16(OutFile, AIFFheader->nTracks);
+    WriteBE32(OutFile, AIFFheader->nFrames);
+    WriteBE16(OutFile, AIFFheader->bpSmpl);
     WriteAsync(OutFile, &AIFFheader->freq,		10);
-    WriteAsync(OutFile, &AIFFheader->ANNOid,	4);
-    WriteAsync(OutFile, &AIFFheader->ANNOsize,	4);
+    WriteBE32(OutFile, AIFFheader->ANNOid);
+    WriteBE32(OutFile, AIFFheader->ANNOsize);
     WriteAsync(OutFile, &AIFFheader->ANNOtext,	40);
-    WriteAsync(OutFile, &AIFFheader->SSNDid,	4);
-    WriteAsync(OutFile, &AIFFheader->SSNDsize,	4);
-    WriteAsync(OutFile, &AIFFheader->offset,	4);
-    WriteAsync(OutFile, &AIFFheader->blockSize,	4);
+    WriteBE32(OutFile, AIFFheader->SSNDid);
+    WriteBE32(OutFile, AIFFheader->SSNDsize);
+    WriteBE32(OutFile, AIFFheader->offset);
+    WriteBE32(OutFile, AIFFheader->blockSize);
 }
 
 void WriteWAVEHeader(struct AsyncFile *OutFile, struct waveheader *WAVEheader)
 {
-    WriteAsync(OutFile, &WAVEheader->RIFFid,		4);
-    WriteAsync(OutFile, &WAVEheader->RIFFsize,		4);
-    WriteAsync(OutFile, &WAVEheader->WAVEid,		4);
-    WriteAsync(OutFile, &WAVEheader->LISTid,		4);
-    WriteAsync(OutFile, &WAVEheader->LISTsize,		4);
-    WriteAsync(OutFile, &WAVEheader->INFOid,		4);
-    WriteAsync(OutFile, &WAVEheader->ISFTid,		4);
-    WriteAsync(OutFile, &WAVEheader->ISFTsize,		4);
+    WriteBE32(OutFile, WAVEheader->RIFFid);
+    WriteLE32(OutFile, WAVEheader->RIFFsize);
+    WriteBE32(OutFile, WAVEheader->WAVEid);
+    WriteBE32(OutFile, WAVEheader->LISTid);
+    WriteLE32(OutFile, WAVEheader->LISTsize);
+    WriteBE32(OutFile, WAVEheader->INFOid);
+    WriteBE32(OutFile, WAVEheader->ISFTid);
+    WriteLE32(OutFile, WAVEheader->ISFTsize);
     WriteAsync(OutFile, &WAVEheader->ISFTtext,		40);
-    WriteAsync(OutFile, &WAVEheader->fmtid,		4);
-    WriteAsync(OutFile, &WAVEheader->fmtsize,		4);
-    WriteAsync(OutFile, &WAVEheader->format,		2);
-    WriteAsync(OutFile, &WAVEheader->mode,		2);
-    WriteAsync(OutFile, &WAVEheader->freq,		4);
-    WriteAsync(OutFile, &WAVEheader->bytes_sec,	4);
-    WriteAsync(OutFile, &WAVEheader->bytes_smpl,	2);
-    WriteAsync(OutFile, &WAVEheader->bits_smpl,	2);
-    WriteAsync(OutFile, &WAVEheader->dataid,		4);
-    WriteAsync(OutFile, &WAVEheader->datasize,		4);
+    WriteBE32(OutFile, WAVEheader->fmtid);
+    WriteLE32(OutFile, WAVEheader->fmtsize);
+    WriteLE16(OutFile, WAVEheader->format);
+    WriteLE16(OutFile, WAVEheader->mode);
+    WriteLE32(OutFile, WAVEheader->freq);
+    WriteLE32(OutFile, WAVEheader->bytes_sec);
+    WriteLE16(OutFile, WAVEheader->bytes_smpl);
+    WriteLE16(OutFile, WAVEheader->bits_smpl);
+    WriteBE32(OutFile, WAVEheader->dataid);
+    WriteLE32(OutFile, WAVEheader->datasize);
 }
 
 BOOL StartSampling()
@@ -2719,65 +2808,54 @@ ULONG ConvS16S(WORD *SrcBuf, WORD *DstBuf, ULONG Samples)
 
     BytesConverted = 0;
     switch(FileType) {
+    /* the samples are in the host's byte order: AIFF takes them most
+       significant byte first, WAVE least significant byte first */
     case AIFF16: {
-        ULONG *src = (ULONG *)SrcBuf;
-        ULONG *dst = (ULONG *)DstBuf;
+        UWORD *src = (UWORD *)SrcBuf;
+        UBYTE *dst = (UBYTE *)DstBuf;
         BytesConverted = Samples * 4;
-        for(i = 0; i < Samples; i++) {
-            *dst++ = *src++;
+        for(i = 0; i < Samples * 2; i++) {
+            UWORD v = *src++;
+            *dst++ = (UBYTE)(v >> 8);
+            *dst++ = (UBYTE)v;
         }
     }
     break;
 
     case AIFF24: {
-        UBYTE *src = (UBYTE *)SrcBuf;
+        UWORD *src = (UWORD *)SrcBuf;
         UBYTE *dst = (UBYTE *)DstBuf;
         BytesConverted = Samples * 6;
-        for(i = 0; i < Samples; i++) {
-            *dst++ = *src++;
-            *dst++ = *src++;
-            *dst++ = 0;
-            *dst++ = *src++;
-            *dst++ = *src++;
+        for(i = 0; i < Samples * 2; i++) {
+            UWORD v = *src++;
+            *dst++ = (UBYTE)(v >> 8);
+            *dst++ = (UBYTE)v;
             *dst++ = 0;
         }
     }
     break;
 
     case WAVE16: {
-        UBYTE *src = (UBYTE *)SrcBuf;
+        UWORD *src = (UWORD *)SrcBuf;
         UBYTE *dst = (UBYTE *)DstBuf;
-        UBYTE lo, hi;
         BytesConverted = Samples * 4;
-        for(i = 0; i < Samples; i++) {
-            hi = *src++;
-            lo = *src++;
-            *dst++ = lo;
-            *dst++ = hi;
-            hi = *src++;
-            lo = *src++;
-            *dst++ = lo;
-            *dst++ = hi;
+        for(i = 0; i < Samples * 2; i++) {
+            UWORD v = *src++;
+            *dst++ = (UBYTE)v;
+            *dst++ = (UBYTE)(v >> 8);
         }
     }
     break;
 
     case WAVE24: {
-        UBYTE *src = (UBYTE *)SrcBuf;
+        UWORD *src = (UWORD *)SrcBuf;
         UBYTE *dst = (UBYTE *)DstBuf;
-        UBYTE lo, hi;
         BytesConverted = Samples * 6;
-        for(i = 0; i < Samples; i++) {
-            hi = *src++;
-            lo = *src++;
+        for(i = 0; i < Samples * 2; i++) {
+            UWORD v = *src++;
             *dst++ = 0;
-            *dst++ = lo;
-            *dst++ = hi;
-            hi = *src++;
-            lo = *src++;
-            *dst++ = 0;
-            *dst++ = lo;
-            *dst++ = hi;
+            *dst++ = (UBYTE)v;
+            *dst++ = (UBYTE)(v >> 8);
         }
     }
     break;
@@ -2805,76 +2883,53 @@ ULONG ConvS32S(WORD *SrcBuf, WORD *DstBuf, ULONG Samples)
 
     BytesConverted = 0;
     switch(FileType) {
+    /* 32-bit samples in the host's byte order; the top 16 or 24 bits are kept */
     case AIFF16: {
-        UWORD *src = (UWORD *)SrcBuf;
-        UWORD *dst = (UWORD *)DstBuf;
+        ULONG *src = (ULONG *)SrcBuf;
+        UBYTE *dst = (UBYTE *)DstBuf;
         BytesConverted = Samples * 4;
-        for(i = 0; i < Samples; i++) {
-            *dst++ = *src++;
-            src++;
-            *dst++ = *src++;
-            src++;
+        for(i = 0; i < Samples * 2; i++) {
+            ULONG v = *src++;
+            *dst++ = (UBYTE)(v >> 24);
+            *dst++ = (UBYTE)(v >> 16);
         }
     }
     break;
 
     case AIFF24: {
-        UBYTE *src = (UBYTE *)SrcBuf;
+        ULONG *src = (ULONG *)SrcBuf;
         UBYTE *dst = (UBYTE *)DstBuf;
         BytesConverted = Samples * 6;
-        for(i = 0; i < Samples; i++) {
-            *dst++ = *src++;
-            *dst++ = *src++;
-            *dst++ = *src++;
-            src++;
-            *dst++ = *src++;
-            *dst++ = *src++;
-            *dst++ = *src++;
-            src++;
+        for(i = 0; i < Samples * 2; i++) {
+            ULONG v = *src++;
+            *dst++ = (UBYTE)(v >> 24);
+            *dst++ = (UBYTE)(v >> 16);
+            *dst++ = (UBYTE)(v >> 8);
         }
     }
     break;
 
     case WAVE16: {
-        UBYTE *src = (UBYTE *)SrcBuf;
+        ULONG *src = (ULONG *)SrcBuf;
         UBYTE *dst = (UBYTE *)DstBuf;
-        UBYTE lo, hi;
         BytesConverted = Samples * 4;
-        for(i = 0; i < Samples; i++) {
-            hi = *src++;
-            lo = *src++;
-            *dst++ = lo;
-            *dst++ = hi;
-            src += 2;
-            hi = *src++;
-            lo = *src++;
-            *dst++ = lo;
-            *dst++ = hi;
-            src += 2;
+        for(i = 0; i < Samples * 2; i++) {
+            ULONG v = *src++;
+            *dst++ = (UBYTE)(v >> 16);
+            *dst++ = (UBYTE)(v >> 24);
         }
     }
     break;
 
     case WAVE24: {
-        UBYTE *src = (UBYTE *)SrcBuf;
+        ULONG *src = (ULONG *)SrcBuf;
         UBYTE *dst = (UBYTE *)DstBuf;
-        UBYTE lo, md, hi;
         BytesConverted = Samples * 6;
-        for(i = 0; i < Samples; i++) {
-            hi = *src++;
-            md = *src++;
-            lo = *src++;
-            src++;
-            *dst++ = lo;
-            *dst++ = md;
-            *dst++ = hi;
-            hi = *src++;
-            md = *src++;
-            lo = *src++;
-            src++;
-            *dst++ = lo;
-            *dst++ = md;
-            *dst++ = hi;
+        for(i = 0; i < Samples * 2; i++) {
+            ULONG v = *src++;
+            *dst++ = (UBYTE)(v >> 8);
+            *dst++ = (UBYTE)(v >> 16);
+            *dst++ = (UBYTE)(v >> 24);
         }
     }
     break;
@@ -3048,7 +3103,7 @@ QuitSaveSlave:
                 AIFFheader.SSNDsize = BytesWritten + 4 + 4; // +4+4: offset and blockSize
                 ConvertToIeeeExtended((double) recfreq, AIFFheader.freq);
                 AIFFheader.nTracks  = 2;
-                AIFFheader.FORMsize = BytesWritten + 90 + 4 + 4; // +4+4: offset and blockSize
+                AIFFheader.FORMsize = BytesWritten + 94; // the 102 bytes of header less FORM and its size
                 SeekAsync(AsyncFile, 0, MODE_START);
                 WriteAIFFHeader(AsyncFile, &AIFFheader);
             }
@@ -3063,22 +3118,17 @@ QuitSaveSlave:
             if(BytesWritten != 0) {
                 if(FileType == WAVE16) {
                     WAVEheader.bytes_sec  = recfreq * 4;
-                    WAVEheader.bytes_smpl = 0x0400;
-                    WAVEheader.bits_smpl  = 0x1000;
+                    WAVEheader.bytes_smpl = 4;
+                    WAVEheader.bits_smpl  = 16;
                 } else {
                     WAVEheader.bytes_sec  = recfreq * 6;
-                    WAVEheader.bytes_smpl = 0x0600;
-                    WAVEheader.bits_smpl  = 0x1800;
+                    WAVEheader.bytes_smpl = 6;
+                    WAVEheader.bits_smpl  = 24;
                 }
                 WAVEheader.datasize   = BytesWritten;
                 WAVEheader.freq       = recfreq;
-                WAVEheader.mode       = 0x0200;
-                WAVEheader.RIFFsize   = BytesWritten + 100;
-
-                ConvLong(&WAVEheader.datasize);
-                ConvLong(&WAVEheader.bytes_sec);
-                ConvLong(&WAVEheader.freq);
-                ConvLong(&WAVEheader.RIFFsize);
+                WAVEheader.mode       = 2;
+                WAVEheader.RIFFsize   = BytesWritten + 96; // the 104 bytes of header less RIFF and its size
 
                 SeekAsync(AsyncFile, 0, MODE_START);
                 WriteWAVEHeader(AsyncFile, &WAVEheader);
@@ -3203,25 +3253,3 @@ void ConvertToIeeeExtended(double num, char *bytes)
     bytes[9] = loMant;
 }
 
-void ConvLong(ULONG *LongPtr)
-{
-    UBYTE z;													/* Zwischenspeicher */
-    UBYTE *BytePtr;										/* Pointer auf byte */
-    BytePtr = (UBYTE *) LongPtr;			/* Typenumwandlung! */
-    z = BytePtr[0];
-    BytePtr[0] = BytePtr[3];
-    BytePtr[3] = z;
-    z = BytePtr[1];
-    BytePtr[1] = BytePtr[2];
-    BytePtr[2] = z;
-}
-
-void ConvWord(UWORD *WordPtr)
-{
-    UBYTE z;
-    UBYTE *BytePtr;
-    BytePtr = (UBYTE *) WordPtr;
-    z = BytePtr[0];
-    BytePtr[0] = BytePtr[1];
-    BytePtr[1] = z;
-}

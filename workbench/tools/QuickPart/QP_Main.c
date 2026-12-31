@@ -1,3 +1,26 @@
+/****** QuickPart
+    NAME
+        QuickPart -- Inspect disk layouts in a partition editor prototype.
+
+    SYNOPSIS
+        QuickPart
+
+    LOCATION
+        SYS:Tools/QuickPart
+
+    FUNCTION
+        Inspect detected disks, their capacities, partition tables and
+        graphical representations of partitions and free space.
+        The interface can represent pending partition operations, including
+        deletion of a selected partition.
+
+    NOTES
+        This application is incomplete. The Apply control is not connected
+        to a disk-writing operation and the SaveDisk method is a stub.
+        Do not rely on QuickPart to save partition changes or on Undo to
+        restore disk contents. Use a qualified partitioning tool instead.
+*******/
+
 /*
     Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
     $Id$

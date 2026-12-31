@@ -37,8 +37,7 @@
 *
 *   NOTES
 *       By default the timer is active from Setup through Cleanup, including
-*       while hidden. ShowHideIH ties it to Show/Hide instead. Constructor Speed
-*       tags are ignored; set Speed after construction to change the interval.
+*       while hidden. ShowHideIH ties it to Show/Hide instead.
 *
 *   BUGS
 *       The Show path may register a timer even when superclass Show fails.
@@ -70,11 +69,12 @@
 *       Control the automatic Move interval.
 *
 *   INPUTS
-*       Set/get; UWORD milliseconds, default 50. Constructor tags are ignored.
+*       Initialize/set/get; LONG milliseconds, default MUIV_Busy_Speed_User.
 *       MUIV_Busy_Speed_Off (0) disables the timer; Speed_User (-1) uses 50 ms.
 *
 *   NOTES
-*       Explicit intervals are 1..65535 ms. Get returns the resolved value.
+*       Explicit intervals are 1..65535 ms; a larger value runs at 65535 ms and
+*       another negative value is Off. Get returns the value as it was set.
 *       Changing Speed re-registers an active timer but does not redraw or reset
 *       the stripe phase. Timer scheduling depends on Application processing.
 *
@@ -95,8 +95,34 @@
 *
 */
 
+/* Without MUI preferences for the bar, MUIV_Busy_Speed_User moves it at
+   a fixed rate. */
+#define BUSY_USER_MILLIS 50
+
+/* ihn_Millis is a UWORD */
+#define BUSY_MAX_MILLIS  65535
+
+static UWORD Busy_Millis(struct Busy_DATA *data)
+{
+    if (data->speed == MUIV_Busy_Speed_User)
+        return BUSY_USER_MILLIS;
+    if (data->speed <= 0)
+        return 0;
+    return data->speed < BUSY_MAX_MILLIS ? data->speed : BUSY_MAX_MILLIS;
+}
+
+/* Add the handler if there is an interval. ihn_Millis is 0 whenever the
+   handler is not added; the methods that remove it rely on that. */
+static void Busy_AddTimer(Object *obj, struct Busy_DATA *data)
+{
+    data->ihn.ihn_Millis = Busy_Millis(data);
+    if (data->ihn.ihn_Millis)
+        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
+}
+
+
 /*** Methods ****************************************************************/
-/* Create the timer node with a fixed 50 ms default; ShowHideIH is the only constructor tag processed. */
+/* Create the timer node; ShowHideIH and Speed are the constructor tags processed. */
 IPTR Busy__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
 {
     struct Busy_DATA *data;
@@ -109,7 +135,8 @@ IPTR Busy__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
     {
         data->flags |= FLG_SHOWHIDEIH;
     }
-    data->speed = 50;
+    data->speed = (LONG)GetTagData(MUIA_Busy_Speed, MUIV_Busy_Speed_User,
+                                   msg->ops_AttrList);
     
     data->ihn.ihn_Flags  = MUIIHNF_TIMER;
     data->ihn.ihn_Method = MUIM_Busy_Move;
@@ -132,14 +159,7 @@ IPTR Busy__OM_SET(Class *cl, Object *obj, struct opSet *msg)
         switch(tag->ti_Tag)
         {
             case MUIA_Busy_Speed:
-                if ((LONG)tag->ti_Data == MUIV_Busy_Speed_User)
-                {
-                    data->speed = 50;
-                }
-                else
-                {
-                    data->speed = tag->ti_Data;
-                }
+                data->speed = (LONG)tag->ti_Data;
 
                 if ((data->flags & FLG_SHOWN) ||
                     ((data->flags & FLG_SETUP) && !(data->flags & FLG_SHOWHIDEIH)))
@@ -149,12 +169,7 @@ IPTR Busy__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                         DoMethod(_app(obj), MUIM_Application_RemInputHandler, (IPTR) &data->ihn);
                     }
                     
-                    data->ihn.ihn_Millis = data->speed;
-                    
-                    if (data->ihn.ihn_Millis)
-                    {
-                        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
-                    }
+                    Busy_AddTimer(obj, data);
                 }
                 break;
                 
@@ -171,7 +186,7 @@ IPTR Busy__OM_SET(Class *cl, Object *obj, struct opSet *msg)
 }
 
 
-/* Return the stored Speed interval, or delegate unknown attributes. */
+/* Return Speed as it was set, or delegate unknown attributes. */
 IPTR Busy__OM_GET(Class *cl, Object *obj, struct opGet *msg)
 {
     struct Busy_DATA *data = INST_DATA(cl, obj);
@@ -199,10 +214,9 @@ IPTR Busy__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
     
     if (!DoSuperMethodA(cl, obj, (Msg)msg)) return FALSE;
 
-    if (data->speed && !(data->flags & FLG_SHOWHIDEIH))
+    if (!(data->flags & FLG_SHOWHIDEIH))
     {
-        data->ihn.ihn_Millis = data->speed;
-        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
+        Busy_AddTimer(obj, data);
     }
     
     data->flags |= FLG_SETUP;
@@ -235,10 +249,9 @@ IPTR Busy__MUIM_Show(Class *cl, Object *obj, struct MUIP_Show *msg)
     
     retval = DoSuperMethodA(cl, obj, (Msg)msg);
 
-    if (data->speed && (data->flags & FLG_SHOWHIDEIH))
+    if (data->flags & FLG_SHOWHIDEIH)
     {
-        data->ihn.ihn_Millis = data->speed;
-        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
+        Busy_AddTimer(obj, data);
     }
     
     data->flags |= FLG_SHOWN;
@@ -279,24 +292,26 @@ IPTR Busy__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
 }
 
 
-/* Draw alternating eight-pixel stripes at the current phase. */
+/* Draw alternating eight-pixel stripes at the current phase, one RectFill per stripe. */
 IPTR Busy__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 {
     struct Busy_DATA *data = INST_DATA(cl, obj);
-    WORD              x;
+    WORD              x, end, phase;
     IPTR              retval;
     
     retval = DoSuperMethodA(cl, obj, (Msg)msg);
     
     if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE))) return 0;
-        
-    for(x = 0; x < _mwidth(obj); x++)
+
+    phase = data->pos % 16;
+    for (x = 0; x < _mwidth(obj); x = end)
     {
-        WORD col;
+        WORD stripe = (x + phase) / 8;
         
-        col = ((x + data->pos) / 8) % 2;
-        SetAPen(_rp(obj), _pens(obj)[col ? MPEN_SHADOW : MPEN_SHINE]);
-        RectFill(_rp(obj), _mleft(obj) + x, _mtop(obj), _mleft(obj) + x, _mbottom(obj));
+        end = stripe * 8 + 8 - phase;
+        if (end > _mwidth(obj)) end = _mwidth(obj);
+        SetAPen(_rp(obj), _pens(obj)[(stripe % 2) ? MPEN_SHADOW : MPEN_SHINE]);
+        RectFill(_rp(obj), _mleft(obj) + x, _mtop(obj), _mleft(obj) + end - 1, _mbottom(obj));
     }
     
     return retval;

@@ -34,6 +34,8 @@ struct ARM_Implementation
     int                 (*ARMI_IRQGetTarget) (int); // the core an IRQ is delivered to, -1 if it is private to each core
     void                (*ARMI_FIQProcess) (void);
     void                (*ARMI_LED_Toggle) (int, int);
+    void                (*ARMI_Reset) (void); // the platform's reset, SC_REBOOT
+    void                (*ARMI_PowerOff) (void); // the platform's power off, SC_POWEROFF
     void                (*ARMI_Save_VFP_State) (void *);
     void                (*ARMI_Restore_VFP_State) (void *);
     void                (*ARMI_Init_VFP_State) (void *);

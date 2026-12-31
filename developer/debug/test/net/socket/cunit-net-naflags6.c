@@ -40,7 +40,7 @@ static int ready;
 
 #define NEIGHBOUR   "fe80::4d54:6e"   /* no other test uses it: it is left REACHABLE */
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* -------------------------------------------------------------- capture */
 

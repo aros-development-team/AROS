@@ -38,6 +38,13 @@ okay each time I reboot.  SFScheck will generate errorcode
 20 (FAIL) when anything is found wrong, so you can redirect
 the output to a logfile as well.
 
+SFScheck also generates errorcode 20 and prints the reason
+when the disk was not checked at all: wrong arguments, an
+unknown device, a device that is not an SFS disk or whose
+handler does not start, a disk which could not be locked or
+opened, or not enough memory.  Errorcode 0 means that the
+disk was checked and nothing wrong was found.
+
 For example try this:
 
   failat 20
@@ -103,8 +110,8 @@ Requirements
 ------------
 
 SFScheck can only be used on SFS disks.  Using it on a FFS
-disk or other type of disk is harmless and SFScheck will
-simply report that the disk isn't in the correct format.
+disk or other type of device is harmless and SFScheck will
+simply report that it is not a disk that it can check.
 
 SFScheck requires quite a lot of memory to operate (but it
 helps to make the check quite fast).  It takes 10-20 seconds

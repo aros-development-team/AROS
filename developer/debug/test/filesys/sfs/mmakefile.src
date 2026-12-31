@@ -1,0 +1,9 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+include $(SRCDIR)/config/aros.cfg
+
+#MM test-filesys-sfs-sfscheck : includes linklibs workbench-devs-sfs-c-sfscheck
+
+%build_progs mmake=test-filesys-sfs-sfscheck \
+    files=sfscheck targetdir=$(AROS_TESTS)/filesys/sfs
+
+%common

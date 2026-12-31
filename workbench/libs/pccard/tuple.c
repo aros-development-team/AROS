@@ -453,13 +453,13 @@ static ULONG StrLen(const TEXT *s);
 /****** pccard.library/PCCard_GetTupleInfo *********************************
 *
 *   NAME
-*       PCCard_GetTupleInfo -- Parse a CIS tuple.
+*       PCCard_GetTupleInfo()
 *
 *   SYNOPSIS
 *       tag_list = PCCard_GetTupleInfo(tuple)
 *       D0                             A0
 *
-*       struct TagItem *PCCard_GetTupleInfo(UBYTE *);
+*       const struct TagItem *PCCard_GetTupleInfo(const UBYTE *tuple);
 *
 *   FUNCTION
 *       Reads the information held within a CIS tuple and presents it in the
@@ -472,8 +472,9 @@ static ULONG StrLen(const TEXT *s);
 *           PCCARD_RegionCount - The number of memory regions in either
 *               common memory (PCCARD_TPL_DEVICE) or attribute memory
 *               (PCCARD_TPL_DEVICEA).
-*           PCCARD_RegionLists - An array of tag lists, one for each memory
-*               region. Each sub-list may have the following tags:
+*           PCCARD_RegionLists - Reserved for an array of region tag lists. The
+*               current parser does not populate this tag. Region lists
+*               use the following tags:
 *               PCCARD_Flags - Currently only PCCARD_REGIONF_WP (write
 *                   protection) is defined.
 *               PCCARD_Type - Region's memory type.
@@ -482,8 +483,8 @@ static ULONG StrLen(const TEXT *s);
 *               PCCARD_Length - Length of region.
 *
 *       PCCARD_TPL_VERS1:
-*           PCCARD_MajorVersion - ?
-*           PCCARD_MinorVersion - ?
+*           PCCARD_MajorVersion - Major version number.
+*           PCCARD_MinorVersion - Minor version number.
 *           PCCARD_InfoStringCount - Number of strings available.
 *           PCCARD_InfoStrings - An array of card information strings.
 *
@@ -499,8 +500,8 @@ static ULONG StrLen(const TEXT *s);
 *               may be present (voltages in 10-uV units, currents in 100-nA
 *               units):
 *               PCCARD_NominalVoltage - Nominal supply voltage.
-*               PCCARD_MinVoltage - Maximum supply voltage.
-*               PCCARD_MaxVoltage - Minimum supply voltage.
+*               PCCARD_MinVoltage - Minimum supply voltage.
+*               PCCARD_MaxVoltage - Maximum supply voltage.
 *               PCCARD_StaticCurrent - Continuous supply current required.
 *               PCCARD_AverageCurrent - Maximum current averaged over one
 *                   second.
@@ -547,23 +548,20 @@ static ULONG StrLen(const TEXT *s);
 *           PCCARD_Flags - Card initialisation flags.
 *
 *   INPUTS
-*       tuple - Pointer to the tuple.
+*       tuple - Pointer to a complete CIS tuple, including its type byte.
 *
 *   RESULT
-*       tag_list - A tag list containing the tuple's properties.
-*
-*   EXAMPLE
+*       tag_list - A read-only tag list, or NULL if no list is created.
+*       A non-NULL result does not guarantee complete decoding.
 *
 *   NOTES
-*
-*   BUGS
+*       Internal parser failures are not propagated to the caller.
+*       Some tuple types return an empty list.
 *
 *   SEE ALSO
 *       PCCard_FreeTupleInfo()
 *
-****************************************************************************
-*
-*/
+****************************************************************************/
 
 AROS_LH1(struct TagItem *, PCCard_GetTupleInfo,
     AROS_LHA(const UBYTE*, tuple, A0),
@@ -616,6 +614,16 @@ AROS_LH1(struct TagItem *, PCCard_GetTupleInfo,
 
 
 
+/*
+ * Requires a device tuple and a writable device tag list. Allocates a
+ * region pointer array and individual region lists. Does not attach the
+ * array to the result or release it. Returns TRUE if allocations succeed;
+ * FALSE on allocation failure.
+ *
+ * tuple: Pointer to a DEVICE or DEVICEA tuple.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseDevice(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -691,6 +699,15 @@ static BOOL ParseDevice(const UBYTE *tuple,struct TagItem *tag_list,
 
 
 
+/*
+ * Requires a VERS1 tuple containing the version bytes and string payload.
+ * The result list must contain the version and string tags in template
+ * order. Returns the result of ParseStrings().
+ *
+ * tuple: Pointer to a VERS1 tuple.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseVers1(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -707,6 +724,15 @@ static BOOL ParseVers1(const UBYTE *tuple,struct TagItem *tag_list,
 
 
 
+/*
+ * Requires a CONFIG tuple and a result list containing PCCARD_ModeCount
+ * and PCCARD_RegisterBase. Stores the encoded mode field and register
+ * base. Returns TRUE without validating the tuple.
+ *
+ * tuple: Pointer to a CONFIG tuple.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseConfig(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -732,6 +758,17 @@ static BOOL ParseConfig(const UBYTE *tuple,struct TagItem *tag_list,
 
 
 
+/*
+ * Requires a CFTABLEENTRY tuple and its corresponding result template.
+ * Stores subordinate allocations in the result list. Marks absent fields
+ * with TAG_IGNORE or TAG_SKIP. Returns FALSE on allocation failure; does
+ * not roll back earlier allocations. TRUE does not imply complete
+ * decoding.
+ *
+ * tuple: Pointer to a CFTABLEENTRY tuple.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseCfTableEntry(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -1068,6 +1105,14 @@ static BOOL ParseCfTableEntry(const UBYTE *tuple,struct TagItem *tag_list,
 
 
 
+/*
+ * Requires a MANFID tuple and its result template. Stores two little-
+ * endian 16-bit identifiers. Returns TRUE without validating the tuple.
+ *
+ * tuple: Pointer to a MANFID tuple.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseManfID(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -1083,6 +1128,14 @@ static BOOL ParseManfID(const UBYTE *tuple,struct TagItem *tag_list,
 
 
 
+/*
+ * Requires a FUNCID tuple and its result template. Stores the function and
+ * initialization bytes. Returns TRUE without validating the tuple.
+ *
+ * tuple: Pointer to a FUNCID tuple.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseFuncID(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -1100,13 +1153,13 @@ static BOOL ParseFuncID(const UBYTE *tuple,struct TagItem *tag_list,
 /****** pccard.library/PCCard_FreeTupleInfo ********************************
 *
 *   NAME
-*       PCCard_FreeTupleInfo -- Relinquish a CIS tuple tag list.
+*       PCCard_FreeTupleInfo()
 *
 *   SYNOPSIS
 *       PCCard_FreeTupleInfo(tag_list)
 *                            A0
 *
-*       VOID PCCard_FreeTupleInfo(struct TagItem *);
+*       VOID PCCard_FreeTupleInfo(const struct TagItem *tag_list);
 *
 *   FUNCTION
 *       Frees a tag list obtained via PCCard_GetTupleInfo().
@@ -1117,18 +1170,14 @@ static BOOL ParseFuncID(const UBYTE *tuple,struct TagItem *tag_list,
 *   RESULT
 *       None.
 *
-*   EXAMPLE
-*
 *   NOTES
-*
-*   BUGS
+*       The current implementation does not free all allocations made
+*       during tuple decoding.
 *
 *   SEE ALSO
 *       PCCard_GetTupleInfo()
 *
-****************************************************************************
-*
-*/
+****************************************************************************/
 
 AROS_LH1(void, PCCard_FreeTupleInfo,
    AROS_LHA(struct TagItem*, tag_list, A0),
@@ -1168,6 +1217,18 @@ AROS_LH1(void, PCCard_FreeTupleInfo,
 
 
 
+/*
+ * Requires a string payload terminated by 0xff and a result list
+ * containing the count and string-array tags in template order. Allocates
+ * a cleared pointer array and copies each NUL-terminated string. Stores
+ * the count and array even on allocation failure. Returns TRUE if
+ * allocations succeed; FALSE otherwise. A failed allocation can leave NULL
+ * entries before the end of the array.
+ *
+ * tuple: Pointer to the string payload.
+ * tag_list: Writable result list supplied by the caller.
+ * base: PCCard library base.
+ */
 static BOOL ParseStrings(const UBYTE *tuple,struct TagItem *tag_list,
    struct PCCardBase *base)
 {
@@ -1212,6 +1273,13 @@ static BOOL ParseStrings(const UBYTE *tuple,struct TagItem *tag_list,
 
 
 
+/*
+ * Returns the number of bytes before the terminating NUL.
+ *
+ * s: Pointer to a NUL-terminated string.
+ *
+ * Does not include the terminator in the result.
+ */
 static ULONG StrLen(const TEXT *s)
 {
    const TEXT *p;

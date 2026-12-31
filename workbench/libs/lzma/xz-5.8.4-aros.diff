@@ -26,7 +26,7 @@ diff -ruN xz-5.8.4/src/xz/file_io.c xz-5.8.4.aros/src/xz/file_io.c
 -#	include <poll.h>
 +#	ifdef __AROS__
 +// AROS has no poll(): the two descriptors that io_wait() watches are
-+// handed to select().
++// handed to __posixc_waitselect().
 +#		include <sys/select.h>
 +struct pollfd {
 +	int fd;
@@ -60,8 +60,8 @@ diff -ruN xz-5.8.4/src/xz/file_io.c xz-5.8.4.aros/src/xz/file_io.c
 +	tv.tv_sec = timeout / 1000;
 +	tv.tv_usec = (timeout % 1000) * 1000;
 +
-+	const int ret = select(maxfd + 1, &readfds, &writefds, NULL,
-+			timeout < 0 ? NULL : &tv);
++	const int ret = __posixc_waitselect(maxfd + 1, &readfds, &writefds,
++			NULL, timeout < 0 ? NULL : &tv, NULL);
 +	if (ret <= 0)
 +		return ret;
 +

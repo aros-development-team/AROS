@@ -1,3 +1,45 @@
+/****** InstallAROS
+    NAME
+        InstallAROS -- Install AROS using a graphical wizard.
+
+    SYNOPSIS
+        InstallAROS
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Select the destination device and unit, partitioning method and
+        installation components. Review the selected targets before proceeding.
+        Use free space or Wipe disk to invoke the Partition command, or
+        select existing partitions to skip automatic partitioning.
+        Wipe disk can destroy existing data on the selected disk.
+
+        Automatic partitioning supports RDB and GPT selections, optional
+        EFI system partition creation, system and optional work partitions,
+        and FFS International or SFS filesystem selections.
+        Select partition names and sizes as appropriate.
+
+        Formatting is controlled separately. Formatting a selected volume
+        destroys its existing filesystem contents. In existing-partition
+        mode the installer disables formatting when its filesystem size
+        check fails. A format failure stops subsequent installation stages.
+
+        Select the desired locale, core system, extras and bootloader
+        options as available. Extras may be directed to the work volume;
+        if that volume is unavailable, the system volume is used instead.
+        Core installation may also run an external post-install script.
+        The installer does not check the script return code. A successful
+        installation status does not confirm that the script succeeded.
+
+    NOTES
+        Back up important data and verify the destination device and unit.
+        Partitioning can take place before the file installation stage.
+        Cancelling the installation does not guarantee restoration of
+        partition tables, formatted volumes or overwritten files.
+        File backup records are not a full disk rollback mechanism.
+*******/
+
 /*
     Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
 */

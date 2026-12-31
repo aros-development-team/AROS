@@ -11,11 +11,11 @@ include $(SRCDIR)/config/aros.cfg
 MODULES_DEFAULT:=$(SRCDIR)/$(CURDIR)/../modules.default
 MODULE_BOOTSTRAP:=/$(AROS_DIR_BOOTARCH)/bootstrap.$(AROS_PACKAGE_FMT)
 
-# grub-mkrescue uses lower-case path names
+# Same names as in arch/all-pc/boot/grub2-host
 ifeq ($(HOST_MTOOLS),yes)
 ifneq ($(XORRISO),)
 EFI_DIR=efi
-#EFI_BOOT_DIR=boot
+EFI_BOOT_DIR=boot
 endif
 endif
 EFI_DIR ?= EFI
@@ -35,7 +35,7 @@ else
 SEDPARAMS = -e 's|@debug@||g'
 endif
 
-$(GRUB_CFG_OUTPUTS): $(GRUB_CFG_TEMPLATE)
+$(GRUB_CFG_OUTPUTS): $(GRUB_CFG_TEMPLATE) $(SRCDIR)/$(CURDIR)/mmakefile
 	@$(ECHO) Generating $@...
 	@$(SED) $(SEDPARAMS) \
 		-e 's#@modules.default@#sed "s\#^\#    module2 \#g" $(MODULES_DEFAULT)#e' \

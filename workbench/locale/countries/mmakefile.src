@@ -11,7 +11,7 @@ DEPS         := $(foreach f,countryprefs $(COUNTRIES),$(OBJDIR)/$(f).d)
 
 # FIXME: Building makecountry on these systems requires to explicitly specify -liconv. Probably this should
 #        be handled by configure script
-ifeq ($(filter-out aros cygwin mingw32,$(AROS_HOST_ARCH)),)
+ifeq ($(filter-out cygwin mingw32,$(AROS_HOST_ARCH)),)
 LIBICONV := -liconv
 else
 LIBICONV :=

@@ -179,7 +179,7 @@ static int addr6(int add, const char *addr)
     return r;
 }
 
-#define NEED_IF() do { if (bpf < 0) { CU_PASS("no multicast interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (bpf < 0) { ST_SKIP("no multicast interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

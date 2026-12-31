@@ -18,6 +18,7 @@ POSIXC := \
     __posixc_init \
     __posixc_nixmain \
     __posixc_timer \
+    __posixc_waitselect \
     __stdio \
     __get_default_file \
     __rand48 \
@@ -172,7 +173,6 @@ POSIXC := \
     posix_fadvise \
     posix_memalign \
     printf \
-    pselect \
     putchar \
     putenv \
     puts \
@@ -197,7 +197,6 @@ POSIXC := \
     scanf \
     seed48 \
     seekdir \
-    select \
     setbuf \
     setegid \
     setenv \

@@ -35,7 +35,7 @@ static char original[MAXHOSTNAMELEN + 1];
 
 /* The stack took the mask (a stack without the signal refuses the tag). */
 #define NEED_MASK() CU_ASSERT_FATAL(hostmask != 0)
-#define NEED_MIAMI() do { NEED_MASK(); if (MiamiBase == NULL) { CU_PASS("no miami.library - skipping"); return; } } while (0)
+#define NEED_MIAMI() do { NEED_MASK(); if (MiamiBase == NULL) { ST_SKIP("no miami.library"); return; } } while (0)
 
 /* Whether the signals in mask came since the last look, and clear them. */
 static int signalled(ULONG mask)

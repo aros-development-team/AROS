@@ -193,6 +193,8 @@ idr_preload_end(void)
 static inline int
 idr_max(struct idr *idr)
 {
+	if (idr->layers * IDR_BITS >= MAX_ID_SHIFT)
+		return (MAX_ID_MASK);
 	return (1 << (idr->layers * IDR_BITS)) - 1;
 }
 
@@ -247,6 +249,7 @@ idr_remove_layer(struct idr_layer *il, int layer)
 	for (i = 0; i < IDR_SIZE; i++)
 		if (il->ary[i])
 			idr_remove_layer(il->ary[i], layer - 1);
+	idr_free(il, M_IDR);
 }
 
 void
@@ -260,6 +263,8 @@ idr_remove_all(struct idr *idr)
 	mtx_unlock(&idr->lock);
 }
 
+static inline struct idr_layer *idr_find_layer_locked(struct idr *idr, int id);
+
 static void *
 idr_remove_locked(struct idr *idr, int id)
 {
@@ -268,11 +273,12 @@ idr_remove_locked(struct idr *idr, int id)
 	int layer;
 	int idx;
 
-	id &= MAX_ID_MASK;
+	/* Unlike FreeBSD's, callers may pass an id that is not allocated. */
+	il = idr_find_layer_locked(idr, id);
+	if (il == NULL || (il->bitmap & (1UL << (id & IDR_MASK))) != 0)
+		return (NULL);
 	il = idr->top;
 	layer = idr->layers - 1;
-	if (il == NULL || id > idr_max(idr))
-		return (NULL);
 	/*
 	 * Walk down the tree to this item setting bitmaps along the way
 	 * as we know at least one item will be free along this path.
@@ -319,10 +325,9 @@ idr_find_layer_locked(struct idr *idr, int id)
 	struct idr_layer *il;
 	int layer;
 
-	id &= MAX_ID_MASK;
 	il = idr->top;
 	layer = idr->layers - 1;
-	if (il == NULL || id > idr_max(idr))
+	if (il == NULL || id < 0 || id > idr_max(idr))
 		return (NULL);
 	while (layer && il) {
 		il = il->ary[idr_pos(id, layer)];
@@ -386,12 +391,14 @@ idr_get_next(struct idr *idr, int *nextidp)
 	int id = *nextidp;
 
 	mtx_lock(&idr->lock);
-	for (; id <= idr_max(idr); id++) {
+	for (; id >= 0 && id <= idr_max(idr); id++) {
 		res = idr_find_locked(idr, id);
-		if (res == NULL)
-			continue;
-		*nextidp = id;
-		break;
+		if (res != NULL) {
+			*nextidp = id;
+			break;
+		}
+		if (id == MAX_ID_MASK)
+			break;
 	}
 	mtx_unlock(&idr->lock);
 	return (res);
@@ -699,8 +706,9 @@ idr_alloc_locked(struct idr *idr, void *ptr, int start, int end)
 	else
 		error = idr_get_new_above_locked(idr, ptr, start, &id);
 
+	/* -EAGAIN belongs to idr_pre_get(); here it means no memory */
 	if (unlikely(error < 0))
-		return (error);
+		return (error == -EAGAIN ? -ENOMEM : error);
 	if (unlikely(id > max)) {
 		idr_remove_locked(idr, id);
 		return (-ENOSPC);
@@ -770,18 +778,27 @@ idr_for_each(struct idr *idp, int (*f)(int id, void *p, void *data), void *data)
 	return (idr_for_each_layer(idp->top, 0, idp->layers - 1, f, data));
 }
 
-static int
-idr_has_entry(int id, void *p, void *data)
+/* An allocated id counts, also when its entry is NULL (as an ida's are). */
+static bool
+idr_layer_is_empty(struct idr_layer *il, int layer)
 {
+	int i;
 
-	return (1);
+	if (il == NULL)
+		return (true);
+	for (i = 0; i < IDR_SIZE; i++) {
+		if (layer == 0 ? (il->bitmap & (1UL << i)) == 0 :
+		    !idr_layer_is_empty(il->ary[i], layer - 1))
+			return (false);
+	}
+	return (true);
 }
 
 bool
 idr_is_empty(struct idr *idp)
 {
 
-	return (idr_for_each(idp, idr_has_entry, NULL) == 0);
+	return (idr_layer_is_empty(idp->top, idp->layers - 1));
 }
 
 int

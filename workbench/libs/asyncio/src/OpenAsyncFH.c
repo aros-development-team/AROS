@@ -1,6 +1,16 @@
 #include "async.h"
 
 
+/* Internal constructor for an existing DOS file handle.
+ * closeIt transfers handle ownership to this object, including cleanup on
+ * construction failure. With closeIt false, the caller retains ownership.
+ * MODE_APPEND seeks to EOF before the buffers are constructed. A valid
+ * device block size is used to align two non-empty buffers; if device
+ * information cannot be obtained, the fallback is 512 bytes per block.
+ * An initial read packet is issued for MODE_READ when a handler exists.
+ * The packet reply port uses SIGB_SINGLE and is bound to the creating task.
+ */
+
 AsyncFile *
 AS_OpenAsyncFH( BPTR handle, OpenModes mode, LONG bufferSize, BOOL closeIt )
 {
@@ -9,6 +19,22 @@ AS_OpenAsyncFH( BPTR handle, OpenModes mode, LONG bufferSize, BOOL closeIt )
 	BPTR	lock = BNULL;
 	LONG	blockSize, blockSize2;
 	D_S( struct InfoData, infoData );
+
+	if( mode < MODE_READ || mode > MODE_APPEND || bufferSize <= 0 )
+	{
+		if( closeIt && handle )
+		{
+			Close( handle );
+		}
+		SetIoErr( ERROR_BAD_NUMBER );
+		return( NULL );
+	}
+
+	if( !handle )
+	{
+		SetIoErr( ERROR_INVALID_LOCK );
+		return( NULL );
+	}
 
 	if( mode == MODE_READ )
 	{
@@ -68,12 +94,39 @@ AS_OpenAsyncFH( BPTR handle, OpenModes mode, LONG bufferSize, BOOL closeIt )
 		{
 			if( Info( lock, infoData ) )
 			{
-				blockSize = infoData->id_BytesPerBlock;
-				blockSize2 = blockSize * 2;
-				bufferSize = ( ( bufferSize + blockSize2 - 1 ) / blockSize2 ) * blockSize2;
+				if( infoData->id_BytesPerBlock > 0 &&
+					infoData->id_BytesPerBlock <= 0x7fffffffL / 2 )
+				{
+					blockSize = infoData->id_BytesPerBlock;
+					blockSize2 = blockSize * 2;
+				}
 			}
 
 			UnLock(lock);
+		}
+
+		/* Keep each buffer non-empty and block-aligned, without overflow. */
+		if( bufferSize < blockSize2 )
+		{
+			bufferSize = blockSize2;
+		}
+		else
+		{
+			LONG remainder = bufferSize % blockSize2;
+			if( remainder )
+			{
+				LONG padding = blockSize2 - remainder;
+				if( bufferSize > 0x7fffffffL - padding )
+				{
+					if( closeIt )
+					{
+						Close( handle );
+					}
+					SetIoErr( ERROR_BAD_NUMBER );
+					return( NULL );
+				}
+				bufferSize += padding;
+			}
 		}
 
 		/* now allocate the ASyncFile structure, as well as the read buffers.
@@ -91,7 +144,8 @@ AS_OpenAsyncFH( BPTR handle, OpenModes mode, LONG bufferSize, BOOL closeIt )
 			{
 				if( bufferSize > blockSize2 )
 				{
-					bufferSize -= blockSize2;
+					LONG reduced = ( bufferSize / 2 / blockSize2 ) * blockSize2;
+					bufferSize = reduced >= blockSize2 ? reduced : blockSize2;
 				}
 				else
 				{
@@ -202,6 +256,7 @@ AS_OpenAsyncFH( BPTR handle, OpenModes mode, LONG bufferSize, BOOL closeIt )
 			{
 				Close( handle );
 			}
+			SetIoErr( ERROR_NO_FREE_STORE );
 		}
 	}
 

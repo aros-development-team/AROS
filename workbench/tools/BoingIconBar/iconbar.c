@@ -13,11 +13,12 @@
 
     NAME
 
-        BoingIconBar
+        BoingIconBar -- Launch applications from a toolbar.
 
     SYNOPSIS
 
-        SPACE/N/K, STATIC/N/K, ALIGN/K, AUTOREMAP/S/K, NAMES/S/K, SYSFONT/K, LABELFONT/K, FONTSIZE/N/K, FAKEALPHA/S
+        SPACE/N/K, STATIC/N/K, ALIGN/K, AUTOREMAP/S/K, NAMES/S/K,
+        SYSFONT/K, LABELFONT/K, FONTSIZE/N/K, FAKEALPHA/S
 
     LOCATION
 
@@ -25,39 +26,42 @@
 
     FUNCTION
 
-        Display a toolbar at the screen's bottom for starting of applications. There's a
-        preferences editor for configuring.
+        Move the pointer to the bottom edge of the screen to open the
+        toolbar. Select an icon to open its Workbench object. Use Settings
+        to open SYS:Prefs/BoingIconBar and configure the toolbar.
+
+        The toolbar reads ENV:Iconbar.prefs. A semicolon followed by a
+        name at the beginning of a line defines a submenu. Append
+        ;CustomName to an icon path to specify its label.
 
     INPUTS
 
-        SPACE       -- the number of pixels between the icons
-        STATIC      -- set this to 1 to let the toolbar stay permanently on screen
-        AUTOREMAP   --
-        NAMES       -- show icon labels
-        SYSFONT     -- font for the menu
-        LABELFONT   -- font for the labels
-        FONTSIZE    -- size of the label font
-        ALIGN       -- LEFT, RIGHT or CENTER (default) alignment of the toolbar
-        FAKEALPHA   -- draw the toolbar over a copy of the wallpaper taken when it
-                       opens, instead of as a window with a per pixel alpha channel
-                       composed over the live wallpaper (the default on screens
-                       that support it)
+        SPACE     -- Space between icons, in pixels (default 5).
+        STATIC    -- 0 (default) opens the toolbar on pointer movement.
+                     A positive value keeps it open and specifies the
+                     initial delay in seconds (50 ticks per second).
+        ALIGN     -- LEFT, RIGHT or CENTER (default), case insensitive.
+        AUTOREMAP -- Lay out icons again for the screen when drawing them.
+                     Icons are also laid out when initially loaded.
+        NAMES     -- Show icon labels (off by default).
+        SYSFONT   -- Menu font name (default topaz.font, size 8).
+        LABELFONT -- Label font name (default arial.font, size 9).
+        FONTSIZE  -- Label font size in pixels; 0 uses the default size.
+        FAKEALPHA -- Use a copy of the background instead of per-pixel
+                     alpha compositing. By default, alpha compositing
+                     is used on screens that support it.
 
-    RESULT
+        The Workbench program icon accepts the same names as tooltypes.
+        AUTOREMAP, NAMES and FAKEALPHA are enabled by their presence.
 
     NOTES
+
+        If the requested menu font cannot be opened, the default is used.
+        If the label font cannot be opened, icon labels are disabled.
 
     EXAMPLE
 
         BoingIconBar NAMES FONTSIZE 20
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
-
-    HISTORY
 
 ******************************************************************************/
 

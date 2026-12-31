@@ -45,10 +45,46 @@ typedef struct fd_set {
 
 __BEGIN_DECLS
 
-int  pselect(int, fd_set *__restrict, fd_set *__restrict, fd_set *__restrict,
-   const struct timespec *__restrict, const sigset_t *__restrict);
-int  select(int, fd_set *__restrict, fd_set *__restrict, fd_set *__restrict,
-   struct timeval *__restrict);
+/*
+    select() and pselect() are not provided. Sockets are waited for with
+    WaitSelect() of bsdsocket.library, which also takes the Exec signals that
+    end the wait. __posixc_waitselect() does the same for descriptors of the
+    C library - files, pipes and interactive streams.
+*/
+int  __posixc_waitselect(int, fd_set *__restrict, fd_set *__restrict,
+   fd_set *__restrict, struct timeval *__restrict,
+   unsigned AROS_32BIT_TYPE *);
+
+/*
+    Code that uses select() on descriptors of the C library only, and is not
+    worth changing, is built with __POSIXC_SELECT_WRAPPERS defined: it then
+    gets the two functions as wrappers of __posixc_waitselect(). They do not
+    wait for sockets.
+*/
+#ifdef __POSIXC_SELECT_WRAPPERS
+static __inline__ int select(int __nfds, fd_set *__restrict __r,
+    fd_set *__restrict __w, fd_set *__restrict __e,
+    struct timeval *__restrict __t)
+{
+    return __posixc_waitselect(__nfds, __r, __w, __e, __t, 0);
+}
+
+/* The signal mask is not applied: signals are not delivered during the wait */
+static __inline__ int pselect(int __nfds, fd_set *__restrict __r,
+    fd_set *__restrict __w, fd_set *__restrict __e,
+    const struct timespec *__restrict __t, const sigset_t *__restrict __m)
+{
+    struct timeval __tv;
+
+    (void)__m;
+    if (__t)
+    {
+        __tv.tv_sec = __t->tv_sec;
+        __tv.tv_usec = __t->tv_nsec / 1000;
+    }
+    return __posixc_waitselect(__nfds, __r, __w, __e, __t ? &__tv : 0, 0);
+}
+#endif /* __POSIXC_SELECT_WRAPPERS */
 
 __END_DECLS
 

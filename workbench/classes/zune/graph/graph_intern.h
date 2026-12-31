@@ -7,6 +7,8 @@
 #include <intuition/intuition.h>
 #include <graphics/gfx.h>
 
+#include "graph_prefs.h"
+
 /* Descriptions and data for a single source .. */
 struct Graph_SourceDATA
 {
@@ -52,6 +54,12 @@ struct Graph_DATA
     WORD    	    	    	        graph_BackPen;          // The backrgound pen
     WORD    	    	    	        graph_AxisPen;          // The outer frame pan and larger divisions
     WORD    	    	    	        graph_SegmentPen;       // the secment pen
+
+    /* Settings stored by Graph.mcp, valid between Setup and Cleanup ... */
+    LONG                                graph_LabelPen;         // MUI_ObtainPen() token for the info text, or -1
+    LONG                                *graph_PlotPens;        // MUI_ObtainPen() tokens for sources without a pen
+    ULONG                               graph_PlotPenCount;     // entries in graph_PlotPens
+    struct TextFont                     *graph_LabelFont;       // font for the info text, NULL = the object's font
 
     /* Private rendering values .. */
     IPTR                                graph_Tick;             // tick counter used in periodic rendering

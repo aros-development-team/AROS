@@ -1,3 +1,35 @@
+/****** Editor
+    NAME
+        Editor -- Edit text files in a graphical editor.
+
+    SYNOPSIS
+        Editor [file ...]
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Open one or more text files from the Shell or Workbench. Without
+        filenames, start without a specified file. Shell arguments are
+        treated as filenames rather than options.
+
+        The Project menu provides file creation, opening, saving, printing
+        and closing. The Edit menu provides cut, copy, paste, text and
+        column selection, line deletion, file insertion, undo and redo.
+        Use the Search menu to find or replace text, navigate to a line,
+        find matching brackets or return to the last modification.
+        The Macro menu provides recording, playback and repetition of macros.
+        The Environment menu provides screen, font and preference settings
+        and a line-number display option.
+
+        When Workbench iconification is available, iconify the editor to
+        hide its window. Activate the AppIcon to restore the window.
+        Dropping files onto that AppIcon does not open them.
+
+    INPUTS
+        file - One or more filenames to open.
+*******/
+
 /**********************************************************
 ** jed.c : An simple, fast and efficient text editor     **
 **         Written by T.Pierron and C.Guillaume.         **

@@ -4,9 +4,9 @@ The `rp2350-riscv` target runs AROS on hart 0 of the Raspberry Pi
 RP2350's Hazard3 cores (RV32IMAC with Zba/Zbb/Zbs/Zbkb/Zcb/Zcmp, no F),
 in machine mode with no MMU, with clk_sys at 150 MHz from PLL_SYS. It
 brings Exec up with the kernel, task and utility modules in the image, a
-polled PL011 console on UART0 and the SIO machine timer. It uses the
-shared native RISC-V context switch and trap entry, and the machine-mode
-code in `arch/riscv-native/mmode`.
+PL011 console on UART0 that receives from its interrupt, and the SIO
+machine timer. It uses the shared native RISC-V context switch and trap
+entry, and the machine-mode code in `arch/riscv-native/mmode`.
 The second hart stays in the boot ROM.
 
 ## Building the boot core
@@ -40,6 +40,32 @@ hold, runs an address pattern through it and frees it, and
 `psramfirst` raises the PSRAM's header above the SRAM's, so that the
 other tests run with their tasks and stacks in the PSRAM. Without
 PSRAM these two and `testatomic` fail.
+
+`testirq` tests the interrupt controller on the spare lines 46-51, and
+`testuartrx` the console's receive path. `testuartrx` needs the other
+end of UART0 to answer: for each `[uartrx] send <T> <n>` line it prints,
+send n bytes, byte i being `0x21 + ((i + T) % 94)` with T the letter's
+code.
+
+## Interrupts
+
+External interrupts go through Hazard3's Xh3irq controller, all 52
+lines, by kernel.resource's `KrnAddIRQHandler()` and
+`KrnRemIRQHandler()`; the line numbers are the datasheet's (UART0 is
+33). Every line has priority 0 and none preempts another: handlers run
+with interrupts masked, and the soft interrupts they `Cause()` run on
+the way out of the trap. A line served more than 65536 times in one
+trap is reported on the console and disabled until the first tick at
+least one tick period later; a line that keeps storming still takes
+most of the CPU.
+
+UART0's receive interrupt fills a 256-byte ring, which the console
+reads first and the FIFO after it, so input also works with interrupts
+off. Bytes that arrive while the ring is full are counted and dropped.
+
+Limitations: `KrnModifyIRQA()` does nothing, and the console transmits
+by polling. A console handler on top would still poll for input:
+econsole's read loop spins on `RawMayGetChar()`.
 
 ## Boards
 

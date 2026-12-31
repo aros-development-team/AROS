@@ -90,11 +90,12 @@ int __dupfd_from(int oldfd, int minimum)
 
 static int duplicate_fd(int oldfd, int newfd, int first_free)
 {
-    fdesc *oldfdesc, *newfdesc;
+    fdesc *newfdesc;
+    fcb *file;
 
     /* Fail if old FD is invalid */
-    oldfdesc = __getfdesc(oldfd);
-    if (!oldfdesc)
+    file = __getfcb(oldfd);
+    if (!file)
     {
         /* oldfd may be owned by another subsystem (e.g. a bsdsocket socket).
            Duplicate it through the owner's hook, which installs the same
@@ -124,19 +125,25 @@ static int duplicate_fd(int oldfd, int newfd, int first_free)
 
     /* Do nothing if FDs are identical */
     if (!first_free && oldfd == newfd)
+    {
+        __fcb_close(file);
         return newfd;
+    }
 
     /* Allocate new FD or fail */
     newfdesc = __alloc_fdesc();
     if (!newfdesc)
     {
+        __fcb_close(file);
         errno = ENOMEM;
         return -1;
     }
 
     /* Initialise new FD */
     newfdesc->fdflags = 0;
-    newfdesc->fcb = oldfdesc->fcb;
+    /* The reference from __getfcb() is the new descriptor's: oldfd may be
+       closed by another Task while the slot is being prepared. */
+    newfdesc->fcb = file;
 
     /* Put new FD into its slot (and deallocate any FD previously there) */
     int gotfd = first_free ? __getfreefdslot(newfd) : __getfdslot(newfd);
@@ -145,12 +152,10 @@ static int duplicate_fd(int oldfd, int newfd, int first_free)
         /* Reservation failed: release the descriptor we just allocated so it
            is not leaked. errno was set by __getfdslot(). */
         __free_fdesc(newfdesc);
+        __fcb_close(file);
         return -1;
     }
 
-    /* Bumping the shared fcb's reference count must be atomic against a
-       concurrent close() of another descriptor onto the same fcb. */
-    __fcb_retain(newfdesc->fcb);
     __setfdesc(gotfd, newfdesc);
 
     return gotfd;

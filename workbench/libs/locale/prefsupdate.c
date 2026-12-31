@@ -60,6 +60,9 @@ static const char *langlist[] =
         function will ensure that the Locale will not be freed until
         PrefsUpdate() is called again.
 
+        The library's own reference to the old Locale passes to the caller.
+        A caller that does not close the old Locale keeps it in memory.
+
     EXAMPLE
 
     BUGS
@@ -81,10 +84,10 @@ static const char *langlist[] =
         /* Lock the locale structures */
         ObtainSemaphore(&IntLB(LocaleBase)->lb_LocaleLock);
 
-        /* Remote the old locale, and decrease its user count. */
+        /* Remove the old locale. Its count stays as it is: the caller gets
+           the reference and releases it with CloseLocale(). */
         old = IntLB(LocaleBase)->lb_CurrentLocale;
-        old->il_Count--;
-        
+
         /* Update the count and install the new locale. */
         IntL(locale)->il_Count++;
         IntLB(LocaleBase)->lb_CurrentLocale = IntL(locale);

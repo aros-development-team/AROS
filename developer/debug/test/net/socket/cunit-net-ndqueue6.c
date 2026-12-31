@@ -222,7 +222,7 @@ static void watch(const struct in6_addr *addr, int secs, int *ns, int *frags, in
     }
 }
 
-#define NEED_IF() do { if (!have_if) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!have_if) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 
@@ -237,7 +237,7 @@ void testND6_QUEUE_FRAGMENTS(void)
     int s, ns, frags, bytes, last;
     NEED_IF();
     if (!have_peer) {
-        CU_PASS("no neighbour answers - skipping");
+        ST_SKIP("no neighbour answers");
         return;
     }
     forget_neighbour(&peer);
@@ -251,7 +251,7 @@ void testND6_QUEUE_FRAGMENTS(void)
     watch(&peer, 3, &ns, &frags, &bytes, &last);
     CloseSocket(s);
     if (!ns) {
-        CU_PASS("the neighbour entry could not be deleted - skipping");
+        ST_SKIP("the neighbour entry could not be deleted");
         return;
     }
     CU_ASSERT_EQUAL(frags, 3);

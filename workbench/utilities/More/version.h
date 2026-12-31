@@ -1,11 +1,9 @@
 /*
-    Copyright (C) 1995-2009, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc:
 */
 
 
-#define VERSION         1
-#define REVISION        5
-#define DATESTR         "27.02.2016"
-#define VERSIONSTR      "$VER: More 1.5 (" DATESTR ")"
+#define VERSION         "42.0"
+#define VERSIONSTR      "$VER: More " VERSION " (31.12.2026)"

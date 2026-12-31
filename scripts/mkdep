@@ -51,4 +51,4 @@ fi
 CMD="$AROS_CC -M $args $files | sed 's#^.*\.o:#`dirname $dest`/&#'"
 #echo $CMD
 
-eval $CMD > $dest
+eval "$CMD" > "$dest"

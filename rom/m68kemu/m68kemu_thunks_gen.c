@@ -344,7 +344,7 @@ static IPTR thunk_commodities_MatchIX(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)MatchIX(arg_event, arg_ix);
 }
 
-/* ── cybergraphics.library (23 thunks) ── */
+/* ── cybergraphics.library (22 thunks) ── */
 
 /* -54: IsCyberModeID(modeID=d0) */
 static IPTR thunk_cybergraphics_IsCyberModeID(struct M68KEmuContext *ctx, void *cpu)
@@ -496,17 +496,6 @@ static IPTR thunk_cybergraphics_FillPixelArray(struct M68KEmuContext *ctx, void 
     ULONG arg_height = THUNK_D(3);
     ULONG arg_pixel = THUNK_D(4);
     return (IPTR)FillPixelArray(arg_rp, arg_destx, arg_desty, arg_width, arg_height, arg_pixel);
-}
-
-/* -156: DoCDrawMethodTagList(hook=a0, rp=a1, tags=a2) */
-static IPTR thunk_cybergraphics_DoCDrawMethodTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_hook = THUNK_PTR(0);
-    APTR arg_rp = THUNK_PTR(1);
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(2));
-    DoCDrawMethodTagList(arg_hook, arg_rp, arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return 0;
 }
 
 /* -162: CVideoCtrlTagList(vp=a0, tags=a1) */
@@ -923,7 +912,7 @@ static IPTR thunk_diskfont_DisposeFontContents(struct M68KEmuContext *ctx, void 
     return 0;
 }
 
-/* ── dos.library (110 thunks) ── */
+/* ── dos.library (109 thunks) ── */
 
 /* -96: DupLock(lock=d1) */
 static IPTR thunk_dos_DupLock(struct M68KEmuContext *ctx, void *cpu)
@@ -1806,15 +1795,6 @@ static IPTR thunk_dos_SetOwner(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)SetOwner(arg_name, arg_owner_info);
 }
 
-/* -1014: ScanVars(hook=d1, flags=d2, userdata=d3) */
-static IPTR thunk_dos_ScanVars(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_hook = THUNK_DPTR(1);
-    ULONG arg_flags = THUNK_D(2);
-    APTR arg_userdata = THUNK_DPTR(3);
-    return (IPTR)ScanVars(arg_hook, arg_flags, arg_userdata);
-}
-
 /* -1176: GetSegListInfo(seglist=d0, taglist=a0) */
 static IPTR thunk_dos_GetSegListInfo(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -1837,7 +1817,7 @@ static IPTR thunk_dos_AssignAddToList(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)_ok;
 }
 
-/* ── exec.library (78 thunks) ── */
+/* ── exec.library (73 thunks) ── */
 
 /* -96: FindResident(name=a1) */
 static IPTR thunk_exec_FindResident(struct M68KEmuContext *ctx, void *cpu)
@@ -2359,15 +2339,6 @@ static IPTR thunk_exec_ObtainQuickVector(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)ObtainQuickVector(arg_interruptCode);
 }
 
-/* -804: NewStackSwap(newStack=a0, function=a1, args=a2) */
-static IPTR thunk_exec_NewStackSwap(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_newStack = THUNK_PTR(0);
-    APTR arg_function = THUNK_PTR(1);
-    APTR arg_args = THUNK_PTR(2);
-    return (IPTR)NewStackSwap(arg_newStack, arg_function, arg_args);
-}
-
 /* -810: TaggedOpenLibrary(tag=d0) */
 static IPTR thunk_exec_TaggedOpenLibrary(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -2397,29 +2368,11 @@ static IPTR thunk_exec_AVL_FindPrevNodeByAddress(struct M68KEmuContext *ctx, voi
     return m68k_native_out(ctx, (APTR)AVL_FindPrevNodeByAddress(arg_node));
 }
 
-/* -882: AVL_FindPrevNodeByKey(root=a0, key=a1, func=a2) */
-static IPTR thunk_exec_AVL_FindPrevNodeByKey(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_root = THUNK_PTR(0);
-    APTR arg_key = THUNK_PTR(1);
-    APTR arg_func = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)AVL_FindPrevNodeByKey(arg_root, arg_key, arg_func));
-}
-
 /* -888: AVL_FindNextNodeByAddress(node=a0) */
 static IPTR thunk_exec_AVL_FindNextNodeByAddress(struct M68KEmuContext *ctx, void *cpu)
 {
     APTR arg_node = THUNK_PTR(0);
     return m68k_native_out(ctx, (APTR)AVL_FindNextNodeByAddress(arg_node));
-}
-
-/* -894: AVL_FindNextNodeByKey(node=a0, key=a1, func=a2) */
-static IPTR thunk_exec_AVL_FindNextNodeByKey(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_node = THUNK_PTR(0);
-    APTR arg_key = THUNK_PTR(1);
-    APTR arg_func = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)AVL_FindNextNodeByKey(arg_node, arg_key, arg_func));
 }
 
 /* -900: AVL_FindFirstNode(root=a0) */
@@ -2434,15 +2387,6 @@ static IPTR thunk_exec_AVL_FindLastNode(struct M68KEmuContext *ctx, void *cpu)
 {
     APTR arg_root = THUNK_PTR(0);
     return m68k_native_out(ctx, (APTR)AVL_FindLastNode(arg_root));
-}
-
-/* -918: NewCreateTaskA(tags=a0) */
-static IPTR thunk_exec_NewCreateTaskA(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(0));
-    APTR _ret = (APTR)NewCreateTaskA(arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* -996: FindTaskByPID(processID=d0) */
@@ -2476,18 +2420,6 @@ static IPTR thunk_exec_NewAllocEntry(struct M68KEmuContext *ctx, void *cpu)
     APTR arg_entry = THUNK_PTR(0);
     APTR arg_return_flags = THUNK_PTR(1);
     return m68k_native_out(ctx, (APTR)NewAllocEntry(arg_entry, arg_return_flags));
-}
-
-/* -1056: NewAddTask(task=a1, initialPC=a2, finalPC=a3, tagList=a4) */
-static IPTR thunk_exec_NewAddTask(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_task = THUNK_PTR(1);
-    APTR arg_initialPC = THUNK_PTR(2);
-    APTR arg_finalPC = THUNK_PTR(3);
-    struct TagItem *arg_tagList = m68k_to_native_taglist(ctx, THUNK_A(4));
-    APTR _ret = (APTR)NewAddTask(arg_task, arg_initialPC, arg_finalPC, arg_tagList);
-    if (arg_tagList) FreeVec(arg_tagList);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* ── expansion.library (22 thunks) ── */
@@ -2845,7 +2777,7 @@ static IPTR thunk_gadtools_GT_GetGadgetAttrsA(struct M68KEmuContext *ctx, void *
     return _ret;
 }
 
-/* ── graphics.library (172 thunks) ── */
+/* ── graphics.library (169 thunks) ── */
 
 /* -30: BltBitMap(srcBitMap=a0, xSrc=d0, ySrc=d1, destBitMap=a1, xDest=d2, yDest=d3, xSize=d4, ySize=d5, minterm=d6, mask=d7, tempA=a2) */
 static IPTR thunk_graphics_BltBitMap(struct M68KEmuContext *ctx, void *cpu)
@@ -3629,15 +3561,6 @@ static IPTR thunk_graphics_AddDisplayDriverA(struct M68KEmuContext *ctx, void *c
     return _ret;
 }
 
-/* -648: SetDisplayDriverCallback(callback=a0, userdata=a1) */
-static IPTR thunk_graphics_SetDisplayDriverCallback(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_callback = THUNK_PTR(0);
-    APTR arg_userdata = THUNK_PTR(1);
-    SetDisplayDriverCallback(arg_callback, arg_userdata);
-    return 0;
-}
-
 /* -654: AttemptLockLayerRom(l=a5) */
 static IPTR thunk_graphics_AttemptLockLayerRom(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4335,30 +4258,6 @@ static IPTR thunk_graphics_FillRectPenDrMd(struct M68KEmuContext *ctx, void *cpu
     return (IPTR)FillRectPenDrMd(arg_rp, arg_x1, arg_y1, arg_x2, arg_y2, arg_pix, arg_drmd, arg_do_update);
 }
 
-/* -1194: DoRenderFunc(rp=a0, src=a1, rr=a2, render_func=a3, funcdata=a4, do_update=d0) */
-static IPTR thunk_graphics_DoRenderFunc(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_rp = THUNK_PTR(0);
-    APTR arg_src = THUNK_PTR(1);
-    APTR arg_rr = THUNK_PTR(2);
-    APTR arg_render_func = THUNK_PTR(3);
-    APTR arg_funcdata = THUNK_PTR(4);
-    ULONG arg_do_update = THUNK_D(0);
-    return (IPTR)DoRenderFunc(arg_rp, arg_src, arg_rr, arg_render_func, arg_funcdata, arg_do_update);
-}
-
-/* -1200: DoPixelFunc(rp=a0, x=d0, y=d1, render_func=a1, funcdata=a2, do_update=d2) */
-static IPTR thunk_graphics_DoPixelFunc(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_rp = THUNK_PTR(0);
-    ULONG arg_x = THUNK_D(0);
-    ULONG arg_y = THUNK_D(1);
-    APTR arg_render_func = THUNK_PTR(1);
-    APTR arg_funcdata = THUNK_PTR(2);
-    ULONG arg_do_update = THUNK_D(2);
-    return (IPTR)DoPixelFunc(arg_rp, arg_x, arg_y, arg_render_func, arg_funcdata, arg_do_update);
-}
-
 /* -1206: UpdateBitMap(bitmap=a0, x=d0, y=d1, width=d2, height=d3) */
 static IPTR thunk_graphics_UpdateBitMap(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -4907,7 +4806,7 @@ static IPTR thunk_iffparse_IDtoStr(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)IDtoStr(arg_id, arg_buf);
 }
 
-/* ── intuition.library (130 thunks) ── */
+/* ── intuition.library (127 thunks) ── */
 
 /* -42: AddGadget(window=a0, gadget=a1, position=d0) */
 static IPTR thunk_intuition_AddGadget(struct M68KEmuContext *ctx, void *cpu)
@@ -5911,15 +5810,6 @@ static IPTR thunk_intuition_HideWindow(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)HideWindow(arg_window);
 }
 
-/* -858: ChangeWindowShape(window=a0, newshape=a1, callback=a2) */
-static IPTR thunk_intuition_ChangeWindowShape(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_window = THUNK_PTR(0);
-    APTR arg_newshape = THUNK_PTR(1);
-    APTR arg_callback = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)ChangeWindowShape(arg_window, arg_newshape, arg_callback));
-}
-
 /* -864: SetDefaultScreenFont(textfont=a0) */
 static IPTR thunk_intuition_SetDefaultScreenFont(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -5968,24 +5858,6 @@ static IPTR thunk_intuition_SendIntuiMessage(struct M68KEmuContext *ctx, void *c
     APTR arg_imsg = THUNK_PTR(1);
     SendIntuiMessage(arg_window, arg_imsg);
     return 0;
-}
-
-/* -912: ChangeDecoration(ID=d0, decor=a0) */
-static IPTR thunk_intuition_ChangeDecoration(struct M68KEmuContext *ctx, void *cpu)
-{
-    ULONG arg_ID = THUNK_D(0);
-    APTR arg_decor = THUNK_PTR(0);
-    ChangeDecoration(arg_ID, arg_decor);
-    return 0;
-}
-
-/* -924: StartScreenNotifyTagList(tags=a0) */
-static IPTR thunk_intuition_StartScreenNotifyTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct TagItem *arg_tags = m68k_to_native_taglist(ctx, THUNK_A(0));
-    APTR _ret = (APTR)StartScreenNotifyTagList(arg_tags);
-    if (arg_tags) FreeVec(arg_tags);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* -930: EndScreenNotify(notify=a0) */
@@ -6088,7 +5960,7 @@ static IPTR thunk_keymap_MapANSI(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)MapANSI(arg_string, arg_count, arg_buffer, arg_length, arg_keyMap);
 }
 
-/* ── layers.library (40 thunks) ── */
+/* ── layers.library (29 thunks) ── */
 
 /* -30: InitLayers(li=a0) */
 static IPTR thunk_layers_InitLayers(struct M68KEmuContext *ctx, void *cpu)
@@ -6096,38 +5968,6 @@ static IPTR thunk_layers_InitLayers(struct M68KEmuContext *ctx, void *cpu)
     APTR arg_li = THUNK_PTR(0);
     InitLayers(arg_li);
     return 0;
-}
-
-/* -36: CreateUpfrontLayer(li=a0, bm=a1, x0=d0, y0=d1, x1=d2, y1=d3, flags=d4, bm2=a2) */
-static IPTR thunk_layers_CreateUpfrontLayer(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    struct BitMap *arg_bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    ULONG arg_x0 = THUNK_D(0);
-    ULONG arg_y0 = THUNK_D(1);
-    ULONG arg_x1 = THUNK_D(2);
-    ULONG arg_y1 = THUNK_D(3);
-    ULONG arg_flags = THUNK_D(4);
-    struct BitMap *arg_bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
-    void *_ret = (void *)CreateUpfrontLayer(arg_li, arg_bm, arg_x0, arg_y0, arg_x1, arg_y1, arg_flags, arg_bm2);
-    if (!_ret) return 0;
-    return shadow_create_by_name(ctx, "Layer", _ret);
-}
-
-/* -42: CreateBehindLayer(li=a0, bm=a1, x0=d0, y0=d1, x1=d2, y1=d3, flags=d4, bm2=a2) */
-static IPTR thunk_layers_CreateBehindLayer(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    struct BitMap *arg_bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    ULONG arg_x0 = THUNK_D(0);
-    ULONG arg_y0 = THUNK_D(1);
-    ULONG arg_x1 = THUNK_D(2);
-    ULONG arg_y1 = THUNK_D(3);
-    ULONG arg_flags = THUNK_D(4);
-    struct BitMap *arg_bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
-    void *_ret = (void *)CreateBehindLayer(arg_li, arg_bm, arg_x0, arg_y0, arg_x1, arg_y1, arg_flags, arg_bm2);
-    if (!_ret) return 0;
-    return shadow_create_by_name(ctx, "Layer", _ret);
 }
 
 /* -48: UpfrontLayer(dummy=a0, l=a1) */
@@ -6328,56 +6168,6 @@ static IPTR thunk_layers_MoveSizeLayer(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)MoveSizeLayer(arg_l, arg_dx, arg_dy, arg_dw, arg_dh);
 }
 
-/* -186: CreateUpfrontHookLayer(li=a0, bm=a1, x0=d0, y0=d1, x1=d2, y1=d3, flags=d4, hook=a3, bm2=a2) */
-static IPTR thunk_layers_CreateUpfrontHookLayer(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    struct BitMap *arg_bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    ULONG arg_x0 = THUNK_D(0);
-    ULONG arg_y0 = THUNK_D(1);
-    ULONG arg_x1 = THUNK_D(2);
-    ULONG arg_y1 = THUNK_D(3);
-    ULONG arg_flags = THUNK_D(4);
-    APTR arg_hook = THUNK_PTR(3);
-    struct BitMap *arg_bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
-    void *_ret = (void *)CreateUpfrontHookLayer(arg_li, arg_bm, arg_x0, arg_y0, arg_x1, arg_y1, arg_flags, arg_hook, arg_bm2);
-    if (!_ret) return 0;
-    return shadow_create_by_name(ctx, "Layer", _ret);
-}
-
-/* -192: CreateBehindHookLayer(li=a0, bm=a1, x0=d0, y0=d1, x1=d2, y1=d3, flags=d4, hook=a3, bm2=a2) */
-static IPTR thunk_layers_CreateBehindHookLayer(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    struct BitMap *arg_bm = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(1));
-    ULONG arg_x0 = THUNK_D(0);
-    ULONG arg_y0 = THUNK_D(1);
-    ULONG arg_x1 = THUNK_D(2);
-    ULONG arg_y1 = THUNK_D(3);
-    ULONG arg_flags = THUNK_D(4);
-    APTR arg_hook = THUNK_PTR(3);
-    struct BitMap *arg_bm2 = (struct BitMap *)m68k_to_host_or_shadow(ctx, THUNK_A(2));
-    void *_ret = (void *)CreateBehindHookLayer(arg_li, arg_bm, arg_x0, arg_y0, arg_x1, arg_y1, arg_flags, arg_hook, arg_bm2);
-    if (!_ret) return 0;
-    return shadow_create_by_name(ctx, "Layer", _ret);
-}
-
-/* -198: InstallLayerHook(layer=a0, hook=a1) */
-static IPTR thunk_layers_InstallLayerHook(struct M68KEmuContext *ctx, void *cpu)
-{
-    struct Layer *arg_layer = (struct Layer *)m68k_to_host_or_shadow(ctx, THUNK_A(0));
-    APTR arg_hook = THUNK_PTR(1);
-    return m68k_native_out(ctx, (APTR)InstallLayerHook(arg_layer, arg_hook));
-}
-
-/* -204: InstallLayerInfoHook(li=a0, hook=a1) */
-static IPTR thunk_layers_InstallLayerInfoHook(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    APTR arg_hook = THUNK_PTR(1);
-    return m68k_native_out(ctx, (APTR)InstallLayerInfoHook(arg_li, arg_hook));
-}
-
 /* -210: SortLayerCR(layer=a0, dx=d0, dy=d1) */
 static IPTR thunk_layers_SortLayerCR(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -6388,25 +6178,6 @@ static IPTR thunk_layers_SortLayerCR(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
-/* -216: DoHookClipRects(hook=a0, rport=a1, rect=a2) */
-static IPTR thunk_layers_DoHookClipRects(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_hook = THUNK_PTR(0);
-    struct RastPort *arg_rport = resolve_rp(ctx, THUNK_A(1));
-    APTR arg_rect = THUNK_PTR(2);
-    DoHookClipRects(arg_hook, arg_rport, arg_rect);
-    return 0;
-}
-
-/* -222: ChangeLayerShape(l=a0, newshape=a1, callback=a2) */
-static IPTR thunk_layers_ChangeLayerShape(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_l = THUNK_PTR(0);
-    APTR arg_newshape = THUNK_PTR(1);
-    APTR arg_callback = THUNK_PTR(2);
-    return m68k_native_out(ctx, (APTR)ChangeLayerShape(arg_l, arg_newshape, arg_callback));
-}
-
 /* -228: ScaleLayer(l=a0, taglist=a1) */
 static IPTR thunk_layers_ScaleLayer(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -6415,38 +6186,6 @@ static IPTR thunk_layers_ScaleLayer(struct M68KEmuContext *ctx, void *cpu)
     IPTR _ret = (IPTR)ScaleLayer(arg_l, arg_taglist);
     if (arg_taglist) FreeVec(arg_taglist);
     return _ret;
-}
-
-/* -234: CreateUpfrontLayerTagList(li=a0, bm=a1, x0=d0, y0=d1, x1=d2, y1=d3, flags=d4, tagList=a2) */
-static IPTR thunk_layers_CreateUpfrontLayerTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    APTR arg_bm = THUNK_PTR(1);
-    ULONG arg_x0 = THUNK_D(0);
-    ULONG arg_y0 = THUNK_D(1);
-    ULONG arg_x1 = THUNK_D(2);
-    ULONG arg_y1 = THUNK_D(3);
-    ULONG arg_flags = THUNK_D(4);
-    struct TagItem *arg_tagList = m68k_to_native_taglist(ctx, THUNK_A(2));
-    APTR _ret = (APTR)CreateUpfrontLayerTagList(arg_li, arg_bm, arg_x0, arg_y0, arg_x1, arg_y1, arg_flags, arg_tagList);
-    if (arg_tagList) FreeVec(arg_tagList);
-    return m68k_native_out(ctx, _ret);
-}
-
-/* -240: CreateBehindLayerTagList(li=a0, bm=a1, x0=d0, y0=d1, x1=d2, y1=d3, flags=d4, tagList=a2) */
-static IPTR thunk_layers_CreateBehindLayerTagList(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_li = THUNK_PTR(0);
-    APTR arg_bm = THUNK_PTR(1);
-    ULONG arg_x0 = THUNK_D(0);
-    ULONG arg_y0 = THUNK_D(1);
-    ULONG arg_x1 = THUNK_D(2);
-    ULONG arg_y1 = THUNK_D(3);
-    ULONG arg_flags = THUNK_D(4);
-    struct TagItem *arg_tagList = m68k_to_native_taglist(ctx, THUNK_A(2));
-    APTR _ret = (APTR)CreateBehindLayerTagList(arg_li, arg_bm, arg_x0, arg_y0, arg_x1, arg_y1, arg_flags, arg_tagList);
-    if (arg_tagList) FreeVec(arg_tagList);
-    return m68k_native_out(ctx, _ret);
 }
 
 /* -246: ChangeLayerVisibility(l=a0, visible=d0) */
@@ -6472,17 +6211,7 @@ static IPTR thunk_layers_IsLayerHiddenBySibling(struct M68KEmuContext *ctx, void
     return (IPTR)IsLayerHiddenBySibling(arg_l, arg_check_invisible);
 }
 
-/* -270: CollectPixelsLayer(l=a0, r=a1, callback=a2) */
-static IPTR thunk_layers_CollectPixelsLayer(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_l = THUNK_PTR(0);
-    APTR arg_r = THUNK_PTR(1);
-    APTR arg_callback = THUNK_PTR(2);
-    CollectPixelsLayer(arg_l, arg_r, arg_callback);
-    return 0;
-}
-
-/* ── locale.library (34 thunks) ── */
+/* ── locale.library (33 thunks) ── */
 
 /* -36: CloseCatalog(catalog=a0) */
 static IPTR thunk_locale_CloseCatalog(struct M68KEmuContext *ctx, void *cpu)
@@ -6661,16 +6390,6 @@ static IPTR thunk_locale_OpenLocale(struct M68KEmuContext *ctx, void *cpu)
 {
     CONST_STRPTR arg_name = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(0));
     return m68k_native_out(ctx, (APTR)OpenLocale(arg_name));
-}
-
-/* -162: ParseDate(locale=a0, date=a1, fmtTemplate=a2, getCharFunc=a3) */
-static IPTR thunk_locale_ParseDate(struct M68KEmuContext *ctx, void *cpu)
-{
-    APTR arg_locale = THUNK_PTR(0);
-    APTR arg_date = THUNK_PTR(1);
-    CONST_STRPTR arg_fmtTemplate = (CONST_STRPTR)m68k_to_host(ctx, THUNK_A(2));
-    APTR arg_getCharFunc = THUNK_PTR(3);
-    return (IPTR)ParseDate(arg_locale, arg_date, arg_fmtTemplate, arg_getCharFunc);
 }
 
 /* -168: LocalePrefsUpdate(locale=a0) */
@@ -7148,7 +6867,6 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_gen[] = {
     { 132, thunk_cybergraphics_MovePixelArray },
     { 144, thunk_cybergraphics_InvertPixelArray },
     { 150, thunk_cybergraphics_FillPixelArray },
-    { 156, thunk_cybergraphics_DoCDrawMethodTagList },
     { 162, thunk_cybergraphics_CVideoCtrlTagList },
     { 174, thunk_cybergraphics_UnLockBitMap },
     { 180, thunk_cybergraphics_UnLockBitMapTagList },
@@ -7159,7 +6877,7 @@ const struct M68KThunkEntry m68kemu_thunks_cybergraphics_gen[] = {
     { 228, thunk_cybergraphics_ProcessPixelArray },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_cybergraphics_gen_count = 23;
+const ULONG m68kemu_thunks_cybergraphics_gen_count = 22;
 
 const struct M68KThunkEntry m68kemu_thunks_datatypes_gen[] = {
     { 36, thunk_datatypes_ObtainDataTypeA },
@@ -7312,12 +7030,11 @@ const struct M68KThunkEntry m68kemu_thunks_dos_gen[] = {
     { 978, thunk_dos_DosGetString },
     { 984, thunk_dos_SameDevice },
     { 996, thunk_dos_SetOwner },
-    { 1014, thunk_dos_ScanVars },
     { 1176, thunk_dos_GetSegListInfo },
     { 1356, thunk_dos_AssignAddToList },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_dos_gen_count = 110;
+const ULONG m68kemu_thunks_dos_gen_count = 109;
 
 const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 96, thunk_exec_FindResident },
@@ -7382,25 +7099,20 @@ const struct M68KThunkEntry m68kemu_thunks_exec_gen[] = {
     { 750, thunk_exec_ChildStatus },
     { 756, thunk_exec_ChildWait },
     { 786, thunk_exec_ObtainQuickVector },
-    { 804, thunk_exec_NewStackSwap },
     { 810, thunk_exec_TaggedOpenLibrary },
     { 816, thunk_exec_ReadGayle },
     { 828, thunk_exec_NewMinList },
     { 876, thunk_exec_AVL_FindPrevNodeByAddress },
-    { 882, thunk_exec_AVL_FindPrevNodeByKey },
     { 888, thunk_exec_AVL_FindNextNodeByAddress },
-    { 894, thunk_exec_AVL_FindNextNodeByKey },
     { 900, thunk_exec_AVL_FindFirstNode },
     { 906, thunk_exec_AVL_FindLastNode },
-    { 918, thunk_exec_NewCreateTaskA },
     { 996, thunk_exec_FindTaskByPID },
     { 1020, thunk_exec_FreeVecPooled },
     { 1038, thunk_exec_ShutdownA },
     { 1044, thunk_exec_NewAllocEntry },
-    { 1056, thunk_exec_NewAddTask },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_exec_gen_count = 78;
+const ULONG m68kemu_thunks_exec_gen_count = 73;
 
 const struct M68KThunkEntry m68kemu_thunks_expansion_gen[] = {
     { 30, thunk_expansion_AddConfigDev },
@@ -7536,7 +7248,6 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 630, thunk_graphics_SetRGB4CM },
     { 636, thunk_graphics_BltMaskBitMapRastPort },
     { 642, thunk_graphics_AddDisplayDriverA },
-    { 648, thunk_graphics_SetDisplayDriverCallback },
     { 654, thunk_graphics_AttemptLockLayerRom },
     { 660, thunk_graphics_GfxNew },
     { 666, thunk_graphics_GfxFree },
@@ -7611,12 +7322,10 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_gen[] = {
     { 1158, thunk_graphics_ClearRegionRegionND },
     { 1182, thunk_graphics_WritePixels8 },
     { 1188, thunk_graphics_FillRectPenDrMd },
-    { 1194, thunk_graphics_DoRenderFunc },
-    { 1200, thunk_graphics_DoPixelFunc },
     { 1206, thunk_graphics_UpdateBitMap },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_graphics_gen_count = 162;
+const ULONG m68kemu_thunks_graphics_gen_count = 159;
 
 const struct M68KThunkEntry m68kemu_thunks_icon_gen[] = {
     { 54, thunk_icon_FreeFreeList },
@@ -7802,15 +7511,12 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_gen[] = {
     { 834, thunk_intuition_IsWindowVisible },
     { 840, thunk_intuition_ShowWindow },
     { 846, thunk_intuition_HideWindow },
-    { 858, thunk_intuition_ChangeWindowShape },
     { 864, thunk_intuition_SetDefaultScreenFont },
     { 870, thunk_intuition_DoNotify },
     { 876, thunk_intuition_FreeICData },
     { 888, thunk_intuition_AllocIntuiMessage },
     { 894, thunk_intuition_FreeIntuiMessage },
     { 906, thunk_intuition_SendIntuiMessage },
-    { 912, thunk_intuition_ChangeDecoration },
-    { 924, thunk_intuition_StartScreenNotifyTagList },
     { 930, thunk_intuition_EndScreenNotify },
     { 936, thunk_intuition_GetDrawInfoAttr },
     { 942, thunk_intuition_WindowAction },
@@ -7819,7 +7525,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_gen[] = {
     { 966, thunk_intuition_GetMonitorList },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_intuition_gen_count = 127;
+const ULONG m68kemu_thunks_intuition_gen_count = 124;
 
 const struct M68KThunkEntry m68kemu_thunks_keymap_gen[] = {
     { 30, thunk_keymap_SetKeyMapDefault },
@@ -7832,8 +7538,6 @@ const ULONG m68kemu_thunks_keymap_gen_count = 4;
 
 const struct M68KThunkEntry m68kemu_thunks_layers_gen[] = {
     { 30, thunk_layers_InitLayers },
-    { 36, thunk_layers_CreateUpfrontLayer },
-    { 42, thunk_layers_CreateBehindLayer },
     { 48, thunk_layers_UpfrontLayer },
     { 54, thunk_layers_BehindLayer },
     { 60, thunk_layers_MoveLayer },
@@ -7857,23 +7561,14 @@ const struct M68KThunkEntry m68kemu_thunks_layers_gen[] = {
     { 168, thunk_layers_MoveLayerInFrontOf },
     { 174, thunk_layers_InstallClipRegion },
     { 180, thunk_layers_MoveSizeLayer },
-    { 186, thunk_layers_CreateUpfrontHookLayer },
-    { 192, thunk_layers_CreateBehindHookLayer },
-    { 198, thunk_layers_InstallLayerHook },
-    { 204, thunk_layers_InstallLayerInfoHook },
     { 210, thunk_layers_SortLayerCR },
-    { 216, thunk_layers_DoHookClipRects },
-    { 222, thunk_layers_ChangeLayerShape },
     { 228, thunk_layers_ScaleLayer },
-    { 234, thunk_layers_CreateUpfrontLayerTagList },
-    { 240, thunk_layers_CreateBehindLayerTagList },
     { 246, thunk_layers_ChangeLayerVisibility },
     { 258, thunk_layers_IsLayerVisible },
     { 264, thunk_layers_IsLayerHiddenBySibling },
-    { 270, thunk_layers_CollectPixelsLayer },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_layers_gen_count = 40;
+const ULONG m68kemu_thunks_layers_gen_count = 29;
 
 const struct M68KThunkEntry m68kemu_thunks_locale_gen[] = {
     { 36, thunk_locale_CloseCatalog },
@@ -7897,13 +7592,12 @@ const struct M68KThunkEntry m68kemu_thunks_locale_gen[] = {
     { 144, thunk_locale_IsXDigit },
     { 150, thunk_locale_OpenCatalogA },
     { 156, thunk_locale_OpenLocale },
-    { 162, thunk_locale_ParseDate },
     { 168, thunk_locale_LocalePrefsUpdate },
     { 174, thunk_locale_StrConvert },
     { 180, thunk_locale_StrnCmp },
     { 0, NULL }
 };
-const ULONG m68kemu_thunks_locale_gen_count = 25;
+const ULONG m68kemu_thunks_locale_gen_count = 24;
 
 const struct M68KThunkEntry m68kemu_thunks_utility_gen[] = {
     { 30, thunk_utility_FindTagItem },
@@ -7974,4 +7668,4 @@ const struct M68KLibThunkSet m68kemu_all_gen_libs[] = {
 };
 const ULONG m68kemu_all_gen_libs_count = 17;
 
-/* Total: 785 auto-generated thunks across 17 libraries */
+/* Total: 760 auto-generated thunks across 17 libraries */

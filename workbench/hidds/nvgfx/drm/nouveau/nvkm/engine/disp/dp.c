@@ -377,8 +377,14 @@ nvkm_dp_train_links(struct nvkm_outp *outp, int rate)
 
 	OUTP_DBG(outp, "programming link for %dx%02x", ior->dp.nr, ior->dp.bw);
 
-	/* Intersect misc. capabilities of the OR and sink. */
-	if (disp->engine.subdev.device->chipset < 0x110)
+	/*
+	 * Intersect misc. capabilities of the OR and sink.
+	 *
+	 * AROS: Linux allows TPS4 from 0x110 on. Without a repeater only HBR3
+	 * needs it, which GM10x does not have, and equalisation with it failed
+	 * on GM107.
+	 */
+	if (disp->engine.subdev.device->chipset < 0x120)
 		outp->dp.dpcd[DPCD_RC03] &= ~DPCD_RC03_TPS4_SUPPORTED;
 	if (disp->engine.subdev.device->chipset < 0xd0)
 		outp->dp.dpcd[DPCD_RC02] &= ~DPCD_RC02_TPS3_SUPPORTED;

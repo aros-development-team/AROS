@@ -120,6 +120,22 @@
 #define   PL011_CR_UARTEN               0x1UL
 #define   PL011_CR_TXE                  0x100UL
 #define   PL011_CR_RXE                  0x200UL
+#define PL011_IFLS                      0x34    /* FIFO interrupt levels */
+#define   PL011_IFLS_RX_HALF            0x10UL  /* receive at half full */
+#define PL011_IMSC                      0x38    /* interrupts enabled   */
+#define PL011_ICR                       0x44    /* interrupts cleared   */
+#define   PL011_INT_RX                  0x10UL  /* receive level        */
+#define   PL011_INT_RT                  0x40UL  /* receive timeout      */
+#define   PL011_INT_FE                  0x80UL  /* framing error        */
+#define   PL011_INT_PE                  0x100UL /* parity error         */
+#define   PL011_INT_BE                  0x200UL /* break                */
+#define   PL011_INT_OE                  0x400UL /* overrun              */
+#define   PL011_INT_ALL                 0x7ffUL
+/* DR: a received byte's error bits, above its 8 data bits */
+#define   PL011_DR_FE                   0x100UL
+#define   PL011_DR_PE                   0x200UL
+#define   PL011_DR_BE                   0x400UL
+#define   PL011_DR_OE                   0x800UL
 
 /* TICKS: the RISCV tick that mtime counts */
 #define RP2350_TICKS_BASE               0x40108000UL
@@ -138,5 +154,32 @@
 #define   RP2350_MTIME_CTRL_DBGPAUSE_CORE1 0x8UL
 #define RP2350_MTIME                    (RP2350_SIO_BASE + 0x1b0)
 #define RP2350_MTIMECMP                 (RP2350_SIO_BASE + 0x1b8)
+
+/*
+ * Hazard3's external interrupt controller (Xh3irq), as CSRs. meiea,
+ * meipa and meifa hold one bit per line, meipra four bits per line;
+ * each is reached through 16-bit windows: the low bits written by the
+ * same CSR instruction pick the window (4:0 for 16 lines a window, 6:0
+ * for meipra's 4), bits 31:16 carry its contents.
+ */
+#define RP2350_CSR_MEIEA                0xbe0   /* line enabled          */
+#define RP2350_CSR_MEIPA                0xbe1   /* line pending          */
+#define RP2350_CSR_MEIFA                0xbe2   /* line forced pending   */
+#define RP2350_CSR_MEIPRA               0xbe3   /* line priority         */
+#define RP2350_CSR_MEINEXT              0xbe4   /* next line to serve    */
+#define   RP2350_MEINEXT_NOIRQ          0x80000000UL
+#define   RP2350_MEINEXT_IRQ(v)         (((v) & 0x7fcUL) >> 2)
+#define RP2350_CSR_MEICONTEXT           0xbe5   /* priority stack        */
+#define   RP2350_MEICONTEXT_IDLE        0x00008000UL    /* noirq, preempt 0 */
+#define   RP2350_MEICONTEXT_MRETEIRQ    0x1UL
+/* mie.MEIE: the controller's interrupt to the hart */
+#define RP2350_MIE_MEIE                 0x800UL
+
+/* Interrupt lines; 46-51 (SPARE_IRQ_0-5) have no device behind them */
+#define RP2350_IRQ_COUNT                52
+#define RP2350_IRQ_UART0                33
+#define RP2350_IRQ_SPARE0               46
+/* A line's meiea/meifa window index and bit, for one csrs or csrc */
+#define RP2350_IRQ_WINDOW_BIT(irq)      (((irq) / 16) | (1UL << (16 + (irq) % 16)))
 
 #endif /* RP2350_HARDWARE_H */

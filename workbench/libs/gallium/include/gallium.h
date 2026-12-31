@@ -1,11 +1,26 @@
 /*
-    Copyright (C) 2010-2019, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
 */
 
 #ifndef GALLIUM_GALLIUM_H
 #define GALLIUM_GALLIUM_H
 
-#define GALLIUM_INTERFACE_VERSION   5
+/*
+ * Version of the gallium interface: the layout and meaning of the structures
+ * in Mesa's gallium/include/pipe (pipe_screen, pipe_context, pipe_resource,
+ * ...). Mesa's GL library and the gallium hidds are separate modules that pass
+ * these structures to each other, and every one of them has this value compiled
+ * in. A hidd refuses a client with a different value.
+ *
+ * Mesa does not keep the interface compatible between releases. Increase this
+ * value with every change of the gallium headers, that is with every update of
+ * the Mesa port that touches them. Otherwise a client and a hidd from different
+ * Mesa versions accept each other and crash.
+ *
+ *  5   up to Mesa 26.2, and the port of Mesa 26.3.0 before the value was raised
+ *  6   Mesa 26.3
+ */
+#define GALLIUM_INTERFACE_VERSION   6
 
 /* Tags for CreatePipeScreen() function */
 #define CPS_Dummy                       (TAG_USER)

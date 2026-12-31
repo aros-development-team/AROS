@@ -1,9 +1,10 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Find out the status of a child task.
 */
 #include "exec_intern.h"
+#include "etask.h"
 #include <proto/exec.h>
 
 /*****************************************************************************
@@ -24,10 +25,13 @@
 
     INPUTS
         tid     --  The ID of the task to examine. Note that it is _NOT_
-                    a task pointer.
+                    a task pointer. As for ChildWait(), 0 stands for any
+                    child.
 
     RESULT
-        One of the CHILD_* values.
+        One of the CHILD_* values. For any child: CHILD_EXITED if one has
+        exited and was not freed yet, otherwise CHILD_ACTIVE if there is
+        one, otherwise CHILD_NOTFOUND.
 
     NOTES
         This function will work correctly only for child tasks that are
@@ -58,17 +62,24 @@
 
         et = ThisTask->tc_UnionETask.tc_ETask;
 
-        /* Sigh... */
+        /*
+         * An exiting child is moved from the list of children to the
+         * message port under the task lock. Scan both under that lock,
+         * so that it is seen on one of them.
+         */
         Forbid();
+#if defined(__AROSEXEC_SMP__)
+        EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_READ);
+#endif
 
         /* Search through the running tasks list */
         ForeachNode(&et->et_Children, child)
         {
-        if (child->et_UniqueID == tid)
-        {
-            status = CHILD_ACTIVE;
-            break;
-        }
+            if (tid == 0 || child->et_UniqueID == tid)
+            {
+                status = CHILD_ACTIVE;
+                break;
+            }
         }
 
 #if defined(__AROSEXEC_SMP__)
@@ -76,14 +87,15 @@
 #endif
         ForeachNode(&et->et_TaskMsgPort.mp_MsgList, child)
         {
-        if (child->et_UniqueID == tid)
-        {
-            status = CHILD_EXITED;
-            break;
-        }
+            if (tid == 0 || child->et_UniqueID == tid)
+            {
+                status = CHILD_EXITED;
+                break;
+            }
         }
 #if defined(__AROSEXEC_SMP__)
         EXEC_SPINLOCK_UNLOCK(&et->et_TaskMsgPort.mp_SpinLock);
+        EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
 #endif
         Permit();
     }

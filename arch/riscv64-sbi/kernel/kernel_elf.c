@@ -105,6 +105,8 @@ static int krnRelocOne(ULONG type, UBYTE *loc, IPTR val, IPTR place)
     case R_RISCV_BRANCH:
     {
         SIPTR off = val - place;
+        if (off < -((SIPTR)1 << 12) || off >= ((SIPTR)1 << 12) || (off & 1))
+            return -1;
         ULONG insn = *(ULONG *)loc & 0x01FFF07F;
         insn |= ((off & 0x1000) << 19) | ((off & 0x07E0) << 20) |
                 ((off & 0x001E) << 7)  | ((off & 0x0800) >> 4);
@@ -115,6 +117,8 @@ static int krnRelocOne(ULONG type, UBYTE *loc, IPTR val, IPTR place)
     case R_RISCV_JAL:
     {
         SIPTR off = val - place;
+        if (off < -((SIPTR)1 << 20) || off >= ((SIPTR)1 << 20) || (off & 1))
+            return -1;
         ULONG insn = *(ULONG *)loc & 0x00000FFF;
         insn |= ((off & 0x100000) << 11) | ((off & 0x0007FE) << 20) |
                 ((off & 0x000800) << 9)  | (off & 0x0FF000);
@@ -126,6 +130,8 @@ static int krnRelocOne(ULONG type, UBYTE *loc, IPTR val, IPTR place)
     case R_RISCV_CALL_PLT:
     {
         SIPTR off = val - place;
+        if (off < -(SIPTR)0x80000800LL || off >= (SIPTR)0x7FFFF800LL)
+            return -1;
         ULONG hi = (off + 0x800) & 0xFFFFF000;
         ULONG lo = (off - hi) & 0xFFF;
 
@@ -162,6 +168,8 @@ static int krnRelocOne(ULONG type, UBYTE *loc, IPTR val, IPTR place)
     case R_RISCV_RVC_BRANCH:
     {
         SIPTR off = val - place;
+        if (off < -((SIPTR)1 << 8) || off >= ((SIPTR)1 << 8) || (off & 1))
+            return -1;
         UWORD insn = *(UWORD *)loc & 0xE383;
         insn |= ((off & 0x100) << 4) | ((off & 0x018) << 7) |
                 ((off & 0x0C0) >> 1) | ((off & 0x006) << 2) |
@@ -173,6 +181,8 @@ static int krnRelocOne(ULONG type, UBYTE *loc, IPTR val, IPTR place)
     case R_RISCV_RVC_JUMP:
     {
         SIPTR off = val - place;
+        if (off < -((SIPTR)1 << 11) || off >= ((SIPTR)1 << 11) || (off & 1))
+            return -1;
         UWORD insn = *(UWORD *)loc & 0xE003;
         insn |= ((off & 0x800) << 1) | ((off & 0x010) << 7) |
                 ((off & 0x300) << 1) | ((off & 0x400) >> 2) |
@@ -392,14 +402,18 @@ static int krnLoadModule(void *addr, const char *name)
                 val = (IPTR)shdr(eh, sym->shindex)->addr + sym->value +
                       rel->addend;
 
-            if (!krnRelocOne(type, loc, val, place))
             {
-                krnSBIPutStr("[elf] unsupported relocation ");
-                krnSBIPutDec(type);
-                krnSBIPutStr(" in ");
-                krnSBIPutStr(name);
-                krnSBIPutStr("\n");
-                return 0;
+                int rc = krnRelocOne(type, loc, val, place);
+                if (rc <= 0)
+                {
+                    krnSBIPutStr(rc < 0 ? "[elf] out-of-range relocation "
+                                        : "[elf] unsupported relocation ");
+                    krnSBIPutDec(type);
+                    krnSBIPutStr(" in ");
+                    krnSBIPutStr(name);
+                    krnSBIPutStr("\n");
+                    return 0;
+                }
             }
         }
     }

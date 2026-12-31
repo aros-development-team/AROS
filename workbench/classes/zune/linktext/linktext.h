@@ -30,28 +30,15 @@
 #include <libraries/mui.h>
 
 #define MUIC_Linktext "Linktext.mcc"
-
 #define MUIB_Linktext (MUIB_AROS | 0x00000C00)
 
-/* [ISG] struct Hook *: called for each action, see below. */
-#define MUIA_Linktext_ActionHook (MUIB_Linktext | 0x01)
-/* [I.G] ULONG: lines to ask for. Default 4. */
-#define MUIA_Linktext_Lines      (MUIB_Linktext | 0x02)
-/* [I..] BOOL: exactly MUIA_Linktext_Lines high instead of stretching. */
-#define MUIA_Linktext_FixHeight  (MUIB_Linktext | 0x03)
-/* [I..] Object *: a Scrollbar or Prop to keep in step, as
-   MUIA_TextEditor_Slider. Not disposed by this class. It must stay valid
-   while this object is set up; the class adds its notification in
-   MUIM_Setup and removes it in MUIM_Cleanup. */
-#define MUIA_Linktext_Scroller   (MUIB_Linktext | 0x04)
-/* [.SG] ULONG: the wrapped line at the top. */
-#define MUIA_Linktext_First      (MUIB_Linktext | 0x05)
-/* [..G] ULONG: wrapped lines of the current width, 0 before the first show. */
-#define MUIA_Linktext_LineCount  (MUIB_Linktext | 0x06)
+#define MUIA_Linktext_ActionHook (MUIB_Linktext | 0x01) /* [ISG] struct Hook * */
+#define MUIA_Linktext_Lines      (MUIB_Linktext | 0x02) /* [I.G] ULONG         */
+#define MUIA_Linktext_FixHeight  (MUIB_Linktext | 0x03) /* [I..] BOOL          */
+#define MUIA_Linktext_Scroller   (MUIB_Linktext | 0x04) /* [I..] Object *  i   */
+#define MUIA_Linktext_First      (MUIB_Linktext | 0x05) /* [.SG] ULONG         */
+#define MUIA_Linktext_LineCount  (MUIB_Linktext | 0x06) /* [..G] ULONG         */
 
-/* Replaces the whole content, at once or not at all; returns a
-   MUIV_Linktext_Status_*. On any failure the content shown before stays
-   and nothing changes. The object copies text and targets during the call. */
 #define MUIM_Linktext_SetContent (MUIB_Linktext | 0x10)
 struct MUIP_Linktext_SetContent
 {
@@ -62,10 +49,6 @@ struct MUIP_Linktext_SetContent
     STACKED ULONG SpanCount;
 };
 
-/* Where a link is on screen now: fragment 0, 1... of link `Link` (counted
-   in text order, style spans not counted) goes to *Box in window
-   coordinates. TRUE when that fragment exists and is at least partly
-   visible. For tests and for placing a hint. */
 #define MUIM_Linktext_LinkBox    (MUIB_Linktext | 0x11)
 struct MUIP_Linktext_LinkBox
 {

@@ -1,3 +1,34 @@
+/****** SysExplorer
+    NAME
+        SysExplorer -- Inspect hardware and system information.
+
+    SYNOPSIS
+        SysExplorer
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Browse the hierarchy of hardware objects reported by AROS.
+        Select an entry and choose Properties from the Project menu, or
+        double-click the entry, to open its information window if available.
+        Use Expand All or Collapse All to change the tree display.
+        Close the main window or choose Quit to exit.
+
+        System properties can include version, bootloader, boot arguments,
+        processors, memory and timers. Device properties can include names,
+        manufacturer and product identifiers, device paths and relationships
+        to other hardware objects.
+
+    NOTES
+        Available information depends on the hardware, drivers and support
+        modules loaded from PROGDIR:SysExpModules at startup. Not every
+        object has a properties window. The tree is not a complete inventory
+        of all physically installed hardware.
+        Review boot arguments and device identifiers before sharing them.
+        The program does not accept command-line options.
+*******/
+
 /*
     Copyright (C) 2013-2026, The AROS Development Team.
 */

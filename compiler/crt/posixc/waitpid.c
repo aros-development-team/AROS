@@ -88,7 +88,6 @@
     struct ETask *et;
     ULONG tid = pid;
     pid_t ret = -1;
-    int exchildno;
 
     D(bug("waitpid(%d, %p, %d)\n", pid, status, options));
 
@@ -112,14 +111,8 @@
 
     if (tid == 0)
     {
-        int nochild;
-
         /* POSIX: no child to wait for is an error, not a wait without end. */
-        Forbid();
-        nochild = IsListEmpty(&et->et_Children)
-            && IsListEmpty(&et->et_TaskMsgPort.mp_MsgList);
-        Permit();
-        if (nochild)
+        if (ChildStatus(0) == CHILD_NOTFOUND)
         {
             errno = ECHILD;
             return -1;
@@ -140,13 +133,7 @@
         return -1;
     }
     
-    /* not very pretty, perhaps we need a function for counting dead
-       children? */
-    ListLength(&et->et_TaskMsgPort.mp_MsgList, exchildno);
-    if ((options & WNOHANG) && (
-        (tid != 0 && ChildStatus(tid) != CHILD_EXITED) ||
-        (tid == 0 && exchildno == 0)
-    ))
+    if ((options & WNOHANG) && ChildStatus(tid) != CHILD_EXITED)
     {
         D(bug("waitpid: no dead children\n"));
         /* no dead children atm */

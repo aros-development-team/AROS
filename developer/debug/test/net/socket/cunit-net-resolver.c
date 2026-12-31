@@ -33,7 +33,7 @@ static int ready;
 static LONG added = -1;         /* what AddDomainNameServer() said */
 static const char *server_addr = "127.0.0.1";
 
-#define NEED_SERVER() do { if (!ready) { CU_PASS("no server of our own - skipping"); return; } } while (0)
+#define NEED_SERVER() do { if (!ready) { ST_SKIP("no server of our own"); return; } } while (0)
 
 int init_suite(void) { return (SocketBase != NULL) ? 0 : -1; }
 int clean_suite(void) { return 0; }

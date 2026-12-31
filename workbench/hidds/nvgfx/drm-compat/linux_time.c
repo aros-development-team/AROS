@@ -351,6 +351,10 @@ static void timer_proc_main(void)
         if (req_sent) {
             AbortIO((struct IORequest *)&req);
             WaitIO((struct IORequest *)&req);
+            /* WaitIO() does not wait for a request that is answered already,
+             * so its signal can still be set and would end the Wait() below
+             * at once - which aborts the next request, and so on. */
+            SetSignal(0, 1UL << timer_proc_port->mp_SigBit);
             req_sent = FALSE;
         }
         if (have_next) {

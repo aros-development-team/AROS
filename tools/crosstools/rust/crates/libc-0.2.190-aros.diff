@@ -34,7 +34,7 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x target -x Cargo.lock a/src/unix/aros/mod.rs b/src/unix/aros/mod.rs
 --- a/src/unix/aros/mod.rs	1970-01-01 01:00:00.000000000 +0100
 +++ b/src/unix/aros/mod.rs	2026-12-06 12:47:18.846568754 +0000
-@@ -0,0 +1,1164 @@
+@@ -0,0 +1,1166 @@
 +//! Bindings for the AROS C library (posixc.library / stdc.library) and
 +//! pthread.library, as shipped in the AROS SDK.
 +//!
@@ -837,29 +837,31 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +    }
 +}
 +
++// waitpid() stores the child's return code as it is: a child always counts
++// as having exited (aros/posixc/sys/wait.h).
 +f! {
-+    pub const safe fn WIFEXITED(status: c_int) -> bool {
-+        (status & 0x7f) == 0
++    pub const safe fn WIFEXITED(_status: c_int) -> bool {
++        true
 +    }
 +
 +    pub const safe fn WEXITSTATUS(status: c_int) -> c_int {
-+        (status >> 8) & 0xff
++        status & 0xff
 +    }
 +
-+    pub const safe fn WIFSIGNALED(status: c_int) -> bool {
-+        ((status & 0x7f) + 1) as i8 >= 2
++    pub const safe fn WIFSIGNALED(_status: c_int) -> bool {
++        false
 +    }
 +
-+    pub const safe fn WTERMSIG(status: c_int) -> c_int {
-+        status & 0x7f
++    pub const safe fn WTERMSIG(_status: c_int) -> c_int {
++        0
 +    }
 +
-+    pub const safe fn WIFSTOPPED(status: c_int) -> bool {
-+        (status & 0xff) == 0x7f
++    pub const safe fn WIFSTOPPED(_status: c_int) -> bool {
++        false
 +    }
 +
-+    pub const safe fn WSTOPSIG(status: c_int) -> c_int {
-+        (status >> 8) & 0xff
++    pub const safe fn WSTOPSIG(_status: c_int) -> c_int {
++        0
 +    }
 +
 +    pub const safe fn WCOREDUMP(status: c_int) -> bool {
@@ -1119,8 +1121,8 @@ diff -ruN -x .cargo-checksum.json -x Cargo.toml.orig -x .cargo_vcs_info.json -x 
 +pub const WUNTRACED: c_int = 2;
 +
 +f! {
-+    pub const safe fn WIFCONTINUED(status: c_int) -> bool {
-+        status == 0xffff
++    pub const safe fn WIFCONTINUED(_status: c_int) -> bool {
++        false
 +    }
 +}
 +

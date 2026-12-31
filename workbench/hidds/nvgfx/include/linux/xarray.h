@@ -41,14 +41,23 @@ static inline void xa_init_flags(struct xarray *xa, gfp_t flags) { idr_init(&xa-
 static inline void xa_init(struct xarray *xa) { xa_init_flags(xa, 0); }
 static inline void xa_destroy(struct xarray *xa) { idr_destroy(&xa->idr); }
 static inline void *xa_load(struct xarray *xa, unsigned long index) { return idr_find(&xa->idr, index); }
-static inline void *xa_store(struct xarray *xa, unsigned long index, void *entry, gfp_t gfp) { return idr_replace(&xa->idr, entry, index); }
+static inline void *xa_store(struct xarray *xa, unsigned long index, void *entry, gfp_t gfp)
+{
+    void *old = idr_replace(&xa->idr, entry, index);
+    int ret;
+
+    if (old != ERR_PTR(-ENOENT))
+        return old;
+    ret = idr_alloc(&xa->idr, entry, index, index + 1, gfp);
+    return ret < 0 ? ERR_PTR(-ENOMEM) : NULL;
+}
 static inline void *xa_erase(struct xarray *xa, unsigned long index) { return idr_remove(&xa->idr, index); }
 static inline bool xa_empty(const struct xarray *xa) { return idr_is_empty((struct idr *)&xa->idr); }
 static inline int xa_alloc(struct xarray *xa, u32 *id, void *entry, struct xa_limit limit, gfp_t gfp)
 {
     int ret = idr_alloc(&xa->idr, entry, limit.min, limit.max == UINT_MAX ? 0 : limit.max + 1, gfp);
     if (ret < 0)
-        return ret;
+        return ret == -ENOSPC ? -EBUSY : -ENOMEM;
     *id = ret;
     return 0;
 }
@@ -58,14 +67,17 @@ static inline int xa_alloc_cyclic(struct xarray *xa, u32 *id, void *entry, struc
 }
 static inline int xa_insert(struct xarray *xa, unsigned long index, void *entry, gfp_t gfp)
 {
-    if (idr_find(&xa->idr, index))
+    int ret = idr_alloc(&xa->idr, entry, index, index + 1, gfp);
+
+    if (ret == -ENOSPC)
         return -EBUSY;
-    return idr_alloc(&xa->idr, entry, index, index + 1, gfp) < 0 ? -ENOMEM : 0;
+    return ret < 0 ? -ENOMEM : 0;
 }
 static inline void *xa_find(struct xarray *xa, unsigned long *indexp, unsigned long max, unsigned int filter)
 {
     int id = (int)*indexp;
     void *e = idr_get_next(&xa->idr, &id);
+    if (e && (unsigned long)id > max) return NULL;
     if (e) *indexp = id;
     return e;
 }
@@ -73,6 +85,7 @@ static inline void *xa_find_after(struct xarray *xa, unsigned long *indexp, unsi
 {
     int id = (int)*indexp + 1;
     void *e = idr_get_next(&xa->idr, &id);
+    if (e && (unsigned long)id > max) return NULL;
     if (e) *indexp = id;
     return e;
 }

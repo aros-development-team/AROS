@@ -32,7 +32,7 @@ static int ready;
 
 #define GROUP   "ff02::4d54:64"
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no two suitable interfaces - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no two suitable interfaces"); return; } } while (0)
 
 static int index_of(const char *name, unsigned *index)
 {

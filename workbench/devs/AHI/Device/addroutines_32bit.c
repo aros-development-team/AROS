@@ -523,7 +523,7 @@ AddLofiLongsStereo(ADDARGS)
 
 /* Backward mixing code */
 
-#define offsetf ( (long) ( 32768 - ( (unsigned long) ( offset & 0xffffffffULL ) >> 17 ) ) )
+#define offsetf ( 0x100000000LL - (Fixed64) ( offset & 0xffffffffULL ) )
 
 LONG
 AddLongMonoB(ADDARGS)

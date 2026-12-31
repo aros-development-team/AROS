@@ -1,3 +1,32 @@
+/****** InjectIcon
+    NAME
+        InjectIcon -- Copy classic icon imagery to another icon.
+
+    SYNOPSIS
+        InjectIcon SOURCE TARGET [IMAGE] [VERBOSE]
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Read the source and target icons. With IMAGE specified, replace
+        the target's normal and selected classic gadget image references
+        with those of the source before writing the target icon.
+        Without IMAGE, the target icon is written without that replacement.
+        This does not promise transfer of other icon image representations.
+
+    INPUTS
+        SOURCE - Source icon filename, including the .info suffix.
+        TARGET - Target icon filename, including the .info suffix.
+        IMAGE - Replace the classic gadget image references.
+        VERBOSE - Display a message when replacing imagery.
+
+    NOTES
+        Back up the target icon before use. The target icon may be rewritten.
+        Use complete icon filenames longer than the suffix itself.
+        The return code does not reliably indicate whether writing succeeded.
+*******/
+
 
 #define DEBUG 0
 #include <aros/debug.h>
@@ -9,7 +38,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char version[] __attribute__((used)) = "\0$VER: IconInject 0.1 (06.03.09) \xA9 2009 The AROS Dev Team" ;
+static const char version[] __attribute__((used)) = "\0$VER: InjectIcon 0.1 (06.03.09) \xA9 2009 The AROS Dev Team" ;
 
 static
 const UBYTE iitemplate[] =

@@ -1,6 +1,6 @@
 :Per-directory license information:
 
-(a)--ROOT, drm-aros, libdrm/arosdrm.c, radeonsi, include (except where noted)
+(a)--ROOT, drm-aros, libdrm/arosdrm.c, radeonsi, radv, include (except where noted)
 (b)----drm/amd
 (c)----gpu/buddy.c, include/linux/gpu_buddy.h
 (d)----libdrm/arosdrmmode.c, include/libdrm
@@ -9,7 +9,17 @@
 (g)----drm-compat, include/linux, include/asm*, include/acpi, include/soc, include/video, include/trace, include/kunit, include/sys, include/media, include/xen
 
 (a)
-All files in *these directories* are licensed under APL license.
+All files in *these directories* are licensed under APL license, except
+these files in radeonsi, which are MIT:
+- amdd_vadec.h: the VA-API definitions the decode interface uses, copied
+  from va/va.h of libva 2.22.0 (Copyright Intel Corporation).
+- radeonsi_decode_h264.c, radeonsi_decode_hevc.c and radeonsi_decode_vp9.c:
+  derived from picture_h264.c, picture_hevc.c and picture_vp9.c of the VA
+  frontend of Mesa 26.3.0, src/gallium/frontends/va (Copyright Thomas
+  Balling Sørensen & Orasanu Lucian, and Advanced Micro Devices, Inc.). The
+  AROS changes to them are under the same licence.
+radeonsi and radv compile RadeonSI and RADV from the sources of the Mesa
+port (workbench/libs/mesa); those sources are not carried here.
 
 (b)
 Linux 6.18.44 drivers/gpu/drm/amd (amdgpu, display, pm, include, ras,

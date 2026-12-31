@@ -17,9 +17,18 @@ sp060_init:
 	rts
 super:
 	movec	%vbr,%a0
+	/* Save the F-line and FPU exception vectors (49-54) we replace,
+	   for jmp_exception and jmp_exception_old_fline. */
+	move.l	11*4(%a0),old_fline
+	lea		%a0@(49*4),%a1
+	move.l	%a2,%sp@-
+	lea		old_fpu_vectors,%a2
+	moveq	#6-1,%d0
+1:	move.l	%a1@+,%a2@+
+	dbra	%d0,1b
+	move.l	%sp@+,%a2
 	/* floating point */
 	lea		%pc@(FP_CALL_TOP+0x80+0x30),%a1	// _060_fpsp_fline
-	move.l	11*4(%a0),56*4(%a0)		/* save old f-line */
 	move.l	%a1,11*4(%a0)
 	lea		%pc@(FP_CALL_TOP+0x80+0x00),%a1 // _060_fpsp_snan
 	move.l	%a1,54*4(%a0)
@@ -98,27 +107,35 @@ _060_fpsp_effadd:
 	bral	FP_CALL_TOP+0x80+0x40
 #endif
 
+/* Jump to the OS handler for the exception frame on the stack: the
+   saved vector for FPU exceptions 49-54, the VBR table for the rest. */
 jmp_exception:
-	/* exception stack frame is ready, jump to correct exception vector */
-	clr.l	%sp@-
-	movem.l	%d0-%d1,%sp@-
-	movec	%vbr,%d1
-	move.w	%sp@(8+6),%d0 /* fetch exception vector number */
-	and.w	#0xfff,%d0
-	lsl.w	#2,%d0
-	add.w	%d0,%d1
-	move.l	%d1,%sp@(8)
-	movem.l	%sp@+,%d0-%d1
+	subq.l	#4,%sp			/* slot for the handler address */
+	movem.l	%d0/%a0,%sp@-
+	move.w	%sp@(12+6),%d0		/* format/vector offset word */
+	and.w	#0xfff,%d0		/* vector offset */
+	cmp.w	#49*4,%d0
+	blo.s	1f
+	cmp.w	#54*4,%d0
+	bhi.s	1f
+	lea		old_fpu_vectors-49*4,%a0
+	bra.s	2f
+1:	movec	%vbr,%a0
+2:	move.l	%a0@(%d0:w),%sp@(8)
+	movem.l	%sp@+,%d0/%a0
 	rts
 
 jmp_exception_old_fline:
-	clr.l	%sp@-
-	move.l	%a0,%sp@-
-	movec	%vbr,%a0
-	/* 0xE0 = old f-line storage */
-	move.l	%a0@(56*4),%sp@(4)
-	move.l	%sp@+,%a0
+	move.l	old_fline,%sp@-
 	rts
+
+	.data
+	.balign 4
+old_fline:
+	.long	0
+old_fpu_vectors:			/* vectors 49-54 */
+	.long	0,0,0,0,0,0
+	.text
 
 
 #~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -10,7 +10,7 @@ import tempfile
 TEST_DIR = pathlib.Path(__file__).resolve().parent
 REPO = TEST_DIR.parents[5]
 DWMAC = REPO / "workbench/devs/networks/dwmac"
-FDT_DIR = REPO / "arch/riscv-all/linklibs/fdt"
+FDT_DIR = REPO / "arch/all-native/linklibs/fdt"
 INCLUDE = TEST_DIR / "include"
 
 

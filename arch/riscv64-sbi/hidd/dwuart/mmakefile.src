@@ -17,7 +17,7 @@ FILES := dwuart_init SerialClass SerialUnitClass
 USER_CPPFLAGS := \
                -D__OOP_NOATTRBASES__
 
-USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+USER_INCLUDES := -I$(SRCDIR)/arch/all-native/linklibs/fdt/include
 
 # A kickstart module cannot auto-open stdc.library, so anything it needs
 # from libc has to come from the static one at link time

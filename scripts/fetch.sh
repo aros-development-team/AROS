@@ -485,6 +485,8 @@ fetchlock()
         if ! test -f "$location"; then
             local lockfile="${location}/${archive}.fetch"
             if ! test -f "$lockfile"; then
+                # The lock file is the first file of a location that is new
+                mkdir -p "$location"
                 trap "fetchunlock $location $archive" INT
                 echo "$$" > "$lockfile"
                 break

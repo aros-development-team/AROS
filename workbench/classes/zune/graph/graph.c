@@ -43,6 +43,15 @@
 *       dispose the object or restructure its sources while a sample is
 *       being taken. Hide releases screen pens; Cleanup removes the timer;
 *       Dispose also stops an outstanding handler and releases owned data.
+*
+*       The font and pen of the information text, and a palette of pens
+*       for sources that were given no pen, are taken from the settings
+*       stored by Graph.mcp. They are read in Setup and released in
+*       Cleanup. The palette may hold any number of entries. A source
+*       without a pen is drawn with the palette entry selected by its
+*       index, wrapping at the end of the palette. Without
+*       stored settings the object's font, black text and a built-in
+*       palette are used.
 *       Failed area-buffer allocations or histories exceeding the
 *       WORD-sized InitArea vector limit omit the filled area; line plots
 *       and other graph elements can still be drawn.
@@ -355,6 +364,8 @@
 #include <proto/intuition.h>
 #include <proto/utility.h>
 #include <proto/timer.h>
+#include <proto/dos.h>
+#include <proto/diskfont.h>
 
 #include <graphics/gfxmacros.h>
 #include <cybergraphx/cybergraphics.h>
@@ -364,6 +375,7 @@
 #include <math.h>
 
 #include "graph.h"
+#include "graph_prefs.h"
 #include "graph_intern.h"
 
 /* Individual source records never move: a returned handle survives growth. */
@@ -678,6 +690,117 @@ static void Graph__AcquireSourcePens(Object *obj, struct Graph_SourceDATA *sourc
     }
 }
 
+/* Obtain the pen stored under id, or the default when it is not stored. */
+static LONG Graph__ObtainPrefsPen(Object *obj, ULONG id, CONST_STRPTR defspec)
+{
+    struct MUI_PenSpec *spec = NULL;
+
+    if (!DoMethod(obj, MUIM_GetConfigItem, id, (IPTR)&spec) || !spec)
+        spec = (struct MUI_PenSpec *)defspec;
+    return MUI_ObtainPen(muiRenderInfo(obj), spec, 0);
+}
+
+/* Release the plot palette. */
+static void Graph__ReleasePrefsPalette(Object *obj, struct Graph_DATA *data)
+{
+    ULONG i;
+
+    for (i = 0; i < data->graph_PlotPenCount; i++)
+    {
+        if (data->graph_PlotPens[i] != -1)
+            MUI_ReleasePen(muiRenderInfo(obj), data->graph_PlotPens[i]);
+    }
+    FreeVec(data->graph_PlotPens);
+    data->graph_PlotPens = NULL;
+    data->graph_PlotPenCount = 0;
+}
+
+/* Obtain a pen for every entry of a palette setting; FALSE if it holds none. */
+static BOOL Graph__ObtainPrefsPalette(Object *obj, struct Graph_DATA *data,
+                                      CONST_STRPTR setting)
+{
+    struct MUI_PenSpec spec;
+    CONST_STRPTR entry, end;
+    ULONG count = 0, len;
+
+    for (entry = setting; *entry; entry = *end ? end + 1 : end)
+    {
+        end = (CONST_STRPTR)strchr((char *)entry, GRAPH_PLOTPEN_SEPARATOR);
+        if (!end)
+            end = entry + strlen((char *)entry);
+        if (end != entry)
+            count++;
+    }
+    if (!count)
+        return FALSE;
+
+    data->graph_PlotPens = AllocVec(count * sizeof(LONG), MEMF_ANY);
+    if (!data->graph_PlotPens)
+        return FALSE;
+
+    for (entry = setting; *entry; entry = *end ? end + 1 : end)
+    {
+        end = (CONST_STRPTR)strchr((char *)entry, GRAPH_PLOTPEN_SEPARATOR);
+        if (!end)
+            end = entry + strlen((char *)entry);
+        if (end == entry)
+            continue;
+        len = end - entry;
+        if (len > sizeof(spec.buf) - 1)
+            len = sizeof(spec.buf) - 1;
+        memset(&spec, 0, sizeof(spec));
+        CopyMem((APTR)entry, spec.buf, len);
+        data->graph_PlotPens[data->graph_PlotPenCount++] =
+            MUI_ObtainPen(muiRenderInfo(obj), &spec, 0);
+    }
+    return TRUE;
+}
+
+/* The palette pen of a source that was given no pen of its own. */
+static LONG Graph__SourcePrefsPen(Object *obj, struct Graph_DATA *data,
+                                  IPTR sourceNo)
+{
+    LONG pen = -1;
+
+    if (data->graph_PlotPenCount)
+        pen = data->graph_PlotPens[sourceNo % data->graph_PlotPenCount];
+
+    return pen != -1 ? MUIPEN(pen) : _pens(obj)[MPEN_TEXT];
+}
+
+/* Open the font stored as "name/size"; NULL selects the object's font. */
+static struct TextFont *Graph__OpenPrefsFont(Object *obj)
+{
+    struct TextFont *font = NULL;
+    struct TextAttr attr;
+    STRPTR setting = NULL, name;
+    char *sep;
+    LONG size = 0;
+    size_t length;
+
+    if (!DoMethod(obj, MUIM_GetConfigItem, MUICFG_Graph_LabelFont,
+                  (IPTR)&setting) || !setting || !*setting)
+        return NULL;
+    sep = strrchr((char *)setting, '/');
+    if (!sep || sep == (char *)setting || StrToLong(sep + 1, &size) <= 0 || size <= 0)
+        return NULL;
+
+    length = sep - (char *)setting;
+    name = AllocVec(length + sizeof(".font"), MEMF_ANY);
+    if (name)
+    {
+        CopyMem(setting, name, length);
+        strcpy(name + length, ".font");
+        attr.ta_Name = name;
+        attr.ta_YSize = size;
+        attr.ta_Style = FS_NORMAL;
+        attr.ta_Flags = 0;
+        font = OpenDiskFont(&attr);
+        FreeVec(name);
+    }
+    return font;
+}
+
 static void Graph__ClearEntries(struct Graph_DATA *data)
 {
     IPTR i;
@@ -765,6 +888,7 @@ IPTR Graph__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
         data->graph_BackPen = -1;
         data->graph_AxisPen = -1;
         data->graph_SegmentPen = -1;
+        data->graph_LabelPen = -1;
 
         /* A graph without source storage must not reach drawing or sampling. */
         if (!Graph__UpdateSourceArray(data, 1))
@@ -1015,14 +1139,23 @@ IPTR Graph__OM_GET(Class *cl, Object *obj, struct opGet *msg)
     return retval;
 }
 
-/* Complete superclass Setup before registering an enabled periodic input handler. */
+/* Complete superclass Setup, read the stored settings, then register an enabled periodic input handler. */
 IPTR Graph__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
+    CONST_STRPTR palette = NULL;
 
     D(bug("[Graph] %s()\n", __func__);)
 
     if (!DoSuperMethodA(cl, obj, (Msg)msg)) return FALSE;
+
+    data->graph_LabelPen = Graph__ObtainPrefsPen(obj, MUICFG_Graph_LabelPen,
+                                                 GRAPH_DEFAULT_LABELPEN);
+    if (!DoMethod(obj, MUIM_GetConfigItem, MUICFG_Graph_PlotPens,
+                  (IPTR)&palette) || !palette ||
+        !Graph__ObtainPrefsPalette(obj, data, palette))
+        Graph__ObtainPrefsPalette(obj, data, GRAPH_DEFAULT_PLOTPENS);
+    data->graph_LabelFont = Graph__OpenPrefsFont(obj);
 
     /* Register the handler only after the superclass has completed setup. */
     data->graph_Flags |= GRAPHF_SETUP;
@@ -1088,13 +1221,22 @@ IPTR Graph__MUIM_Hide(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
-/* Stop the input handler before delegating to superclass Cleanup. */
+/* Stop the input handler and release the stored settings before delegating to superclass Cleanup. */
 IPTR Graph__MUIM_Cleanup(Class *cl, Object *obj, struct MUIP_Cleanup *msg)
 {
     struct Graph_DATA *data = INST_DATA(cl, obj);
 
     Graph__StopTimer(obj, data);
     data->graph_Flags &= ~GRAPHF_SETUP;
+
+    if (data->graph_LabelFont)
+        CloseFont(data->graph_LabelFont);
+    data->graph_LabelFont = NULL;
+    Graph__ReleasePrefsPalette(obj, data);
+    if (data->graph_LabelPen != -1)
+        MUI_ReleasePen(muiRenderInfo(obj), data->graph_LabelPen);
+    data->graph_LabelPen = -1;
+
     return DoSuperMethodA(cl, obj, (Msg)msg);
 }
 
@@ -1130,6 +1272,7 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
     struct RastPort *renderPort;
     struct Region *region;
     struct Node *line;
+    struct TextFont *labelFont, *oldFont;
     struct Rectangle rect;
     APTR clip = NULL;
     IPTR sourceNo, sourceLimit, start, i, valid;
@@ -1222,7 +1365,8 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
                 else
                 {
                     SetAPen(areaPort, source->gs_PlotPen >= 0 ?
-                            source->gs_PlotPen : _pens(obj)[MPEN_TEXT]);
+                            source->gs_PlotPen :
+                            Graph__SourcePrefsPen(obj, data, sourceNo));
                     SetAfPt(areaPort, dither, 1);
                 }
                 for (i = start; i < valid; i++)
@@ -1315,7 +1459,8 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
             if (!source->gs_Entries)
                 continue;
             SetAPen(renderPort, source->gs_PlotPen >= 0 ?
-                               source->gs_PlotPen : _pens(obj)[MPEN_TEXT]);
+                               source->gs_PlotPen :
+                               Graph__SourcePrefsPen(obj, data, sourceNo));
             for (i = start; i < valid; i++)
             {
                 {
@@ -1339,20 +1484,27 @@ IPTR Graph__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
     }
 
     if (!IsListEmpty(&data->graph_InfoText))
-        SetFont(renderPort, _font(obj));
-    SetAPen(renderPort, _pens(obj)[MPEN_TEXT]);
-    pos = rect.MinY + (height - _font(obj)->tf_YSize * data->graph_ITHeight)/2
-          + _font(obj)->tf_Baseline;
-    ForeachNode(&data->graph_InfoText, line)
     {
-        LONG length = strlen(line->ln_Name);
-        LONG textWidth = TextLength(renderPort, line->ln_Name, length);
-        if (textWidth > 0)
+        labelFont = data->graph_LabelFont ? data->graph_LabelFont : _font(obj);
+        oldFont = renderPort->Font;
+        SetFont(renderPort, labelFont);
+        SetAPen(renderPort, data->graph_LabelPen != -1 ?
+                           MUIPEN(data->graph_LabelPen) : _pens(obj)[MPEN_TEXT]);
+        pos = rect.MinY + (height - labelFont->tf_YSize * data->graph_ITHeight)/2
+              + labelFont->tf_Baseline;
+        ForeachNode(&data->graph_InfoText, line)
         {
-            Move(renderPort, rect.MinX + (width - textWidth)/2, pos);
-            Text(renderPort, (CONST_STRPTR)line->ln_Name, length);
-            pos += _font(obj)->tf_YSize;
+            LONG length = strlen(line->ln_Name);
+            LONG textWidth = TextLength(renderPort, line->ln_Name, length);
+            if (textWidth > 0)
+            {
+                Move(renderPort, rect.MinX + (width - textWidth)/2, pos);
+                Text(renderPort, (CONST_STRPTR)line->ln_Name, length);
+                pos += labelFont->tf_YSize;
+            }
         }
+        if (oldFont)
+            SetFont(renderPort, oldFont);
     }
 
     if (renderPort != _rp(obj))

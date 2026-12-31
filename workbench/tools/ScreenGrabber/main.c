@@ -2,68 +2,49 @@
     Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
-/******************************************************************************
-
+/****** ScreenGrabber
     NAME
-
-        ScreenGrabber
+        ScreenGrabber -- Capture a public screen as a PNG image.
 
     SYNOPSIS
-
-        FILE,SCREEN,DELAY/N
+        ScreenGrabber [FILE [SCREEN] [DELAY <seconds>]]
 
     LOCATION
-
         SYS:Tools
 
     FUNCTION
+        Start from Workbench or without arguments to open the capture window.
+        Refresh the list of public screens and select a screen to view its
+        dimensions, depth and titles. Set a delay from 0 to 30 seconds.
+        Optionally hide the capture window during capture. Capture the screen,
+        then select a filename and save the image. The graphical interface
+        asks before overwriting an existing file or its associated icon.
 
-        Takes a screenshot of a public screen and saves it as a PNG picture.
-
-        When started from Workbench or without arguments, a window is opened
-        in which the screen can be selected. When FILE is given, the
-        screenshot is saved directly without opening the window.
+        Specify FILE to capture directly without opening the window.
+        An existing output file is overwritten without confirmation.
 
     INPUTS
-
-        FILE    --  name of the picture file. An existing file is
-                    overwritten without a warning.
-        SCREEN  --  name of the public screen (default is the default public
-                    screen)
-        DELAY   --  number of seconds to wait before the screenshot is taken
-                    (default is 0)
+        FILE - Output filename.
+        SCREEN - Public screen name (default: default public screen).
+        DELAY - Delay in seconds (default: 0). In direct capture mode,
+            nonpositive values cause no delay.
 
     RESULT
-
-        Standard DOS return codes.
+        Direct capture returns RETURN_OK (0) if the write reports no DOS
+        error, or RETURN_FAIL (20) on detected failure. Invalid arguments
+        also return RETURN_FAIL. Graphical capture errors are not reflected
+        reliably in the program's exit status.
 
     NOTES
-
-        SCREEN and DELAY can only be used together with FILE.
-
-        The screen must already exist when the program is started. It is
-        locked during the delay.
-
-        The picture is always saved in PNG format, regardless of the suffix
-        of the file name. This requires the PNG datatype.
+        SCREEN and DELAY require FILE. The screen must exist when direct
+        capture starts and remains locked during the delay.
+        Output is PNG regardless of filename suffix. The PNG datatype is
+        required.
 
     EXAMPLE
-
-        Save the default public screen:
-
-            ScreenGrabber RAM:shot.png
-
-        Save the Workbench screen after 5 seconds:
-
-            ScreenGrabber RAM:shot.png Workbench DELAY 5
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
-
-******************************************************************************/
+        ScreenGrabber RAM:shot.png
+        ScreenGrabber RAM:shot.png Workbench DELAY 5
+*******/
 
 //#define DEBUG 1
 

@@ -13,8 +13,8 @@ static int FD_Init(LIBBASETYPEPTR LIBBASE)
     ULONG i;
 
     InitSemaphore(&LIBBASE->fd_Lock);
-    LIBBASE->fd_Table = NULL;
-    LIBBASE->fd_Slots = 0;
+    NEWLIST(&LIBBASE->fd_Programs);
+    NEWLIST(&LIBBASE->fd_Aliases);
 
     for (i = 0; i < FD_OWNER_MAX; i++)
         LIBBASE->fd_OwnerHooks[i] = NULL;
@@ -24,11 +24,18 @@ static int FD_Init(LIBBASETYPEPTR LIBBASE)
 
 static int FD_Expunge(LIBBASETYPEPTR LIBBASE)
 {
-    if (LIBBASE->fd_Table)
-        FreeVec(LIBBASE->fd_Table);
+    struct fd_program *prog;
+    struct fd_alias *alias;
 
-    LIBBASE->fd_Table = NULL;
-    LIBBASE->fd_Slots = 0;
+    while ((alias = (struct fd_alias *)RemHead((struct List *)&LIBBASE->fd_Aliases)) != NULL)
+        FreeVec(alias);
+
+    while ((prog = (struct fd_program *)RemHead((struct List *)&LIBBASE->fd_Programs)) != NULL)
+    {
+        if (prog->fp_Table)
+            FreeVec(prog->fp_Table);
+        FreeVec(prog);
+    }
 
     return TRUE;
 }
