@@ -10,6 +10,7 @@
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
+#include <utility/tagitem.h>
 #include <string.h>
 #include "stdio.h"
 
@@ -23,16 +24,19 @@
 #include "../FS/objects.h"
 #include "../FS/transactions.h"
 #include "../FS/fs.h"
+#include "../FS/packets.h"
+#include "../FS/query.h"
 #include "../FS/btreenodes.h"
 
 
 #define BLCKFACCURACY   (5)                          /* 2^5 = 32 */
 
 
-const char version[]={"\0$VER: SFSCheck 1.3 (" ADATE ")r\n"};
+const char version[]={"\0$VER: SFSCheck 1.4 (" ADATE ")r\n"};
 
 
 LONG read2(ULONG block);
+static BOOL isservedbysfs(char *device, struct DosList *dl);
 void dumpblock(ULONG block, void *data, ULONG bytes);
 void sfscheck(void);
 BOOL iszero(void *a,LONG size);
@@ -84,7 +88,7 @@ void *pool;
 UBYTE *buffer;
 ULONG *bitmap;
 
-ULONG returncode=0;
+ULONG returncode=RETURN_FAIL;     /* until sfscheck() has run */
 
 LONG main() {
   struct RDArgs *readarg;
@@ -96,8 +100,10 @@ LONG main() {
           ULONG *readaheadsize;} arglist={NULL};
 
   globals = AllocMem(sizeof(struct SFSBase), MEMF_PUBLIC | MEMF_CLEAR);
-  if(globals==NULL)
+  if(globals==NULL) {
+    printf("Not enough memory\n");
     return RETURN_FAIL;
+  }
   initGlobals();
 
   if((DOSBase=(struct DosLibrary *)OpenLibrary("dos.library",39))!=0) {
@@ -118,16 +124,29 @@ LONG main() {
           dl=LockDosList(LDF_DEVICES|LDF_READ);
           if((dl=FindDosEntry(dl,arglist.device,LDF_DEVICES))!=0) {
             struct FileSysStartupMsg *fssm;
+            BPTR startup=dl->dol_misc.dol_handler.dol_Startup;
             LONG errorcode;
-
-            fssm=(struct FileSysStartupMsg *)BADDR(dl->dol_misc.dol_handler.dol_Startup);
-            dosenvec=(struct DosEnvec *)BADDR(fssm->fssm_Environ);
 
             UnLockDosList(LDF_DEVICES|LDF_READ);
 
-            if(arglist.lock==0 || Inhibit(arglist.device, DOSTRUE)!=DOSFALSE) {
+            /* The startup value is a FileSysStartupMsg, a string, a number
+               below 0x100 (see Mount) or 0.  Nothing in the DosList tells a
+               string from a message, so it is only used as a message when
+               the handler is SFS, which cannot run without one. */
 
-              if((initcachedio(AROS_BSTR_ADDR(fssm->fssm_Device), fssm->fssm_Unit, fssm->fssm_Flags, dosenvec))==0) {
+            fssm=0;
+            dosenvec=0;
+            if((IPTR)startup>=0x100 && isservedbysfs(arglist.device, dl)!=FALSE) {
+              fssm=(struct FileSysStartupMsg *)BADDR(startup);
+              dosenvec=(struct DosEnvec *)BADDR(fssm->fssm_Environ);
+            }
+
+            if(dosenvec==0) {
+              Printf("%s is not a disk that SFSCheck can check\n", arglist.device);
+            }
+            else if(arglist.lock==0 || Inhibit(arglist.device, DOSTRUE)!=DOSFALSE) {
+
+              if((errorcode=initcachedio(AROS_BSTR_ADDR(fssm->fssm_Device), fssm->fssm_Unit, fssm->fssm_Flags, dosenvec))==0) {
 
                 setiocache(arglist.lines!=0 ? *arglist.lines : 128, arglist.readaheadsize!=0 ? *arglist.readaheadsize : 8192, FALSE);     /* 1 MB for read-ahead cache, no copyback mode. */
 
@@ -177,6 +196,7 @@ LONG main() {
                       freestring(str);
                     }
 
+                    returncode=RETURN_OK;
                     sfscheck();
 
                     FreeVec(bitmap);
@@ -191,6 +211,12 @@ LONG main() {
                 }
 
                 cleanupcachedio();
+              }
+              else if(errorcode==ERROR_NO_64BIT_SUPPORT) {
+                printf("error while opening the drive: no 64-bit support in the device\n");
+              }
+              else {
+                PrintFault(errorcode, "error while opening the drive");
               }
 
               if(arglist.lock!=0) {
@@ -209,13 +235,55 @@ LONG main() {
 
           FreeArgs(readarg);
         }
+        else {
+          PrintFault(IoErr(), "SFSCheck");
+        }
         DeletePool(pool);
+      }
+      else {
+        printf("Not enough memory\n");
       }
       CloseLibrary((struct Library *)IntuitionBase);
     }
+    else {
+      printf("Can't open intuition.library version 39\n");
+    }
     CloseLibrary((struct Library *)DOSBase);
   }
+  else {
+    printf("Can't open dos.library version 39\n");
+  }
   return(returncode);
+}
+
+
+
+static BOOL isservedbysfs(char *device, struct DosList *dl) {
+  struct TagItem tags[]={
+    {ASQ_VERSION, 0},
+    {TAG_DONE   , 0}
+  };
+  struct DevProc *dvp;
+  char name[258];               /* a device name has at most 255 characters */
+
+  /* Starts the handler of the device if it is not running, and asks it for
+     its SFS version.  Other handlers do not know this packet. */
+
+  snprintf(name, sizeof(name), "%s:", device);
+
+  if((dvp=GetDeviceProc(name, 0))!=0) {
+    if(dvp->dvp_DevNode==dl && dvp->dvp_Port!=0) {
+      if(DoPkt(dvp->dvp_Port, ACTION_SFS_QUERY, (SIPTR)tags, 0, 0, 0, 0)==DOSFALSE) {
+        tags[0].ti_Data=0;
+      }
+    }
+    FreeDeviceProc(dvp);
+  }
+  else {
+    PrintFault(IoErr(), "error while starting the handler");
+  }
+
+  return(tags[0].ti_Data!=0);
 }
 
 
