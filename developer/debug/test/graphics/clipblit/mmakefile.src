@@ -1,0 +1,9 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM test-graphics-clipblit : includes linklibs
+%build_progs mmake=test-graphics-clipblit \
+    files=clipblit targetdir=$(AROS_TESTS)/graphics/clipblit
+
+%common
