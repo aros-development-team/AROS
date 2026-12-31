@@ -87,9 +87,11 @@ static void handler(void)
     }
 }
 
-static BSTR makebstr(CONST_STRPTR text)
+/* The length comes from the literal; the "" keeps anything else from compiling */
+#define MAKEBSTR(literal) makebstr("" literal, sizeof(literal) - 1)
+
+static BSTR makebstr(CONST_STRPTR text, ULONG len)
 {
-    ULONG len = strlen(text);
     BSTR str = MKBADDR(AllocVec(AROS_BSTR_MEMSIZE4LEN(len), MEMF_PUBLIC | MEMF_CLEAR));
 
     if (str)
@@ -176,9 +178,9 @@ int main(int argc, char **argv)
 
     fssm   = AllocVec(sizeof(*fssm), MEMF_PUBLIC | MEMF_CLEAR);
     de     = AllocVec(sizeof(*de), MEMF_PUBLIC | MEMF_CLEAR);
-    string = makebstr("a startup string that is longer than a FileSysStartupMsg");
-    timer  = makebstr("timer.device");      /* opens, but is not a disk */
-    nosuch = makebstr("nosuch.device");
+    string = MAKEBSTR("a startup string that is longer than a FileSysStartupMsg");
+    timer  = MAKEBSTR("timer.device");      /* opens, but is not a disk */
+    nosuch = MAKEBSTR("nosuch.device");
 
     mainproc = (struct Process *)FindTask(NULL);
     SetSignal(0, SIGF_SINGLE);
