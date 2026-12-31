@@ -69,11 +69,12 @@
 *       Control the automatic Move interval.
 *
 *   INPUTS
-*       Initialize/set/get; milliseconds, default MUIV_Busy_Speed_User.
+*       Initialize/set/get; LONG milliseconds, default MUIV_Busy_Speed_User.
 *       MUIV_Busy_Speed_Off (0) disables the timer; Speed_User (-1) uses 50 ms.
 *
 *   NOTES
-*       Explicit intervals are 1..65535 ms. Get returns the value as it was set.
+*       Explicit intervals are 1..65535 ms; a larger value runs at 65535 ms and
+*       another negative value is Off. Get returns the value as it was set.
 *       Changing Speed re-registers an active timer but does not redraw or reset
 *       the stripe phase. Timer scheduling depends on Application processing.
 *
@@ -98,11 +99,25 @@
    a fixed rate. */
 #define BUSY_USER_MILLIS 50
 
-static ULONG Busy_Millis(struct Busy_DATA *data)
+/* ihn_Millis is a UWORD */
+#define BUSY_MAX_MILLIS  65535
+
+static UWORD Busy_Millis(struct Busy_DATA *data)
 {
     if (data->speed == MUIV_Busy_Speed_User)
         return BUSY_USER_MILLIS;
-    return data->speed > 0 ? data->speed : 0;
+    if (data->speed <= 0)
+        return 0;
+    return data->speed < BUSY_MAX_MILLIS ? data->speed : BUSY_MAX_MILLIS;
+}
+
+/* Add the handler if there is an interval. ihn_Millis is 0 whenever the
+   handler is not added; the methods that remove it rely on that. */
+static void Busy_AddTimer(Object *obj, struct Busy_DATA *data)
+{
+    data->ihn.ihn_Millis = Busy_Millis(data);
+    if (data->ihn.ihn_Millis)
+        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
 }
 
 
@@ -154,12 +169,7 @@ IPTR Busy__OM_SET(Class *cl, Object *obj, struct opSet *msg)
                         DoMethod(_app(obj), MUIM_Application_RemInputHandler, (IPTR) &data->ihn);
                     }
                     
-                    data->ihn.ihn_Millis = Busy_Millis(data);
-                    
-                    if (data->ihn.ihn_Millis)
-                    {
-                        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
-                    }
+                    Busy_AddTimer(obj, data);
                 }
                 break;
                 
@@ -204,10 +214,9 @@ IPTR Busy__MUIM_Setup(Class *cl, Object *obj, struct MUIP_Setup *msg)
     
     if (!DoSuperMethodA(cl, obj, (Msg)msg)) return FALSE;
 
-    if (Busy_Millis(data) && !(data->flags & FLG_SHOWHIDEIH))
+    if (!(data->flags & FLG_SHOWHIDEIH))
     {
-        data->ihn.ihn_Millis = Busy_Millis(data);
-        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
+        Busy_AddTimer(obj, data);
     }
     
     data->flags |= FLG_SETUP;
@@ -240,10 +249,9 @@ IPTR Busy__MUIM_Show(Class *cl, Object *obj, struct MUIP_Show *msg)
     
     retval = DoSuperMethodA(cl, obj, (Msg)msg);
 
-    if (Busy_Millis(data) && (data->flags & FLG_SHOWHIDEIH))
+    if (data->flags & FLG_SHOWHIDEIH)
     {
-        data->ihn.ihn_Millis = Busy_Millis(data);
-        DoMethod(_app(obj), MUIM_Application_AddInputHandler, (IPTR) &data->ihn);
+        Busy_AddTimer(obj, data);
     }
     
     data->flags |= FLG_SHOWN;
@@ -284,26 +292,24 @@ IPTR Busy__MUIM_AskMinMax(Class *cl, Object *obj, struct MUIP_AskMinMax *msg)
 }
 
 
-/* Draw alternating eight-pixel stripes at the current phase, one RectFill per stripe. */
+/* Draw alternating eight-pixel stripes at the current phase. */
 IPTR Busy__MUIM_Draw(Class *cl, Object *obj, struct MUIP_Draw *msg)
 {
     struct Busy_DATA *data = INST_DATA(cl, obj);
-    WORD              x, end, phase;
+    WORD              x;
     IPTR              retval;
     
     retval = DoSuperMethodA(cl, obj, (Msg)msg);
     
     if (!(msg->flags & (MADF_DRAWOBJECT | MADF_DRAWUPDATE))) return 0;
-
-    phase = data->pos % 16;
-    for (x = 0; x < _mwidth(obj); x = end)
-    {
-        WORD stripe = (x + phase) / 8;
         
-        end = stripe * 8 + 8 - phase;
-        if (end > _mwidth(obj)) end = _mwidth(obj);
-        SetAPen(_rp(obj), _pens(obj)[(stripe % 2) ? MPEN_SHADOW : MPEN_SHINE]);
-        RectFill(_rp(obj), _mleft(obj) + x, _mtop(obj), _mleft(obj) + end - 1, _mbottom(obj));
+    for(x = 0; x < _mwidth(obj); x++)
+    {
+        WORD col;
+        
+        col = ((x + data->pos) / 8) % 2;
+        SetAPen(_rp(obj), _pens(obj)[col ? MPEN_SHADOW : MPEN_SHINE]);
+        RectFill(_rp(obj), _mleft(obj) + x, _mtop(obj), _mleft(obj) + x, _mbottom(obj));
     }
     
     return retval;

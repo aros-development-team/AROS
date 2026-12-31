@@ -7,9 +7,10 @@
     - the value given at creation is used (MUIV_Busy_Speed_Off keeps the
       bar still, MUIM_Busy_Move moves it);
     - OM_GET returns the value that was set, MUIV_Busy_Speed_User included;
-    - a bar with MUIV_Busy_Speed_User moves by itself.
-
-    It also prints the time of 500 MUIM_Busy_Move calls on a wide bar.
+    - a bar with MUIV_Busy_Speed_User moves by itself;
+    - an interval that does not fit ihn_Millis (UWORD) is a long one: 65536
+      is not a timer without an interval, 65537 not one of 1 ms. This holds
+      at creation, after a change, and with MUIA_Busy_ShowHideIH.
 
     Usage: busyspeed [<path of a Busy.mcc to test>]
     With a path, that file is opened first and is then the class used, so a
@@ -20,13 +21,11 @@
 #include <exec/types.h>
 #include <exec/execbase.h>
 #include <dos/dos.h>
-#include <devices/timer.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 #include <proto/muimaster.h>
-#include <proto/timer.h>
 #include <clib/alib_protos.h>
 #include <libraries/mui.h>
 #include <mui/Busy_mcc.h>
@@ -35,8 +34,8 @@
 #include <string.h>
 
 struct Library *MUIMasterBase;
-struct Device *TimerBase;
 
+static struct Library *own;
 static Object *app;
 static ULONG sigmask;
 static int failures;
@@ -99,12 +98,20 @@ static LONG speed_of(Object *obj)
     return (LONG)v;
 }
 
+static int cleanup(int rc)
+{
+    if (app)
+        MUI_DisposeObject(app);
+    if (MUIMasterBase)
+        CloseLibrary(MUIMasterBase);
+    if (own)
+        CloseLibrary(own);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
-    struct Library *own = NULL;
-    struct MsgPort *tport = NULL;
-    struct timerequest *treq = NULL;
-    Object *wnd, *b_off, *b_user, *b_ms, *b_wide;
+    Object *wnd, *b_off, *b_user, *b_ms, *b_long, *b_show;
     ULONG before, after;
 
     if (argc > 1)
@@ -119,14 +126,11 @@ int main(int argc, char **argv)
     }
 
     MUIMasterBase = OpenLibrary((CONST_STRPTR)"muimaster.library", 0);
-    tport = CreateMsgPort();
-    treq = (struct timerequest *)CreateIORequest(tport, sizeof(*treq));
-    if (!MUIMasterBase || !treq || OpenDevice((CONST_STRPTR)"timer.device", UNIT_MICROHZ, &treq->tr_node, 0))
+    if (!MUIMasterBase)
     {
-        printf("cannot open muimaster.library or timer.device\n");
-        return RETURN_FAIL;
+        printf("cannot open muimaster.library\n");
+        return cleanup(RETURN_FAIL);
     }
-    TimerBase = treq->tr_node.io_Device;
 
     app = ApplicationObject,
         SubWindow, wnd = WindowObject,
@@ -144,9 +148,14 @@ int main(int argc, char **argv)
                     MUIA_Busy_Speed, 20,
                     MUIA_FixWidth, 64, MUIA_FixHeight, 8,
                 End,
-                Child, b_wide = BusyObject,
-                    MUIA_Busy_Speed, MUIV_Busy_Speed_Off,
-                    MUIA_FixWidth, 600, MUIA_FixHeight, 16,
+                Child, b_long = BusyObject,
+                    MUIA_Busy_Speed, 65536,
+                    MUIA_FixWidth, 64, MUIA_FixHeight, 8,
+                End,
+                Child, b_show = BusyObject,
+                    MUIA_Busy_ShowHideIH, TRUE,
+                    MUIA_Busy_Speed, 65536,
+                    MUIA_FixWidth, 64, MUIA_FixHeight, 8,
                 End,
             End,
         End,
@@ -154,7 +163,7 @@ int main(int argc, char **argv)
     if (!app)
     {
         printf("cannot create the application (Busy.mcc missing?)\n");
-        return RETURN_FAIL;
+        return cleanup(RETURN_FAIL);
     }
 
     if (own)
@@ -170,13 +179,21 @@ int main(int argc, char **argv)
     check(speed_of(b_off) == MUIV_Busy_Speed_Off, "get after Speed_Off at creation returns 0");
     check(speed_of(b_user) == MUIV_Busy_Speed_User, "get after Speed_User at creation returns -1");
     check(speed_of(b_ms) == 20, "get after 20 ms at creation returns 20");
+    check(speed_of(b_long) == 65536, "get after 65536 ms at creation returns 65536");
 
     DoMethod(app, MUIM_Application_NewInput, (IPTR)&sigmask);
     set(wnd, MUIA_Window_Open, TRUE);
     run_app(10);
+    if (!XGET(wnd, MUIA_Window_Open))
+    {
+        printf("cannot open the window\n");
+        return cleanup(RETURN_FAIL);
+    }
 
     check(!moves_within(b_off, 25), "a bar created with Speed_Off stays still");
     check(moves_within(b_user, 25), "a bar with Speed_User moves by itself");
+    check(!moves_within(b_long, 25), "a bar with 65536 ms does not run continuously");
+    check(!moves_within(b_show, 25), "nor does it with ShowHideIH");
 
     before = signature(b_off);
     DoMethod(b_off, MUIM_Busy_Move);
@@ -189,27 +206,19 @@ int main(int argc, char **argv)
     run_app(5);
     check(!moves_within(b_off, 25), "a bar set back to Speed_Off stays still");
 
-    {
-        struct timeval t0, t1;
-        int i;
+    set(b_ms, MUIA_Busy_Speed, 65537);
+    check(speed_of(b_ms) == 65537, "get after set 65537 returns 65537");
+    run_app(5);
+    check(!moves_within(b_ms, 25), "a bar set to 65537 ms does not move every ms");
 
-        GetSysTime(&t0);
-        for (i = 0; i < 500; i++)
-            DoMethod(b_wide, MUIM_Busy_Move);
-        GetSysTime(&t1);
-        SubTime(&t1, &t0);
-        printf("INFO: 500 moves of a %d pixel bar: %lu ms\n", (int)_mwidth(b_wide),
-               (unsigned long)(t1.tv_secs * 1000 + t1.tv_micro / 1000));
-    }
-
-    MUI_DisposeObject(app);
-    CloseDevice(&treq->tr_node);
-    DeleteIORequest(&treq->tr_node);
-    DeleteMsgPort(tport);
-    CloseLibrary(MUIMasterBase);
-    if (own)
-        CloseLibrary(own);
+    /* Cleanup and Setup again, as when the window is iconified */
+    set(wnd, MUIA_Window_Open, FALSE);
+    run_app(5);
+    set(wnd, MUIA_Window_Open, TRUE);
+    run_app(10);
+    check(!moves_within(b_long, 25), "a bar with 65536 ms is still after reopening the window");
+    check(moves_within(b_user, 25), "a bar with Speed_User moves after reopening the window");
 
     printf("%s: %d check(s) failed\n", failures ? "FAIL" : "PASS", failures);
-    return failures ? RETURN_FAIL : RETURN_OK;
+    return cleanup(failures ? RETURN_FAIL : RETURN_OK);
 }
