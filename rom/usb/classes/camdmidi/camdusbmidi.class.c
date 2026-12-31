@@ -154,12 +154,14 @@ static void nAttachPorts(struct NepClassHid *nch)
     struct CAMDPortSet *cps = nch->nch_Ports;
     UWORD cnt;
 
-    /* GetFromCAMD() reads ca_MsgPort from a software interrupt. */
+    /* GetFromCAMD() reads ca_MsgPort from a software interrupt. Without an
+       OUT endpoint there is nothing to send, so leave it NULL and let
+       GetFromCAMD() discard outgoing data like for an unplugged device. */
     Disable();
     cps->cps_Binding = nch;
     for(cnt = 0; cnt < 16; cnt++)
     {
-        cps->cps_Adapters[cnt].ca_MsgPort = nch->nch_TaskMsgPort;
+        cps->cps_Adapters[cnt].ca_MsgPort = nch->nch_EPOutPipe ? nch->nch_TaskMsgPort : NULL;
     }
     Enable();
 }
@@ -198,6 +200,12 @@ static void nInstallDriver(struct NepHidBase *nh, struct NepClassHid *nch, struc
     BPTR lock;
     BOOL same = FALSE;
 
+    /* dos.library cannot be used by a plain Exec task; psdSpawnSubTask()
+       only guarantees a Process when DOS was available at spawn time. */
+    if(FindTask(NULL)->tc_Node.ln_Type != NT_PROCESS)
+    {
+        return;
+    }
     if(!(DOSBase = OpenLibrary("dos.library", 37)))
     {
         return;
@@ -276,6 +284,7 @@ struct NepClassHid * usbAttemptInterfaceBinding(struct NepHidBase *nh, struct Ps
     IPTR proto;
     struct PsdConfig *pc;
     struct PsdDevice *pd;
+    APTR desc;
     IPTR vid;
     IPTR pid;
 
@@ -300,10 +309,30 @@ struct NepClassHid * usbAttemptInterfaceBinding(struct NepHidBase *nh, struct Ps
                         DA_VendorID, &vid,
                         DA_ProductID, &pid,
                         TAG_END);
-            if((vid == 0x07cf) && ((pid == 0x6801) || (pid == 0x6802) || (pid == 0x6803)))
+            /* Casio MIDI Keyboard 07CF:6802 exposes a vendor-specific
+               interface carrying standard USB-MIDI jack descriptors
+               (the same Casio keyboard quirked as Yamaha MIDI in Linux
+               sound/usb/quirks-table.h). Tested on 07CF:6802. */
+            if((vid == 0x07cf) && (pid == 0x6802))
             {
-                CloseLibrary(ps);
-                return(usbForceInterfaceBinding(nh, pif));
+                desc = psdFindDescriptor(pd, NULL,
+                                         DDA_Interface, pif,
+                                         DDA_DescriptorType, UDT_CS_INTERFACE,
+                                         DDA_CS_SubType, UDST_AUDIO_MIDI_IN_JACK,
+                                         TAG_END);
+                if(!desc)
+                {
+                    desc = psdFindDescriptor(pd, NULL,
+                                             DDA_Interface, pif,
+                                             DDA_DescriptorType, UDT_CS_INTERFACE,
+                                             DDA_CS_SubType, UDST_AUDIO_MIDI_OUT_JACK,
+                                             TAG_END);
+                }
+                if(desc)
+                {
+                    CloseLibrary(ps);
+                    return(usbForceInterfaceBinding(nh, pif));
+                }
             }
         }
         CloseLibrary(ps);
@@ -331,8 +360,6 @@ struct NepClassHid * usbForceInterfaceBinding(struct NepHidBase *nh, struct PsdI
             STRPTR srcpos;
             STRPTR tarpos;
             UWORD cnt;
-
-            memset(nch, 0, sizeof(struct NepClassHid));
 
             psdGetAttrs(PGA_INTERFACE, pif, IFA_Config, &pc, TAG_END);
             psdGetAttrs(PGA_CONFIG, pc, CA_Device, &pd, TAG_END);
@@ -678,7 +705,8 @@ AROS_LH5(APTR, usbCAMDOpenPort,
     ca->ca_TXPending = FALSE;
     ca->ca_TXWritePos = 0;
     ca->ca_SysExMode = 0;
-    ca->ca_MsgPort = cps->cps_Binding ? cps->cps_Binding->nch_TaskMsgPort : NULL;
+    ca->ca_MsgPort = (cps->cps_Binding && cps->cps_Binding->nch_EPOutPipe) ?
+                     cps->cps_Binding->nch_TaskMsgPort : NULL;
     Enable();
     return(ca);
     
@@ -850,8 +878,6 @@ void nParseMidiOut(struct NepClassHid *nch)
 {
     UBYTE *out;
     UWORD goodpkt = 0;
-    UWORD maxpkt;
-    UWORD maxpktcount;
     UWORD cnt;
     struct CAMDAdapter *ca;
 
@@ -860,16 +886,6 @@ void nParseMidiOut(struct NepClassHid *nch)
         return;
     }
     out = nch->nch_EPOutBuf;
-    maxpkt = nch->nch_EPOutMaxPkt;
-    if(maxpkt < 4)
-    {
-        maxpkt = 4;
-    }
-    if(maxpkt > 8160)
-    {
-        maxpkt = 8160;
-    }
-    maxpktcount = maxpkt >> 2;
     ca = nch->nch_Ports->cps_Adapters;
     for(cnt = 0; cnt < 16; cnt++)
     {
@@ -1070,7 +1086,7 @@ void nParseMidiOut(struct NepClassHid *nch)
                     len--;
                     ca->ca_TXReadPos = (ca->ca_TXReadPos+1) & mask;
                 }
-            } while(len && (goodpkt < maxpktcount));
+            } while(len && (goodpkt < 2040));
             /* ActivateXmit is called once for a SysEx, not once per batch.
                Pull another bounded batch after making room, including when
                a partial short message remains at the end of this one. */
@@ -1190,27 +1206,13 @@ struct NepClassHid * nAllocHid(void)
             psdGetAttrs(PGA_ENDPOINT, nch->nch_EPIn, EA_MaxPktSize, &mps, TAG_END);
             nch->nch_EPInMaxPkt = (UWORD)mps;
         }
-        if(nch->nch_EPOut)
-        {
-            mps = 0;
-            psdGetAttrs(PGA_ENDPOINT, nch->nch_EPOut, EA_MaxPktSize, &mps, TAG_END);
-            nch->nch_EPOutMaxPkt = (UWORD)mps;
-        }
         if(!nch->nch_EPInMaxPkt)
         {
             nch->nch_EPInMaxPkt = 64;
         }
-        if(!nch->nch_EPOutMaxPkt)
-        {
-            nch->nch_EPOutMaxPkt = 64;
-        }
         if(nch->nch_EPInMaxPkt > 1024)
         {
             nch->nch_EPInMaxPkt = 1024;
-        }
-        if(nch->nch_EPOutMaxPkt > 8160)
-        {
-            nch->nch_EPOutMaxPkt = 8160;
         }
         if(!(nch->nch_EPIn || nch->nch_EPOut))
         {
@@ -1267,7 +1269,6 @@ struct NepClassHid * nAllocHid(void)
     {
         Signal(nch->nch_ReadySigTask, 1L<<nch->nch_ReadySignal);
     }
-    Permit();
     return(NULL);
 }
 /* \\\ */
@@ -1290,7 +1291,6 @@ void nFreeHid(struct NepClassHid *nch)
     {
         Signal(nch->nch_ReadySigTask, 1L<<nch->nch_ReadySignal);
     }
-    Permit();
 }
 /* \\\ */
 
