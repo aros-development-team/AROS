@@ -2,7 +2,7 @@
 #define BUSY_MCC_H
 
 /*
-    Copyright (C) 1995-2003, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <libraries/mui.h>
@@ -15,7 +15,7 @@
 
 /*** Attributes *************************************************************/
 #define MUIA_Busy_ShowHideIH            (MUIB_Busy | 0xa9)  /* I--  BOOL */
-#define MUIA_Busy_Speed                 (MUIB_Busy | 0x49)  /* -SG  UWORD */
+#define MUIA_Busy_Speed                 (MUIB_Busy | 0x49)  /* ISG  LONG */
 
 #define MUIV_Busy_Speed_Off             0
 #define MUIV_Busy_Speed_User            -1
