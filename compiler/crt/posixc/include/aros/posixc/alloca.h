@@ -6,7 +6,6 @@
 */
 
 #ifndef _POSIXC_ALLOCA_H
-#define _POSIXC_ALLOCA_H
 
 /*
  * This header is only available if explicitly requested. It is not part of
@@ -23,6 +22,8 @@
 #endif
 
 #if defined(__AROS_ENABLE_ALLOCA__)
+/* A later include from clib/alib_protos.h may enable alloca after stdlib.h. */
+#define _POSIXC_ALLOCA_H
 
 #include <aros/system.h>
 #include <aros/types/size_t.h>
