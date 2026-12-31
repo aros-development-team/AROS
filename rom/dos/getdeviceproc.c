@@ -139,6 +139,11 @@ static struct DevProc *deviceproc_internal(struct DosLibrary *DOSBase, CONST_STR
             goto no_more_entries;
         }
 
+        /* a path relative to a lock (or to the boot volume without one) has
+         * just the one target, and may have no entry in the dos list */
+        if (dp->dvp_DevNode == NULL)
+            goto no_more_entries;
+
         /* it's fine, we'll start from here */
         dl = dp->dvp_DevNode;
 

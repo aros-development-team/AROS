@@ -23,6 +23,7 @@ FILES := \
     filetest \
     fread \
     fstest \
+    getdeviceproc \
     getenv \
     getvarclose \
     hunkalignment \
