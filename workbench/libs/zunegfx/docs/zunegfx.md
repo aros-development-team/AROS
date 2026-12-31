@@ -99,7 +99,8 @@ one it got.
 OpenGL starts when it is first asked for: a context for a window that is
 not limited to CyberGraphics, or `ZuneGetMasterGLContext()`. Only then is
 gl.library opened and the shaders compiled, so a program that uses
-CyberGraphics alone never loads Mesa.
+CyberGraphics alone never loads Mesa. It must have `glASwapBuffersRect()`:
+mesa3dgl 26.16 or HostGL 20.5, or later. An older one counts as missing.
 
 **CyberGraphics** - Everything on the CPU. Shapes, lines and polygons are
 rasterised with exact coverage and composited onto the target: directly into

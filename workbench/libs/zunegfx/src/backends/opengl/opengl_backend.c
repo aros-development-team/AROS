@@ -155,11 +155,27 @@ static void OpenGLCleanupBackend(ZuneBackendContext *ctx)
 /* Availability and Compatibility                                            */
 /*****************************************************************************/
 
+/* glASwapBuffersRect() exists from HostGL 20.5 and mesa3dgl 26.16 */
+static BOOL OpenGL_HasSwapRect(struct Library *base)
+{
+    if (base->lib_Version == 20)
+        return base->lib_Revision >= 5;
+    return base->lib_Version > 26 ||
+           (base->lib_Version == 26 && base->lib_Revision >= 16);
+}
+
 static BOOL OpenGLIsAvailable(void)
 {
     /* Opened at first use, not with zunegfx: it loads all of Mesa */
-    if (!GLBase && !g_opengl_available_checked)
+    if (!GLBase && !g_opengl_available_checked) {
         GLBase = OpenLibrary("gl.library", 20);
+        if (GLBase && !OpenGL_HasSwapRect(GLBase)) {
+            D(bug("[ZuneGfx:OpenGL] gl.library %d.%d is too old\n",
+                  GLBase->lib_Version, GLBase->lib_Revision));
+            CloseLibrary(GLBase);
+            GLBase = NULL;
+        }
+    }
 
     if (GLBase != NULL) {
         g_opengl_available_cached = TRUE;
