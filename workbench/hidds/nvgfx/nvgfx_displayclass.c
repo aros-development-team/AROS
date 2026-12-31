@@ -660,7 +660,11 @@ BOOL HIDDNVGfxSwitchToVideoMode(OOP_Object * bm)
     D(bug("[Nouveau] Connector %d, CRTC %d\n", 
         selectedconnector->connector_id, gfxdata->selectedcrtcid));
 
-    /* Select mode */
+    /*
+     * Select mode. Modes may share size and sync and differ only in the pixel
+     * clock (60 and 59.94Hz) or in the totals. If none has the whole timing,
+     * the first one with this size and sync is taken.
+     */
     gfxdata->selectedmode = NULL;
     for (i = 0; i < selectedconnector->count_modes; i++)
     {
@@ -670,8 +674,13 @@ BOOL HIDDNVGfxSwitchToVideoMode(OOP_Object * bm)
             (mode->hsync_start == hstart) && (mode->vsync_start == vstart) &&
             (mode->hsync_end == hend) && (mode->vsync_end == vend))
         {
-            gfxdata->selectedmode = mode;
-            break;
+            BOOL exact = (mode->clock * 1000 == pixel) &&
+                (mode->htotal == htotal) && (mode->vtotal == vtotal);
+
+            if (exact || !gfxdata->selectedmode)
+                gfxdata->selectedmode = mode;
+            if (exact)
+                break;
         }
     }
     
