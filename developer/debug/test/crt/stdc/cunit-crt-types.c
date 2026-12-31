@@ -106,6 +106,61 @@ void testLDOUBLE(void)
 #endif
 }
 
+/* The operands are volatile, so that the conversion is done at run time */
+void testINTTOFP(void)
+{
+    static const struct
+    {
+        long long value;
+        float f;
+        double d;
+    } tests[] =
+    {
+        {                   0LL,          0.0f,           0.0 },
+        {                   1LL,          1.0f,           1.0 },
+        {                  -7LL,         -7.0f,          -7.0 },
+        {                1000LL,       1000.0f,        1000.0 },
+        /* ties to even, then a carry into the exponent */
+        {            16777217LL,       0x1p24f,    16777217.0 },
+        {            16777219LL,   16777220.0f,    16777219.0 },
+        {          2147483647LL,       0x1p31f,  2147483647.0 },
+        {         -2147483648LL,      -0x1p31f, -2147483648.0 },
+        {          5000000000LL, 5000000000.0f,  5000000000.0 },
+        {    9007199254740993LL,       0x1p53f,        0x1p53 },
+        { 9223372036854775807LL,       0x1p63f,        0x1p63 }
+    };
+    unsigned int i;
+
+    for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+    {
+        volatile long long ll = tests[i].value;
+        volatile unsigned long long ull = tests[i].value;
+        volatile float f = ll;
+        volatile double d = ll;
+
+        CU_ASSERT(f == tests[i].f);
+        CU_ASSERT(d == tests[i].d);
+
+        if (tests[i].value >= 0)
+        {
+            f = ull;
+            d = ull;
+            CU_ASSERT(f == tests[i].f);
+            CU_ASSERT(d == tests[i].d);
+        }
+
+        if (tests[i].value == (int)tests[i].value)
+        {
+            volatile int n = tests[i].value;
+
+            f = n;
+            d = n;
+            CU_ASSERT(f == tests[i].f);
+            CU_ASSERT(d == tests[i].d);
+        }
+    }
+}
+
 int main(void)
 {
     CU_pSuite pSuite = NULL;
@@ -129,7 +184,8 @@ int main(void)
         (NULL == CU_add_test(pSuite, "test of long long type", testLLONG)) ||
         (NULL == CU_add_test(pSuite, "test of float type", testFLOAT)) ||
         (NULL == CU_add_test(pSuite, "test of double type", testDOUBLE)) ||
-        (NULL == CU_add_test(pSuite, "test of long double type", testLDOUBLE)))
+        (NULL == CU_add_test(pSuite, "test of long double type", testLDOUBLE)) ||
+        (NULL == CU_add_test(pSuite, "test of integer to floating point", testINTTOFP)))
     {
         CU_cleanup_registry();
         return CU_get_error();
