@@ -3,8 +3,10 @@
 */
 
 #include <aros/debug.h>
+#include <exec/memory.h>
 #include <resources/efi.h>
 #include <proto/arossupport.h>
+#include <proto/exec.h>
 #include <proto/kernel.h>
 
 #include "efi_intern.h"
@@ -21,6 +23,69 @@ static BOOL CheckTable(struct EFI_TableHeader *t, UQUAD sig)
     
     return TRUE;
 }
+
+#if (__WORDSIZE == 64)
+/* System table of 32-bit firmware, which can also start a 64-bit kernel */
+struct EFI_SystemTable32
+{
+    struct EFI_TableHeader Hdr;
+
+    ULONG Vendor;
+    ULONG Revision;
+    ULONG ConInHandle;
+    ULONG ConIn;
+    ULONG ConOutHandle;
+    ULONG ConOut;
+    ULONG StdErrHandle;
+    ULONG StdErr;
+    ULONG RuntimeServices;
+    ULONG BootServices;
+    ULONG NumEntries;
+    ULONG ConfigTable;
+};
+
+struct EFI_Config32
+{
+    uuid_t VendorGUID;
+    ULONG  Table;
+};
+
+/*
+ * Build a native system table from a 32-bit one. The services and the console
+ * are 32-bit code, which can't be called from here, so their pointers stay NULL.
+ */
+static struct EFI_SystemTable *ConvertTable32(const struct EFI_SystemTable32 *st32)
+{
+    const struct EFI_Config32 *conf32 = (const struct EFI_Config32 *)(IPTR)st32->ConfigTable;
+    ULONG count = conf32 ? st32->NumEntries : 0;
+    struct EFI_SystemTable *st;
+    struct EFI_Config *conf;
+    ULONG i;
+
+    st = AllocMem(sizeof(struct EFI_SystemTable) + count * sizeof(struct EFI_Config), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!st)
+    {
+        return NULL;
+    }
+
+    conf = (struct EFI_Config *)(st + 1);
+    for (i = 0; i < count; i++)
+    {
+        conf[i].VendorGUID = conf32[i].VendorGUID;
+        conf[i].Table      = (void *)(IPTR)conf32[i].Table;
+    }
+
+    st->Hdr            = st32->Hdr;
+    st->Hdr.HeaderSize = sizeof(struct EFI_SystemTable);
+    st->Hdr.CRC32      = 0;
+    st->Vendor         = (CHAR16 *)(IPTR)st32->Vendor;
+    st->Revision       = st32->Revision;
+    st->NumEntries     = count;
+    st->ConfigTable    = count ? conf : NULL;
+
+    return st;
+}
+#endif
 
 AROS_INTH1(static ResetHandler, struct EFIBase *, EFIBase)
 {
@@ -84,6 +149,20 @@ static int efi_Init(struct EFIBase *EFIBase)
         return FALSE;
     }
 
+#if (__WORDSIZE == 64)
+    /* The header is the same in both layouts, so the signature is already checked */
+    if (LibGetTagData(KRN_EFI32BitFirmware, FALSE, KrnGetBootInfo()))
+    {
+        D(bug("[EFI] System table comes from 32-bit firmware\n"));
+
+        EFIBase->System = ConvertTable32((const struct EFI_SystemTable32 *)EFIBase->System);
+        if (!EFIBase->System)
+        {
+            return FALSE;
+        }
+    }
+#endif
+
     if (EFIBase->System->BootServices)
         if (CheckTable(&EFIBase->System->BootServices->Hdr, EFI_BOOT_SERVICES_SIGNATURE))
         {
@@ -91,7 +170,8 @@ static int efi_Init(struct EFIBase *EFIBase)
             D(bug("[EFI] Valid Boot Services table at 0x%p\n", EFIBase->Boot));
         }
 
-    if (CheckTable(&EFIBase->System->RuntimeServices->Hdr, EFI_RUNTIME_SERVICES_SIGNATURE))
+    if (EFIBase->System->RuntimeServices &&
+        CheckTable(&EFIBase->System->RuntimeServices->Hdr, EFI_RUNTIME_SERVICES_SIGNATURE))
     {
         EFIBase->Runtime = EFIBase->System->RuntimeServices;
         D(bug("[EFI] Valid Runtime Services table at 0x%p\n", EFIBase->Runtime));
