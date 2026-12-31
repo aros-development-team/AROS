@@ -188,6 +188,10 @@ BOOL
 ReadConfig(struct AHIDevUnit *iounit,
            struct AHIBase *AHIBase);
 
+void
+ResizeUnit(struct AHIDevUnit *iounit,
+           struct AHIBase *AHIBase);
+
 BOOL
 AllocHardware(struct AHIDevUnit *iounit,
               struct AHIBase *AHIBase);

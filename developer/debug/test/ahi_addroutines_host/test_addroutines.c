@@ -51,9 +51,9 @@ static LONG reference(LONG a, LONG b, int64_t weight)
 static void check_pair(const struct mixer *m, LONG a, LONG b, int solo)
 {
     /* Four quarter steps within one edge, ending just below the next frame.
-       B reads the edge in reverse and uses 32768 minus the top 15 fraction bits. */
+       B reads the edge in reverse, weighted by 2^32 minus the fraction. */
     static const int64_t forward[] = { 0x3fffffff, 0x7fffffff, 0xbfffffff, 0xffffffff };
-    static const int64_t backward[] = { 1, 8193, 16385, 24577 };
+    static const int64_t backward[] = { 1, 0x40000001, 0x80000001, 0xc0000001 };
     const int64_t *weights = m->backward ? backward : forward;
     const Fixed64 step = 0x40000000LL;
     Fixed64 offset = m->backward ? 0xffffffffLL : 0x100000000LL + step - 1;

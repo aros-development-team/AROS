@@ -29,7 +29,7 @@ Added		Fixed		What?
 971007				Tell if a mode can handle stereo samples.
 971119				GetAttr should ask driver about AHIDB_Stereo etc!
 980112				Speedup GetAudioAttrsA by using audioctrl better.
-980224				AUDIO: crashes if UNIT is 4.
+980224		261230		AUDIO: crashes if UNIT is 4.
 980511				AUDIO: and ahi.device should report how much is played.
 980805				AHIC_Monitor, "Monitor always" in prefs.
 990908				Global volume control for device modes.
