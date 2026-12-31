@@ -18,9 +18,11 @@
 
 #define   OPENTAP_STRSIZE   108
 
+struct pipekey;
 struct pipedata;
 typedef struct pipedata PIPEDATA;
 
 extern void  OpenPipe    ( struct DosPacket *pkt, BPTR tapfh );
 extern void  ClosePipe   ( struct DosPacket *pkt );
 extern void  DiscardPipe ( PIPEDATA *pipe );
+extern void  AttachPipekey ( struct pipekey *pipekey, struct FileHandle *handle );

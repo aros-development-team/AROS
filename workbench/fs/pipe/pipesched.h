@@ -10,8 +10,12 @@
 **		07-Feb-87	Added "lockct" check in CheckWaiting().
 */
 
+#include   <devices/timer.h>
+
 struct pipedata;
 typedef struct pipedata PIPEDATA;
+
+struct pipekey;
 
 typedef enum iotype
   { PIPEREAD,
@@ -47,9 +51,21 @@ typedef struct waitingdata
   }
 WAITINGDATA;
 
+
+typedef struct waitchardata
+  { PIPELISTNODE        link;        /* for list use */
+    struct DosPacket    *pkt;        /* the ACTION_WAIT_CHAR packet */
+    struct pipekey      *pipekey;    /* the filehandle it is for */
+    struct timerequest  timer;       /* returns when the time is over */
+  }
+WAITCHARDATA;
+
 extern void              StartPipeIO    ( struct DosPacket *pkt, IOTYPE iotype );
 extern void              CheckWaiting   ( PIPEDATA *pipe );
 extern struct DosPacket  *AllocPacket   ( struct MsgPort *ReplyPort );
 extern void              FreePacket     ( struct DosPacket *pkt );
 extern void              StartTapIO     ( struct DosPacket *pkt, SIPTR Type, SIPTR Arg1, SIPTR Arg2, SIPTR Arg3, struct MsgPort *Handler );
 extern void              HandleTapReply ( struct DosPacket *pkt );
+extern void              StartWaitChar  ( struct DosPacket *pkt, struct pipekey *pipekey );
+extern void              HandleWaitCharTimeout ( struct timerequest *timer );
+extern void              CancelWaitChar ( struct pipekey *pipekey );

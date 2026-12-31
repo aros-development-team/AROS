@@ -194,7 +194,7 @@ struct DosPacket  *pkt;
           if ((pipe= (PIPEDATA *) lock->fl_Key) != NULL) {
               if (pipe->flags & OPEN_FOR_READ) {
                   pkt->dp_Res2= ERROR_OBJECT_IN_USE;
-              } else if ((pipekey= (PIPEKEY *) AllocMem (sizeof (PIPEKEY), ALLOCMEM_FLAGS)) != NULL) {
+              } else if ((pipekey= (PIPEKEY *) AllocMem (sizeof (PIPEKEY), (ALLOCMEM_FLAGS | MEMF_CLEAR))) != NULL) {
                   /* PipeLock only grants shared locks, hence read handles. */
                   pipekey->pipe = pipe;
                   pipekey->openmode = MODE_READONLY;
@@ -202,7 +202,7 @@ struct DosPacket  *pkt;
                   pipe->flags |= OPEN_FOR_READ;
                   pipe->flags &= ~READER_GONE;
                   --pipe->lockct;     /* successful conversion consumes the lock */
-                  fh->fh_Arg1 = (SIPTR)pipekey;
+                  AttachPipekey (pipekey, fh);
                   fh->fh_Interactive = DOSTRUE;
                   pkt->dp_Res1= DOSTRUE;
                   pkt->dp_Res2= 0;

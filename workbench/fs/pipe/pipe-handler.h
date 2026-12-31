@@ -104,12 +104,17 @@ PIPEDATA;
 ** The filehandle returned to the client has the address of the PIPEKEY
 ** stored in its Arg1 field, so that read, write and close packets will
 ** identify the pipe and its mode of opening.
+**      ACTION_WAIT_CHAR does not carry that field, only a timeout.  A handler
+** knows the file it is for by the port it arrives at, so every filehandle
+** has a port of its own, which signals the handler like PipePort does.
 */
 
 typedef struct pipekey
-  { PIPEDATA  *pipe;
-    int       openmode;     /* Type field of original open request */
-    IOTYPE    iotype;       /* (somewhat redundant) see pipesched.h */
+  { PIPELISTNODE    link;         /* for list handling */
+    PIPEDATA        *pipe;
+    int             openmode;     /* Type field of original open request */
+    IOTYPE          iotype;       /* (somewhat redundant) see pipesched.h */
+    struct MsgPort  port;         /* the client's packets arrive here */
   }
 PIPEKEY;
 
@@ -120,9 +125,13 @@ extern struct MsgPort     *PipePort;
 extern char               HandlerName[];
 
 extern PIPELISTHEADER     pipelist;
+extern PIPELISTHEADER     pipekeylist;
 
 extern PIPELISTHEADER     tapwaitlist;
 extern struct MsgPort     *TapReplyPort;
+
+extern PIPELISTHEADER     waitcharlist;
+extern struct timerequest *TimerReq;
 
 #if PIPEDIR
   extern struct DateStamp  PipeDate;

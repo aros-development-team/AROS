@@ -45,6 +45,9 @@
 **	void              FreePacket     (pkt)
 **	void              StartTapIO     (pkt, Type, Arg1, Arg2, Arg3, Handler)
 **	void              HandleTapReply (pkt)
+**	void              StartWaitChar  (pkt, pipekey)
+**	void              HandleWaitCharTimeout (timer)
+**	void              CancelWaitChar (pipekey)
 **
 ** Macros (in pipesched.h)
 ** -----------------------
@@ -53,10 +56,16 @@
 ** Local Functions
 ** ---------------
 **	void  EndPipeIO (pipe, wd)
+**	int   ReadIsReady (pipe)
+**	void  EndWaitChar (wc, res1, res2)
+**	void  CheckWaitChar (pipe)
 */
 
 static void EndPipeIO (PIPEDATA *pipe, WAITINGDATA *wd);
 static void FailPipeWrite (PIPEDATA *pipe, WAITINGDATA *wd);
+static int  ReadIsReady (PIPEDATA *pipe);
+static void EndWaitChar (WAITCHARDATA *wc, SIPTR res1, SIPTR res2);
+static void CheckWaitChar (PIPEDATA *pipe);
 
 
 
@@ -140,6 +149,8 @@ SPIOEXIT:
 ** implements EOF.)  A pipe with a positive "lockct" will not be discarded.
 ** UnLock() is expected to call here so that a previously locked, empty pipe
 ** will be discarded.
+**      WaitForChar() requests are looked at after the read requests took what
+** they need, and before the pipe may be discarded.
 */
 
 void  CheckWaiting (pipe)
@@ -191,6 +202,8 @@ PIPEDATA  *pipe;
         }     /* end of writerlist loop */
     }
 
+
+  CheckWaitChar (pipe);
 
   if ( PipebufEmpty (pipe->buf)                &&
        (! (pipe->flags & OPEN_FOR_WRITE))      &&
@@ -437,4 +450,166 @@ struct DosPacket  *pkt;
 
   FreePacket (pkt);
   FreeMem (wd, sizeof (WAITINGDATA));
+}
+
+
+
+/*---------------------------------------------------------------------------
+** Tells whether a read request would be answered at once: there is data in
+** the pipe, or it is at its end.  See CheckWaiting() for the latter.
+*/
+
+static int  ReadIsReady (pipe)
+
+PIPEDATA  *pipe;
+
+{ return ( (! (PipebufEmpty (pipe->buf)))          ||
+           ( (! (pipe->flags & OPEN_FOR_WRITE))    &&
+             (FirstItem (&pipe->writerlist) == NULL) ) );
+}
+
+
+
+/*---------------------------------------------------------------------------
+** ACTION_WAIT_CHAR is handled.  The reply is DOSTRUE as soon as a read would
+** be answered at once, and DOSFALSE when the timeout, in microseconds, is
+** over.  The end of the pipe counts as readable, because the read returns 0
+** at once there and nothing else will come.
+**      "pipekey" is NULL if the packet was sent to PipePort.  It is not known
+** then which pipe is meant.
+*/
+
+void  StartWaitChar (pkt, pipekey)
+
+struct DosPacket  *pkt;
+struct pipekey    *pipekey;
+
+{ WAITCHARDATA  *wc;
+  LONG          timeout= pkt->dp_Arg1;
+
+
+  pkt->dp_Res1= DOSFALSE;
+  pkt->dp_Res2= 0;
+
+  if (pipekey == NULL)
+    pkt->dp_Res2= ERROR_ACTION_NOT_KNOWN;
+  else if (pipekey->iotype == PIPEWRITE)
+    pkt->dp_Res2= ERROR_INVALID_LOCK;     /* as for a read request */
+  else if (ReadIsReady (pipekey->pipe))
+    pkt->dp_Res1= DOSTRUE;
+  else if (timeout > 0)
+    { if ((wc= (WAITCHARDATA *) AllocMem (sizeof (WAITCHARDATA), ALLOCMEM_FLAGS)) != NULL)
+        { wc->pkt=     pkt;
+          wc->pipekey= pipekey;
+
+          wc->timer= *TimerReq;
+          wc->timer.tr_node.io_Command= TR_ADDREQUEST;
+          wc->timer.tr_time.tv_secs=    timeout / 1000000;
+          wc->timer.tr_time.tv_micro=   timeout % 1000000;
+          SendIO ((struct IORequest *) &wc->timer);
+
+          InsertTail (&waitcharlist, (PIPELISTNODE *)wc);
+          return;     /* the reply is sent later */
+        }
+
+      pkt->dp_Res2= ERROR_NO_FREE_STORE;
+    }
+
+  QuickReplyPkt (pkt);
+}
+
+
+
+/*---------------------------------------------------------------------------
+** A WaitForChar() request is returned before its time is over.
+*/
+
+static void  EndWaitChar (wc, res1, res2)
+
+WAITCHARDATA  *wc;
+SIPTR         res1;
+SIPTR         res2;
+
+{ AbortIO ((struct IORequest *) &wc->timer);
+  WaitIO ((struct IORequest *) &wc->timer);
+
+  Delete (&waitcharlist, (PIPELISTNODE *)wc);
+
+  wc->pkt->dp_Res1= res1;
+  wc->pkt->dp_Res2= res2;
+
+  QuickReplyPkt (wc->pkt);
+  FreeMem (wc, sizeof (WAITCHARDATA));
+}
+
+
+
+/*---------------------------------------------------------------------------
+** The WaitForChar() requests for the pipe are returned if it can be read.
+*/
+
+static void  CheckWaitChar (pipe)
+
+PIPEDATA  *pipe;
+
+{ WAITCHARDATA  *wc, *next;
+
+
+  if (! ReadIsReady (pipe))
+    return;
+
+  for (wc= (WAITCHARDATA *) FirstItem (&waitcharlist); wc != NULL; wc= next)
+    { next= (WAITCHARDATA *) NextItem (wc);
+
+      if (wc->pipekey->pipe == pipe)
+        EndWaitChar (wc, DOSTRUE, 0);
+    }
+}
+
+
+
+/*---------------------------------------------------------------------------
+** The WaitForChar() requests for a filehandle that is closed are returned.
+*/
+
+void  CancelWaitChar (pipekey)
+
+struct pipekey  *pipekey;
+
+{ WAITCHARDATA  *wc, *next;
+
+
+  for (wc= (WAITCHARDATA *) FirstItem (&waitcharlist); wc != NULL; wc= next)
+    { next= (WAITCHARDATA *) NextItem (wc);
+
+      if (wc->pipekey == pipekey)
+        EndWaitChar (wc, DOSFALSE, ERROR_INVALID_LOCK);
+    }
+}
+
+
+
+/*---------------------------------------------------------------------------
+** The time of a WaitForChar() request is over.  The timer request has been
+** taken from its reply port.
+*/
+
+void  HandleWaitCharTimeout (timer)
+
+struct timerequest  *timer;
+
+{ WAITCHARDATA  *wc;
+
+
+  for (wc= (WAITCHARDATA *) FirstItem (&waitcharlist); wc != NULL; wc= (WAITCHARDATA *) NextItem (wc))
+    if (&wc->timer == timer)
+      { Delete (&waitcharlist, (PIPELISTNODE *)wc);
+
+        wc->pkt->dp_Res1= DOSFALSE;
+        wc->pkt->dp_Res2= 0;
+
+        QuickReplyPkt (wc->pkt);
+        FreeMem (wc, sizeof (WAITCHARDATA));
+        return;
+      }
 }

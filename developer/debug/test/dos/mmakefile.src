@@ -36,6 +36,7 @@ FILES := \
     notify \
     openfromlock \
     output \
+    pipewaitchar \
     r \
     rawtest \
     readargs \

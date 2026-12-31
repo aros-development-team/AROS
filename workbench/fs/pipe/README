@@ -23,6 +23,7 @@ types it supports:
 	ACTION_END
 	ACTION_READ
 	ACTION_WRITE
+	ACTION_WAIT_CHAR
 	ACTION_LOCATE_OBJECT
 	ACTION_COPY_DIR
 	ACTION_FREE_LOCK
@@ -105,6 +106,10 @@ pipe's buffer is full, and block for reading when the pipe's buffer is
 empty.	Thus, pipes are sort of like bounded ram: files.  EOF is returned
 for reading when the pipe's buffer is empty and no process has the pipe
 open for writing.
+
+WaitForChar() on a pipe that is open for reading returns true as soon as a
+read would not block: when there is data in the buffer, and at EOF.  It does
+not work on a filehandle made by OpenFromLock(), and returns false there.
 
 
 NAME SYNTAX
