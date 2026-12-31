@@ -160,7 +160,7 @@ void testIFLIST_INTERFACE(void)
     ULONG mtu, ia = ifioctl(SIOCGIFADDR);
 
     if (ia == 0) {
-        CU_PASS("no IPv4 address on the interface - skipping");
+        ST_SKIP("no IPv4 address on the interface");
         return;
     }
     CU_ASSERT_EQUAL(query(ifname, &mtu, &a, &m, &b), 0);

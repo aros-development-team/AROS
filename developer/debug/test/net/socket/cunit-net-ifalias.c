@@ -127,7 +127,7 @@ static int alias_set(int add)
     return r;
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no IPv4 address on the interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no IPv4 address on the interface"); return; } } while (0)
 
 int init_suite(void)
 {

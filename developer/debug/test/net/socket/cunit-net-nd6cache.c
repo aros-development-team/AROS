@@ -279,7 +279,7 @@ static void watch(int i, const struct in6_addr *addr, const unsigned char *want,
     }
 }
 
-#define NEED_IFS() do { if (!have_ifs) { CU_PASS("no two suitable interfaces - skipping"); return; } } while (0)
+#define NEED_IFS() do { if (!have_ifs) { ST_SKIP("no two suitable interfaces"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

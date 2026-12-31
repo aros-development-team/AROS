@@ -41,7 +41,9 @@ extern struct Library *SocketBase;
  *
  * A test is left out by not adding it to its suite (st_add_test()); a
  * program that is all about one family leaves before it makes a suite
- * (st_skip_program()). Nothing is skipped from inside a test function.
+ * (st_skip_program()). What a test finds missing only when it runs - an
+ * interface, a neighbour that answers - it says with ST_SKIP() below, in
+ * the same form.
  */
 #define ST_NONE     0   /* needs no family: resolver, conversions, ... */
 #define ST_V4       1   /* needs IPv4 */
@@ -126,6 +128,36 @@ static int st_skip_program(const char *name, int need)
     printf("SKIP %s: no %s in the running stack\n", name, missing);
     return 1;
 }
+
+/*
+ * From inside a test function that leaves (the caller returns) without
+ * having tested what it is for:
+ *
+ *     SKIP <test name>: <reason>
+ *
+ * or, with ST_SKIP_PART(), when some of it was tested and the rest is not:
+ *
+ *     SKIP part of <test name>: <reason>
+ *
+ * Neither leaves the function: the caller cleans up and returns. A skip is
+ * for what the machine or its set-up does not have, and the reason names it.
+ * What the stack has to do is asserted, before any skip: a test that failed
+ * stays failed when it skips after that.
+ *
+ * CUnit counts a skipped test as passed: the line is what tells. Its own
+ * CU_SKIP() is not used: the test stays marked and does not run in the
+ * second run (CU_automated_run_tests()), and one that failed before it skips
+ * is reported as skipped.
+ */
+static void st_skip(const char *part, const char *reason)
+{
+    CU_pTest t = CU_get_current_test();
+
+    printf("\nSKIP %s%s: %s\n", part, t != NULL && t->pName != NULL ? t->pName : "?", reason);
+    CU_PASS("skipped");
+}
+#define ST_SKIP(reason)         st_skip("", reason)
+#define ST_SKIP_PART(reason)    st_skip("part of ", reason)
 
 /* Wait up to secs for fd to become readable (forwrite=0) or writable
  * (forwrite=1).  Returns the WaitSelect() result (>0 ready, 0 timeout);

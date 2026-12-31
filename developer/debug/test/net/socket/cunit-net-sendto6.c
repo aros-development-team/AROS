@@ -98,7 +98,7 @@ static int send_pktinfo(int s, struct sockaddr_in6 *d, const struct in6_addr *sr
     return sendmsg(s, &mh, 0);
 }
 
-#define NEED_LL() do { if (!have_ll) { CU_PASS("no link-local - skipping"); return; } } while (0)
+#define NEED_LL() do { if (!have_ll) { ST_SKIP("no link-local"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

@@ -340,6 +340,11 @@ static void testNETCONFIG_RELOADS_NO_DRIFT(void)
 
 /* ---- main ------------------------------------------------------------- */
 
+/* the tests that reload, left out without db/netdb */
+#define RELOAD_READS_NAME      "a reload reads db/netdb through the reader and drops it"
+#define RELOAD_REFUSED_NAME    "without the reader a reload is refused and the stack runs on"
+#define RELOADS_NO_DRIFT_NAME  "ten reloads leave memory as it was"
+
 int main(int argc, char **argv)
 {
     CU_pSuite p;
@@ -361,8 +366,11 @@ int main(int argc, char **argv)
     /* left over from an interrupted run */
     DeleteVar(NETCONFIG_SWITCH, GVF_GLOBAL_ONLY);
     files = netdb_find() == 0 && netdb_save() == 0;
-    if (!files)
-        printf("SKIP the reload tests: the stack's db/netdb was not found (%s)\n", netdb_file);
+    if (!files) {
+        printf("SKIP %s: the stack's db/netdb was not found (%s)\n", RELOAD_READS_NAME, netdb_file);
+        printf("SKIP %s: the stack's db/netdb was not found (%s)\n", RELOAD_REFUSED_NAME, netdb_file);
+        printf("SKIP %s: the stack's db/netdb was not found (%s)\n", RELOADS_NO_DRIFT_NAME, netdb_file);
+    }
 
     if (CU_initialize_registry() != CUE_SUCCESS) {
         CloseLibrary(SocketBase);
@@ -373,9 +381,9 @@ int main(int argc, char **argv)
         !st_add_test(p, "the reader's library is not in memory before any message", testNETCONFIG_NO_LIBRARY_BEFORE_ANY_MESSAGE, ST_NONE) ||
         !st_add_test(p, "after the start the reader is not loaded", testNETCONFIG_NOT_LOADED_AFTER_START, ST_NONE) ||
         (files && (
-        !st_add_test(p, "a reload reads db/netdb through the reader and drops it", testNETCONFIG_RELOAD_READS_AND_DROPS, ST_NONE) ||
-        !st_add_test(p, "without the reader a reload is refused and the stack runs on", testNETCONFIG_RELOAD_REFUSED_WITHOUT, ST_ANY) ||
-        !st_add_test(p, "ten reloads leave memory as it was", testNETCONFIG_RELOADS_NO_DRIFT, ST_NONE))))
+        !st_add_test(p, RELOAD_READS_NAME, testNETCONFIG_RELOAD_READS_AND_DROPS, ST_NONE) ||
+        !st_add_test(p, RELOAD_REFUSED_NAME, testNETCONFIG_RELOAD_REFUSED_WITHOUT, ST_ANY) ||
+        !st_add_test(p, RELOADS_NO_DRIFT_NAME, testNETCONFIG_RELOADS_NO_DRIFT, ST_NONE))))
     {
         CU_cleanup_registry();
         restore_all();

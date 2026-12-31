@@ -547,7 +547,7 @@ static void testRESMOD_FIRST_CALL_LOADS(void)
 static void testRESMOD_NAME_RESOLVES(void)
 {
     if (!ready) {
-        CU_PASS("no DNS server of our own - skipping");
+        ST_SKIP("no DNS server of our own");
         return;
     }
     res_reset();
@@ -744,7 +744,7 @@ static void testRESMOD_BUSY_REFUSED(void)
     char host[64], serv[16];
 
     if (!ready || progpath[0] == '\0') {
-        CU_PASS("no DNS server of our own, or this program cannot be found - skipping");
+        ST_SKIP("no DNS server of our own, or this program cannot be found");
         return;
     }
     /* the silent server takes the place of dnstest.h's, at the same address */
@@ -765,7 +765,7 @@ static void testRESMOD_BUSY_REFUSED(void)
     if (asked == NULL) {
         if (other != NULL)
             ReplyMsg(&other->hm_Msg);
-        CU_PASS("the question never reached our server (another name server answered) - skipping");
+        ST_SKIP("the question never reached our server (another name server answered)");
         return;
     }
     CU_ASSERT_EQUAL(res_out(), EBUSY);
@@ -818,8 +818,10 @@ static void testRESMOD_LIST_AFTER_UNLOAD(void)
     m_freeaddrinfo(r1);
     freeaddrinfo(r2);
 
-    if (builtin)
+    if (builtin) {
+        ST_SKIP_PART("the resolver is part of the stack program: nothing to unload");
         return;
+    }
     for (i = 0; i < 2; i++) {
         CU_ASSERT_EQUAL_FATAL(numeric_nameinfo(host, serv), 0);
         CU_ASSERT_EQUAL_FATAL(res_out(), 0);

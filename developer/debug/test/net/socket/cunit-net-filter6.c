@@ -118,7 +118,7 @@ static int init_suite(void) { return 0; }
 static int clean_suite(void) { return 0; }
 
 #define NOT_USABLE() \
-    do { if (!usable) { printf("\n    not tested here (see above)"); return; } } while (0)
+    do { if (!usable) { ST_SKIP("the filter cannot be had here"); return; } } while (0)
 
 /*
  * A connection to the port: established (1), or not within 2 s (0). The
@@ -300,7 +300,7 @@ static void testFILTER6_PORT_BEHIND_DSTOPTS(void)
     filter_on();
     e = raw6_send(IPPROTO_DSTOPTS, pkt, sizeof(pkt));
     if (e == -1) {
-        printf("\n    no raw IPv6 socket of next header 60 here: not tested");
+        ST_SKIP_PART("no raw IPv6 socket of next header 60 here");
         filter_reset();
         return;
     }
@@ -367,7 +367,7 @@ static void testFILTER_LATER_FRAGMENT(void)
         pkt[3] = 0x01;                          /* offset 0, more fragments */
         e = raw6_send(IPPROTO_FRAGMENT, pkt, sizeof(pkt));
         if (e == -1)
-            printf("\n    no raw IPv6 socket of next header 44 here: IPv6 not tested");
+            ST_SKIP_PART("no raw IPv6 socket of next header 44 here");
         else {
             CU_ASSERT_EQUAL(e, EHOSTUNREACH);
             pkt[2] = 0x00; pkt[3] = 0x08;       /* offset 8, the last */
@@ -386,7 +386,7 @@ static void testFILTER_LATER_FRAGMENT(void)
         LONG e;
 
         if (s < 0 || setsockopt(s, IPPROTO_IP, IP_HDRINCL, &on, sizeof(on)) != 0) {
-            printf("\n    no raw IPv4 socket with IP_HDRINCL here: IPv4 not tested");
+            ST_SKIP_PART("no raw IPv4 socket with IP_HDRINCL here");
             if (s >= 0) CloseSocket(s);
             return;
         }
