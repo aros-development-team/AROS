@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Format a string and call a usercallback to output each char.
 */
@@ -32,7 +32,7 @@
         args - A list of arguments for the format string.
 
     RESULT
-        The number of characters written.
+        The number of characters written or EOF on error.
 
     NOTES
 

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     C99 function vprintf().
 */
@@ -25,7 +25,7 @@
         args - A list of arguments for the format string.
 
     RESULT
-        The number of characters written.
+        The number of characters written or EOF on error.
 
     NOTES
 
