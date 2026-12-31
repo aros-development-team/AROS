@@ -144,6 +144,16 @@ typedef APTR GLADrawable;
 #define GLA_ShareScreen         (GLA_Dummy + 0x0045)
 
 /*
+ * GLA_NoScanout:           GL_TRUE: the context's own target is never shown
+ *                          as a display plane; glASwapBuffers() always blits
+ *                          it into the window's bitmap, where it can be read
+ *                          back and drawn over. Covered parts of the window
+ *                          are not updated. Does not apply to drawables from
+ *                          glACreateDrawable(). Default GL_FALSE.
+ */
+#define GLA_NoScanout           (GLA_Dummy + 0x0046)
+
+/*
  * GLA API calls
  */
 
@@ -154,6 +164,7 @@ GLAPI GLAContext            GLAPIENTRY glACreateContext(struct TagItem *tagList)
 GLAPI void                  GLAPIENTRY glADestroyContext(GLAContext ctx);
 GLAPI void                  GLAPIENTRY glAMakeCurrent(GLAContext ctx);
 GLAPI void                  GLAPIENTRY glASwapBuffers(GLAContext ctx);
+GLAPI void                  GLAPIENTRY glASwapBuffersRect(GLAContext ctx, LONG x, LONG y, LONG width, LONG height);
 GLAPI GLAProc               GLAPIENTRY glAGetProcAddress(const GLubyte * procname);
 GLAPI GLAContext            GLAPIENTRY glAGetCurrentContext();
 GLAPI BOOL                  GLAPIENTRY glASetRast(GLAContext ctx, struct TagItem *tagList);
