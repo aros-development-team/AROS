@@ -75,7 +75,7 @@ static const char * _errstrings[];
     {
         char *s;
 
-        s = (char *)_errstrings[MIN(n, __STDC_ELAST+1)];
+        s = n < 0 ? NULL : (char *)_errstrings[MIN(n, __STDC_ELAST+1)];
 
         if (s == NULL)
             s = (char *)"Errno out of range";
