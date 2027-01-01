@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise guest child IRQs with Moira and a deterministic E-clock."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
 import argparse
@@ -53,7 +53,8 @@ def prepare(bridge, output):
                  "io_disarm_reply_ports", "io_drain_bounded", "io_close_ready", "io_equal_open",
                  "io_close_open", "m68k_CloseDevice"):
         device_code += extract_function(bridge / "m68kemu_devices.c", name)
-    device_code += extract_function(bridge / "m68kemu_devices.c", "io_do_request")
+    for name in ("io_own_port_done", "io_do_request", "io_waiter_done", "io_do_bound"):
+        device_code += extract_function(bridge / "m68kemu_devices.c", name)
     device_code += devices[devices.index("IPTR m68k_DoIO("):]
     (output / "devices.inc").write_text(submission_commands(bridge.parents[1]) + device_code)
 

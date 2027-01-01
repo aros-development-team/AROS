@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the port-twin guest-memory reuse regression against an AROS source tree."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
 import argparse
@@ -94,8 +94,9 @@ def prepare(root, output):
     dev_names = ('io_find', 'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
                  'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
                  'io_reply_port', 'io_wait_drained', 'io_release', 'io_unlink_reply', 'io_copy_idle', 'io_refresh_reply_port',
-                 'io_copies', 'io_copy_owner', 'io_submit_map', 'audio_copy_done', 'io_wait_polls',
-                 'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel', 'io_wait', 'm68k_WaitIO')
+                 'io_copies', 'io_copy_owner', 'io_port_held', 'io_submit_map', 'audio_copy_done', 'io_wait_polls',
+                 'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel', 'io_wait',
+                 'io_waiter_done', 'io_wait_bound', 'm68k_WaitIO')
     dev_code = ''.join(function(devices, n) for n in dev_names)
 
     heap_code = ''.join(function(memory, n) for n in (

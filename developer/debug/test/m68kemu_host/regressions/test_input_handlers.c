@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <stdbool.h>
@@ -740,9 +740,10 @@ static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL te
     abort();
 }
 
-static LONG io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL *mine)
+static LONG io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG addr, BOOL *mine)
 {
     (void)ctx;
+    (void)addr;
     *mine = TRUE;
     return WaitIO(m->native);
 }
@@ -991,7 +992,10 @@ static LONG control(struct M68KEmuContext *ctx, struct CPU *cpu, UWORD cmd, ULON
     ULONG req = cpu->a[1];
     m68k_write16(ctx, req + IO_COMMAND, cmd);
     m68k_write32(ctx, req + IO_DATA, handler);
-    return (LONG)m68k_DoIO(ctx, cpu);
+    LONG result = (LONG)m68k_DoIO(ctx, cpu);
+    struct M68KIoMap *m = io_find(ctx, req);
+    check(!m || !m->waiters, "handler DoIO releases its hold");
+    return result;
 }
 
 static struct InputEvent *forward(struct M68KEmuContext *ctx, struct InputEvent *head)
@@ -1607,13 +1611,15 @@ int main(void)
     m68k_write32(&ctx, OTHER_REQUEST + IO_DATA, SECOND);
     control_peer = wait_during_control;
     m68k_SendIO(&ctx, &cpu);
-    check(!control_peer && !ctx.ioreqs[1].waiting, "the control released its mark");
+    check(!control_peer && !ctx.ioreqs[1].waiting && !ctx.ioreqs[1].waiters,
+          "the control and the early WaitIO released their holds");
     check(handler_count == 2 && handlers[0]->is_Node.ln_Pri == 20 && handlers[1]->is_Node.ln_Pri == -15,
           "native device sees both priorities and runs the higher one first");
     check(ctx.ioreqs[1].queued && !IsMsgPortEmpty(&port) &&
           m68k_CheckIO(&ctx, &cpu) == OTHER_REQUEST && ctx.ioreqs[1].queued,
           "CheckIO leaves the posted handler reply for collection");
-    check(m68k_WaitIO(&ctx, &cpu) == 0 && !ctx.ioreqs[1].queued && IsMsgPortEmpty(&port),
+    check(m68k_WaitIO(&ctx, &cpu) == 0 && !ctx.ioreqs[1].waiters &&
+          !ctx.ioreqs[1].queued && IsMsgPortEmpty(&port),
           "WaitIO collects the handler reply and clears queued");
 
     check_key_conversion(&ctx);

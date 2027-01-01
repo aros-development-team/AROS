@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run host regression verifying audio slots stay marked across m68k_paula_attach()."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
 import argparse
 import os
@@ -80,7 +80,7 @@ def prepare(root, output):
         'io_copy_idle', 'io_has_copy', 'io_holds_clip', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
-        'io_new_copy', 'io_submit_map',
+        'io_new_copy', 'io_port_held', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
         'audio_write_prepare', 'audio_begin', 'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
@@ -89,7 +89,9 @@ def prepare(root, output):
         'audio_close_finish', 'audio_copy_is_bound',
         'audio_close', 'port_targets_other', 'input_reply_may_be_linked',
         'io_disarm_reply_ports', 'io_drain_bounded',
-        'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice', 'io_do_request',
+        'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice',
+        'io_own_port_done', 'io_do_request',
+        'io_waiter_done', 'io_do_bound', 'io_wait_bound',
         'm68k_DoIO', 'm68k_SendIO',
         'm68k_CheckIO', 'm68k_WaitIO', 'm68k_AbortIO',
     ]

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Host regression: an audio request stays marked while Paula attaches.
     m68k_paula_attach() can release the program lock. With the request
@@ -847,7 +847,7 @@ static struct M68KIoMap *fill_table(struct M68KEmuContext *ctx, ULONG port, ULON
 static BOOL any_slot_marked(struct M68KEmuContext *ctx)
 {
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
-        if (ctx->ioreqs[i].waiting || ctx->ioreqs[i].draining)
+        if (ctx->ioreqs[i].waiters || ctx->ioreqs[i].waiting || ctx->ioreqs[i].draining)
             return TRUE;
     return FALSE;
 }
@@ -1228,8 +1228,8 @@ static void peer_aborts_waiting_copy(struct IORequest *io)
     struct Task *waiter = g_cur_task;
     struct MsgPort *port = io->io_Message.mn_ReplyPort;
 
-    CHECK(ctx->gil.depth == 0 && g_watched_slot->waiting && !CheckIO(io) &&
-          port->mp_SigTask == waiter,
+    CHECK(ctx->gil.depth == 0 && g_watched_slot->waiting && g_watched_slot->waiters == 1 &&
+          !CheckIO(io) && port->mp_SigTask == waiter,
           "abort: DoIO waits on an incomplete marked copy with its port bound");
     g_cur_task = g_peer_task;
     m68k_gil_obtain(ctx);
@@ -1266,7 +1266,7 @@ static void test_abort_wakes_waiter(IPTR (*fn)(struct M68KEmuContext *, void *))
         g_in_wait = peer_aborts_waiting_copy;
         CHECK(call_io(&ctx, m68k_DoIO, COPY_ADDR) == (IPTR)(LONG)IOERR_ABORTED &&
               ctx.mem[COPY_ADDR + IO_ERROR] == (UBYTE)IOERR_ABORTED && g_aborts == 1 &&
-              copy->native == io && !is_freed(io) && !copy->waiting && !copy->pending,
+              copy->native == io && !is_freed(io) && !copy->waiting && !copy->waiters && !copy->pending,
               "abort: DoIO collects the native error on the same live copy");
         CHECK(copy->ownport && !copy->ownport->mp_SigTask &&
               copy->ownport->mp_MsgList.lh_Head == (struct Node *)&copy->ownport->mp_MsgList.lh_Tail,

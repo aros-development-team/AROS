@@ -2146,8 +2146,9 @@ Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
 (`struct M68KIoMap { m68k, native, kind, refused, pending, queued, result_pending,
-waiting, draining, close_deferred, lost_process_port, retry_reply_port, private_clip, submitter, departed, ownport,
-audio_owner, copy_owner, open_device, open_unit, console_window, console_window_addr }`).
+waiting, waiters, draining, close_deferred, lost_process_port, retry_reply_port,
+private_clip, submitter, departed, ownport, audio_owner, copy_owner, open_device, open_unit,
+console_window, console_window_addr }`).
 For a submission, `io_prepare()` reads `io_Command` and checks it against
 the device kind saved at open. For commands that pass, `io_in()` copies
 `io_Flags` and, according to the kind, `tr_time`, the `IOAudio` fields or
@@ -2325,12 +2326,13 @@ dequeue the handler reply and interpret its node name as a packet pointer.
 packet.
 
 Non-audio `CloseDevice()` polls within a shared 50 one-tick delay bound.
-When `waiting` or `draining` is set at entry, it aborts under the
+When `waiting`, `waiters` or `draining` is nonzero at entry, it aborts under the
 unit rule (`DEV_TIMER` or `io_Unit != NULL`, excluding a possibly linked
 input handler reply) if the request has not completed, with the program
 lock still held, sets `close_deferred`, and waits for the mark to clear so
 a waiting `WaitIO()` or `DoIO()` caller can collect the reply. The mark
-poll sends that abort once; a drain that follows can abort again. After handler removal and each
+poll sends that abort once; a drain that follows can abort again. If only
+late waiters remain, `close_deferred` is set as well. After handler removal and each
 delay it rechecks the native request and program address. If no mark is
 set and the request is still in flight (`queued` and incomplete), close
 sets `close_deferred` and runs `io_drain_bounded()` with the program lock
@@ -2342,10 +2344,10 @@ and `io_Flags`, `io_Actual` or the time of a timer request,
 `NT_FREEMSG` in `ln_Type`) back to the 68k request, and closes the device
 immediately so native units such as `console.device` dispose while
 resources like the program's window are still open. If a peer marks the
-slot `waiting` or `draining` during the drain lock drop, close returns to
+slot `waiting` or `draining` or enters a wait during the drain lock drop, close returns to
 the mark poll within the same bound instead of deferring immediately.
 Close defers only when the request does not complete within the bound,
-when a `waiting` or `draining` mark present at entry or appearing during
+when a waiter or a `waiting` or `draining` mark present at entry or appearing during
 the drain does not clear within the bound, when an input handler reply
 may be linked, or on a binding retained on a departed Process port
 (`lost_process_port`, in which case the drain returns without calling
@@ -2355,7 +2357,8 @@ request, can disarm its reply port and can hold child storage. A close
 that defers past the bound stays deferred until the program retries
 `CloseDevice()` after completion and mark clearance (while the binding is
 still usable) or until context teardown; `GetMsg()` and `WaitIO()` do not
-close a deferred binding implicitly. A deferred binding refuses new
+close a deferred binding implicitly. For `audio.device` a close defers at
+once while a waiter remains. A deferred binding refuses new
 submissions, and a deferred audio open is skipped when looking for the
 owner of a submitted copy. Native audio close can use a current-task
 queue for its close command; if the queue is needed and allocation fails,
@@ -2390,8 +2393,9 @@ still inherit it. The copy can resume work unless it lost its Process port.
 Close publishes the completion fields of a reply it collects but never
 repeats a completed copy-out to an old frame.
 
-A completed copy can be deleted with `DeleteIORequest()`, replaced by an
-open at the same address or rebound on submission. Deletion frees the
+After the last waiter returns, a completed copy can be deleted with
+`DeleteIORequest()`, replaced by an open at the same address or rebound
+on submission. Deletion frees the
 native request and any private queue before the thunk frees the program
 block by its message length. A busy copy stays bound and logs that the
 request is in use. Direct `FreeMem()` does not release a slot. Rebinding
@@ -2423,7 +2427,7 @@ other copies. Reassigning a live device's reply destination is unsafe.
 A request a child leaves outstanding (a timed-out drain, a binding retained
 on its Process port, or a queued submission task exit leaves in place, such
 as one on a private queue, `PA_IGNORE` or peer-signaling port, input handler
-request, or a slot marked `waiting` or `draining`) holds only that child's
+request, or a slot with waiters or marked `waiting` or `draining`) holds only that child's
 stack, owned code copy and owned seglist record on `ctx->held_children` until
 those slots are collected, released or resubmitted after completion, or until
 context teardown; in-flight requests of other tasks do not hold back an
@@ -2475,6 +2479,13 @@ free, so a waiter returns the result without removing the node again. A
 waiter marks the reply that it collects in the same way for a second waiter,
 except on `audio.device`, see the limitations. If
 the Process port is lost in between, the waiter leaves the reply there.
+
+The first collector clears `waiting`. The separate count `waiters` keeps
+the slot, native request and child storage in place until the last
+`WaitIO()` or `DoIO()` caller leaves. The program can still send the same
+request again at that address, but not with another reply port: the late
+waiter still uses the first one, and the program could delete it. A waiter that finds a different program
+address returns `IOERR_NOCMD` without collecting the other request.
 
 On an idle open or bound copy, `WaitIO()` returns the program's signed `io_Error` at
 once. This also applies after collection with `GetMsg()` or `WaitIO()`.
@@ -2732,14 +2743,13 @@ m68k: GetMsg(replyport)                   a replied request is recognised (m68k_
 m68k: CloseDevice(io)                     ignores non-audio copies, moves them to an equal open
                                           or collects them before the last matching close
                                           aborts an in-flight non-audio request (including one
-                                          with waiting/draining at entry) when the device has a
+                                          with waiters or waiting/draining) when the device has a
                                           unit (or timer.device), polls completion and marks
                                           within one bound, writes back completion fields,
                                           collects the reply and closes immediately; defers only
                                           on timeout, an uncleared mark at entry or during drain,
                                           a linked input handler reply, or a retained Process
-                                          binding (deferred close waits for CloseDevice retry or
-                                          teardown); an audio original stays open if it still has
+                                          binding. An audio original stays open if it still has
                                           copies after the close attempt
                                           The last native audio close waits for worker exit.
 ```
@@ -3509,7 +3519,7 @@ Further limitations visible in the code:
   `audio.device` both can collect the reply. The second then removes a node
   that is no longer on the port's list, which can damage memory. On other
   devices one removes the reply and both return the result. Until both have
-  returned, the program must not close the request or use it again. If it
+  returned, close keeps the request allocated. If the program
   sends it again too early, the outcome for the late waiter depends on the
   new command:
   - If it is in flight and the late waiter has not yet seen the first
@@ -3523,18 +3533,17 @@ Further limitations visible in the code:
     `WaitPort()` does not find that reply.
   - If it is a `DoIO()` still inside `BeginIO()`, the late waiter can return
     early, as described in the next entry.
-  - If `GetMsg()` has taken its reply, the late waiter can remove the node a
-    second time, which can damage memory. `GetMsg()` marks a reply only
-    while a waiter is recorded, and the first waiter cleared that record.
+  - If `GetMsg()` has taken its reply, the late waiter sees the free node
+    and leaves it alone.
   - A late waiter that is being removed with `RemTask()` can abort it.
 - `WaitIO()` can return early if another task is still inside `DoIO()` for
   the same request on a device other than `timer.device` and `audio.device`.
   Until the device's `BeginIO()` returns, the quick flag that `DoIO()` set
   makes the request look complete. The early return also clears the waiting
   mark of that `DoIO()`. Until the `DoIO()` has returned, the program must
-  not use the request again or close it: the bridge no longer refuses that,
-  so a request that the device has queued can be linked twice or freed, which
-  can damage memory. A console read is not affected. Two results of the same
+  not use the request again. The bridge allows another submission, so a
+  request that the device has queued can be linked twice, which can damage
+  memory. A console read is not affected. Two results of the same
   window:
   - `WaitIO()` can return `IOERR_NOCMD` although nothing was sent again. This
     happens if the device clears the quick flag between the two tests that

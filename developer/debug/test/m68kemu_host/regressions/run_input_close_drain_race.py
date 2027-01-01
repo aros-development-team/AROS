@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run host regression for input.device CloseDevice() racing task-end drain."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
 import argparse
 import os
@@ -81,7 +81,7 @@ def prepare(root, output):
         'io_copy_idle', 'io_has_copy', 'io_holds_clip', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
-        'io_new_copy', 'io_submit_map',
+        'io_new_copy', 'io_port_held', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async', 'io_refuse', 'io_prepare', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls', 'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel', 'io_wait', 'audio_drain',
         'm68k_release_copy', 'port_targets_other', 'input_reply_may_be_linked',

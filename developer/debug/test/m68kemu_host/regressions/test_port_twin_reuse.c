@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Host regression for native MsgPort twins when guest memory is freed and
     reused by another task. Exercises the production shadow table, heap
@@ -853,7 +853,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delayed_io = &io2;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&ctx, &map2, &mine) == 0, "io_wait completes on a disarmed port twin");
+    CHECK(io_wait(&ctx, &map2, map2.m68k, &mine) == 0, "io_wait completes on a disarmed port twin");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) until the reply arrived");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on a PA_IGNORE port");
     CHECK(task1.dead_signals == 0 && task2.sigs == 0,
@@ -871,7 +871,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delay_ticks_left = 2;
     delay_calls = 0;
     gil_releases = gil_obtains = 0;
-    CHECK(io_wait(&ctx, &map2, &mine) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
+    CHECK(io_wait(&ctx, &map2, map2.m68k, &mine) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
           "io_wait polls a PA_IGNORE port whose other flag bits are set");
     CHECK(gil_releases == 1 && gil_obtains == 1,
           "a live poll releases the program lock once through reply collection");
@@ -1035,7 +1035,7 @@ static void test_iowait_other_task_on_armed_port(void)
     delayed_io = &io;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&ctx, &map, &mine) == 0, "io_wait from another task completes cleanly");
+    CHECK(io_wait(&ctx, &map, map.m68k, &mine) == 0, "io_wait from another task completes cleanly");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) while waiting on another task's port");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on another task's port");
     CHECK(owner.sigs == (1UL << 21), "reply on armed port still signalled its owning task");

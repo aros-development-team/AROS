@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
     m68kemu.library internals — full containment memory model
 */
 #ifndef M68KEMU_INTERN_H
@@ -327,6 +327,7 @@ struct M68KEmuContext
         BOOL result_pending;
         /* Native I/O wait, or the independent copy-out hold. */
         BOOL waiting;
+        ULONG waiters; /* WaitIO and DoIO callers pin the binding even after the first collection. */
         /* True while the bridge holds this request across a call that can
            release the program lock (Paula attach, holder check, free or close). */
         BOOL draining;

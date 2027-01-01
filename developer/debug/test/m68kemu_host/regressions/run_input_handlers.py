@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 """Exercise the 68k input.device bridge against an AROS source tree."""
 
@@ -136,7 +136,7 @@ def prepare_bridge(output, devices, intern):
              'io_wait_done', 'io_in_flight', 'io_collect')
     body += '\n'.join(definition(devices, n) for n in names) + '\n'
     body += devices[start:end]
-    names = ('m68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO', 'm68k_WaitIO')
+    names = ('m68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO', 'io_wait_bound', 'm68k_WaitIO')
     body += '\n'.join(definition(devices, n) for n in names)
     (output / 'input_bridge.inc').write_text(body + '\n')
 

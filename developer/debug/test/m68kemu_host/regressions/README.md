@@ -2344,6 +2344,14 @@ surviving open as soon as the waiter collects the abort.
 A copy that lost a child's Process port stays refused after the move.
 The fixture checks that submission leaves the old list untouched.
 
+With two waiters, the first collects while the other is still in
+`WaitIO()` or `DoIO()`. A full table refuses another copy until the
+late caller returns. The fixture checks deletion, replacement, cleanup,
+port detach, child storage, close during the wait, a resend collected
+by `GetMsg()`, a resend with another reply port, a private port armed for
+a newer call and refusal to wait for or collect a different program
+address.
+
 For `console.device` the runner extracts the typed Window lookup. The
 fixture passes a mapped Window to units 0, 1 and 3,
 writes while a copied read waits, and collects the input byte. It checks

@@ -93,7 +93,7 @@ def device_functions():
         'io_has_copy', 'io_holds_clip', 'io_free_slot', 'io_open_slot',
         'audio_copy_reply_port', 'audio_open_owner',
         'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
-        'io_new_copy', 'io_submit_map',
+        'io_new_copy', 'io_port_held', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
         'io_port_wakes_me', 'io_wait_polls',
@@ -104,7 +104,8 @@ def device_functions():
         'io_task_takes_hold', 'io_task_end_tag', 'io_task_end_proc_port',
         'm68k_devices_task_end', 'm68k_devices_take_hold', 'm68k_devices_busy',
         'm68k_devices_cleanup',
-        'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice', 'input_handler_complete', 'io_do_request',
+        'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice', 'input_handler_complete',
+        'io_own_port_done', 'io_do_request', 'io_waiter_done', 'io_do_bound', 'io_wait_bound',
         'm68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO',
         'm68k_WaitIO', 'm68k_AbortIO',
     )
