@@ -1,11 +1,17 @@
-# Copyright (C) 2023-2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2023-2027, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros.cfg
 
 USER_CFLAGS :=
 
-#MM- test : test-aros-detach test-aros-stack
+#MM- test : test-aros-detach test-aros-detachforbid test-aros-stack
 #MM  test-aros-detach : includes linklibs
+#MM- test-aros-detachforbid : test-aros-detachforbid-runner test-aros-detachforbid-child \
+#MM     test-aros-detachforbid-race test-aros-detachforbid-direct
+#MM  test-aros-detachforbid-runner : includes linklibs
+#MM  test-aros-detachforbid-child : includes linklibs
+#MM  test-aros-detachforbid-race : includes linklibs
+#MM  test-aros-detachforbid-direct : includes linklibs
 #MM- test-aros-stack : test-aros-stack-runner test-aros-stack-child
 #MM  test-aros-stack-runner : includes linklibs
 #MM  test-aros-stack-child : includes linklibs
@@ -13,6 +19,22 @@ USER_CFLAGS :=
 %build_prog mmake=test-aros-detach \
     progname=detach targetdir=$(AROS_TESTS)/aros \
     files=detach detach=yes
+
+%build_prog mmake=test-aros-detachforbid-runner \
+    progname=detachforbid targetdir=$(AROS_TESTS)/aros \
+    files=detachforbid
+
+%build_prog mmake=test-aros-detachforbid-child \
+    progname=detachforbidchild targetdir=$(AROS_TESTS)/aros \
+    files=detachforbidchild detach=yes
+
+%build_prog mmake=test-aros-detachforbid-race \
+    progname=detachforbidrace targetdir=$(AROS_TESTS)/aros \
+    files=detachforbidrace detach=yes
+
+%build_prog mmake=test-aros-detachforbid-direct \
+    progname=detachforbiddirect targetdir=$(AROS_TESTS)/aros \
+    files=detachforbiddirect
 
 %build_prog mmake=test-aros-stack-runner \
     progname=stack targetdir=$(AROS_TESTS)/aros \

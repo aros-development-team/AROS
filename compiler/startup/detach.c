@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Common startup code
 
@@ -30,6 +30,7 @@
 
 #include <aros/config.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <dos/stdio.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -44,6 +45,8 @@
  */
 STRPTR          __detached_name __attribute__((weak));
 int             __detached_manages_detach __attribute__((weak));
+/* belongs to startup.c, weak for a program with a startup file of its own */
+LONG           *__startup_result __attribute__((weak));
 
 /*
  * global symbols used in this code
@@ -123,13 +126,28 @@ static void __startup_detach(struct ExecBase *SysBase)
             PutStr((CONST_STRPTR)FindTask(NULL)->tc_Node.ln_Name); PutStr((CONST_STRPTR)": Failed to detach.\n");
         }
     
+        /*
+         * Both processes use the same variables, and the detached one can
+         * reach the end of main() before we have returned. It sets
+         * __startup_error there, so return a value it does not touch any more.
+         */
+        __startup_error = __detached_return_value;
+        __startup_result = &__detached_return_value;
+
         if (newproc)
         {
-            Forbid();
+            /*
+             * The detached process waits for this signal. It owns the code
+             * we are still running and unloads it when it ends. Since
+             * dos.library 50.99 that waits until RunCommand() has returned.
+             * An older one needs the Forbid(), which nobody ends and which
+             * only stops this CPU.
+             */
+            if (DOSBase->dl_lib.lib_Version < 50
+                || (DOSBase->dl_lib.lib_Version == 50 && DOSBase->dl_lib.lib_Revision < 99))
+                Forbid();
             Signal(&newproc->pr_Task, SIGF_SINGLE);
         }
-
-        __startup_error = __detached_return_value;
     }
 
     D(bug("Leaving __startup_detach\n"));
@@ -182,9 +200,14 @@ void __Detach(LONG retval)
     if (__detacher_process != NULL)
     {
         __detached_return_value = retval;
-        __detacher_go_away      = TRUE;
 
+        /*
+         * Before the detacher can see the flag: it may find it set without
+         * waiting and answer at once.
+         */
         SetSignal(0, SIGF_SINGLE);
+        __detacher_go_away = TRUE;
+
         /* Tell the detacher process it can now go away */
         Signal(&__detacher_process->pr_Task, SIGF_SINGLE);
 

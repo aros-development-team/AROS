@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Compile the complete, unmodified DosEntry and streamSane bodies from
     rom/dos/createnewproc.c. The fixture substitutes native dependencies, not
@@ -208,6 +208,12 @@ static void UnLoadSeg(BPTR module)
 {
     check(module == (BPTR)(uintptr_t)f.module && f.module_live, "unloads the original module exactly once");
     ++f.unloads; event('U'); f.module_live = FALSE; free(f.module); cleanup_error();
+}
+/* No command runs here, so the module is unloaded at once. */
+static void internal_UnLoadProcessSeg(BPTR module, const struct DosLibrary *dos)
+{
+    check(dos == &f.dos, "unloads with the DOSBase of the dying Process");
+    UnLoadSeg(module);
 }
 static void UnLock(BPTR lock)
 {

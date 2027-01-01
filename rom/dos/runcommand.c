@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Execute a loaded command synchronously
 */
@@ -16,6 +16,110 @@
 #include <dos/stdio.h>
 
 #include "dos_intern.h"
+
+/*
+ * Called when a process gets a seglist to unload at its end. If the creator
+ * runs in a command, keep the seglist until that command has returned.
+ * Returns FALSE if there is no memory.
+ */
+BOOL internal_HoldSegList(BPTR seglist, struct DosLibrary *DOSBase)
+{
+    struct Process *me = (struct Process *)FindTask(NULL);
+    struct RunningCommand *rc;
+    struct HeldSegList *held;
+
+    /*
+     * Not with the semaphore held: when memory is low, AllocVec() can expunge
+     * a library, and UnLoadSeg() needs the semaphore too.
+     */
+    held = AllocVec(sizeof(struct HeldSegList), MEMF_ANY);
+    if (!held)
+        return FALSE;
+    held->hs_SegList = seglist;
+    held->hs_Unload = FALSE;
+
+    ObtainSemaphore(&IDosBase(DOSBase)->segsem);
+    /* The newest one comes first, so this finds the innermost command */
+    ForeachNode(&IDosBase(DOSBase)->running, rc)
+    {
+        if (rc->rc_Process == me)
+        {
+            AddTail((struct List *)&rc->rc_Held, (struct Node *)held);
+            held = NULL;
+            break;
+        }
+    }
+    ReleaseSemaphore(&IDosBase(DOSBase)->segsem);
+
+    /* The creator does not run in a command */
+    FreeVec(held);
+
+    return TRUE;
+}
+
+/* Unload the seglist of a process that ends, or leave it to RunCommand(). */
+void internal_UnLoadProcessSeg(BPTR seglist, struct DosLibrary *DOSBase)
+{
+    struct RunningCommand *rc;
+    struct HeldSegList *held;
+    BOOL unload = TRUE;
+
+    ObtainSemaphore(&IDosBase(DOSBase)->segsem);
+    ForeachNode(&IDosBase(DOSBase)->running, rc)
+    {
+        ForeachNode(&rc->rc_Held, held)
+        {
+            if (held->hs_SegList == seglist)
+            {
+                held->hs_Unload = TRUE;
+                unload = FALSE;
+                break;
+            }
+        }
+        if (!unload)
+            break;
+    }
+    ReleaseSemaphore(&IDosBase(DOSBase)->segsem);
+
+    if (unload)
+        UnLoadSeg(seglist);
+}
+
+static struct RunningCommand *command_begin(struct Process *me, struct DosLibrary *DOSBase)
+{
+    struct RunningCommand *rc = AllocVec(sizeof(struct RunningCommand), MEMF_ANY);
+
+    if (rc)
+    {
+        rc->rc_Process = me;
+        NEWLIST((struct List *)&rc->rc_Held);
+
+        ObtainSemaphore(&IDosBase(DOSBase)->segsem);
+        AddHead((struct List *)&IDosBase(DOSBase)->running, (struct Node *)rc);
+        ReleaseSemaphore(&IDosBase(DOSBase)->segsem);
+    }
+
+    return rc;
+}
+
+static void command_end(struct RunningCommand *rc, struct DosLibrary *DOSBase)
+{
+    struct HeldSegList *held;
+
+    /* From here on the processes unload their seglists themselves */
+    ObtainSemaphore(&IDosBase(DOSBase)->segsem);
+    Remove((struct Node *)rc);
+    ReleaseSemaphore(&IDosBase(DOSBase)->segsem);
+
+    while ((held = (struct HeldSegList *)RemHead((struct List *)&rc->rc_Held)) != NULL)
+    {
+        if (held->hs_Unload)
+            UnLoadSeg(held->hs_SegList);
+        FreeVec(held);
+    }
+
+    FreeVec(rc);
+}
 
 /*****************************************************************************
 
@@ -61,9 +165,12 @@
     BUGS
 
     SEE ALSO
-        SystemTagList()
+        SystemTagList(), CreateNewProc()
 
     INTERNALS
+        A command that detaches itself gives its seglist to a new process,
+        see compiler/startup/detach.c. That process may end before the
+        command has returned, so its seglist is unloaded here in that case.
 
 *****************************************************************************/
 {
@@ -75,6 +182,7 @@
     STRPTR oldargs;
     struct StackSwapStruct sss;
     struct StackSwapArgs args;
+    struct RunningCommand *running;
     UBYTE *stack;
     LONG ret;
 #if !(AROS_FLAVOUR & AROS_FLAVOUR_BINCOMPAT)
@@ -118,6 +226,17 @@
      * (e.g. internal/ROM resident command) - allow execution. */
 #endif
 
+    running = command_begin(me, DOSBase);
+    if (running == NULL)
+    {
+#if !defined(__mc68000__)
+        if (M68KEmuBase)
+            CloseLibrary(M68KEmuBase);
+#endif
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return -1;
+    }
+
     if (M68KEmuBase)
         stack = NULL;
     else
@@ -127,7 +246,11 @@
 
         stack=(UBYTE *)AllocMem(stacksize,MEMF_ANY);
         if(stack==NULL)
+        {
+            command_end(running, DOSBase);
+            SetIoErr(ERROR_NO_FREE_STORE);
             return -1;
+        }
 
         sss.stk_Lower=stack;
         sss.stk_Upper=stack+stacksize;
@@ -172,6 +295,14 @@
 
     me->pr_ReturnAddr = oldReturnAddr;
     me->pr_Arguments  = oldargs;
+
+    {
+        /* The command's secondary result, see below */
+        LONG result2 = IoErr();
+
+        command_end(running, DOSBase);
+        SetIoErr(result2);
+    }
 
     /* Flush the current CLI input stream
      * NOTE: AmigaOS 3.1's C:Execute closes Input(),
