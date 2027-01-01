@@ -350,6 +350,7 @@ VOID DisplayIOError(CONST_STRPTR errormessage, IPTR ioError, ...)
     va_list args;
 
     va_start(args, ioError);
+    buffer[0] = '\0';
     strcat(buffer, _(MSG_WANDERER_ERROR_FILE_OPERATION));
     strcat(buffer, "\n");
     VNewRawDoFmt(errormessage, RAWFMTFUNC_STRING, buffer + strlen(buffer), args);
