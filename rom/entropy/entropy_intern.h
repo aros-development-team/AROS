@@ -55,8 +55,8 @@ struct EntropyBase
 
 /* --- CSPRNG core (entropy_chacha.c) ------------------------------------- */
 
-/* Fold len bytes of seed material into the CSPRNG key (never reduces the
-   existing entropy) and run one diffusion/rekey step. */
+/* Take len bytes of seed material into the CSPRNG key, one key's size at a
+   time, each diffused before the next. */
 void Entropy_CRNG_Reseed(struct EntropyBase *EntropyBase,
                          const UBYTE *seed, ULONG len);
 

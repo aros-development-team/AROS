@@ -7,9 +7,8 @@
     block function (D. J. Bernstein, RFC 8439).  Every generated block also
     overwrites the key with fresh keystream ("fast key erasure"), so output
     already handed out cannot be reconstructed from the current state, giving
-    backtracking resistance.  Reseeding folds new entropy into the key by XOR
-    and then diffuses it, so mixing in seed material can never lower the
-    quality of the state.
+    backtracking resistance.  Reseeding takes new material into the key, a key's
+    size at a time, each diffused before the next.
 */
 
 #include <exec/types.h>
@@ -122,24 +121,41 @@ void Entropy_CRNG_Generate(struct EntropyBase *EntropyBase,
     Entropy_Wipe(block, sizeof(block));
 }
 
-void Entropy_CRNG_Reseed(struct EntropyBase *EntropyBase,
-                         const UBYTE *seed, ULONG len)
+/*
+ * Take data into a 256-bit state, one piece of the state's size at a time,
+ * the state run through the block function after each. A piece cannot cancel
+ * what an earlier one brought, as it could if all were XORed into the state
+ * first: samples a whole state apart are often alike.
+ */
+static void chacha20_absorb(struct EntropyBase *EntropyBase,
+                            UBYTE state[ENTROPY_KEYSZ],
+                            const UBYTE *data, ULONG len)
 {
     UBYTE block[64];
     ULONG i;
 
-    /* XOR-fold the seed into the key: this preserves whatever unpredictability
-       the key already had while adding the new material. */
-    for (i = 0; i < len; i++)
-        EntropyBase->eb_Key[i % ENTROPY_KEYSZ] ^= seed[i];
+    while (len > 0)
+    {
+        ULONG take = (len < ENTROPY_KEYSZ) ? len : ENTROPY_KEYSZ;
 
-    /* Diffuse and rekey so the folded-in bytes are spread across the whole
-       state before any output is produced. */
-    chacha20_block(EntropyBase->eb_Key, EntropyBase->eb_Counter,
-                   EntropyBase->eb_Nonce, block);
-    chacha20_advance(EntropyBase);
-    for (i = 0; i < ENTROPY_KEYSZ; i++)
-        EntropyBase->eb_Key[i] = block[i];
+        for (i = 0; i < take; i++)
+            state[i] ^= data[i];
+
+        chacha20_block(state, EntropyBase->eb_Counter,
+                       EntropyBase->eb_Nonce, block);
+        chacha20_advance(EntropyBase);
+        for (i = 0; i < ENTROPY_KEYSZ; i++)
+            state[i] = block[i];
+
+        data += take;
+        len  -= take;
+    }
 
     Entropy_Wipe(block, sizeof(block));
+}
+
+void Entropy_CRNG_Reseed(struct EntropyBase *EntropyBase,
+                         const UBYTE *seed, ULONG len)
+{
+    chacha20_absorb(EntropyBase, EntropyBase->eb_Key, seed, len);
 }
