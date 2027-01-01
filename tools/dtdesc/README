@@ -41,9 +41,10 @@ unreadable input or input without HUNK_HEADER makes createdtdesc fail.
 The "-c" switch checks a DataType description without writing a descriptor and
 cannot be combined with "-o" or "-m". Check mode rejects unknown keywords,
 malformed Mask or Flags data, Priority values outside -128 through 127,
-and missing required Name/BaseName fields. Check mode accepts at most one of DTF_BINARY,
-DTF_ASCII, DTF_IFF and DTF_MISC. Normal creation keeps its historical
-flag handling and ID semantics. In both modes, lines longer than 255
+and missing required Name/BaseName fields. Check mode accepts at most
+one of DTF_ASCII, DTF_IFF and DTF_MISC. DTF_BINARY may accompany any
+one of them. Normal creation keeps its historical flag handling and
+ID semantics. In both modes, lines longer than 255
 bytes (excluding newline), embedded NUL bytes and stream read errors fail
 before descriptor output.
 When no output-name is given, the name for the Datatype descriptor is taken

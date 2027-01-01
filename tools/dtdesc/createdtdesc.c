@@ -533,7 +533,8 @@ int HandleID(struct DTDesc *TheDTDesc)
 *       Clears dth_Flags, scans the data after Flags= for the supported flag
 *       names, and ORs the corresponding values into dth_Flags. Normal creation
 *       skips other text. Check-only mode requires exact comma-separated flag
-*       names and rejects duplicates or conflicting type names.
+*       names and rejects duplicates or more than one of DTF_ASCII,
+*       DTF_IFF and DTF_MISC. DTF_BINARY may accompany any one of them.
 *
 *   INPUTS
 *       TheDTDesc - Descriptor state whose ReadBuffer contains the input line.
@@ -641,7 +642,7 @@ int HandleFlags(struct DTDesc *TheDTDesc)
    }
    SeenFlags |= (1U << Match);
 
-   if(Match<=3)
+   if((Match>=1) && (Match<=3))
    {
     if(SeenType)
     {
