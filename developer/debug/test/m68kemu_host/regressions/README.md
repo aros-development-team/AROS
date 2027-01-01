@@ -2342,7 +2342,8 @@ A peer opens an equal timer and closes the original while another
 close waits on a copy. The copy must accept a fresh command on the
 surviving open as soon as the waiter collects the abort.
 A copy that lost a child's Process port stays refused after the move.
-The fixture checks that submission leaves the old list untouched.
+The fixture checks that submission leaves the list of its port untouched and
+that the late reply does not go into the freed Process.
 
 With two waiters, the first collects while the other is still in
 `WaitIO()` or `DoIO()`. A full table refuses another copy until the
@@ -2393,9 +2394,14 @@ If the child was stopped after it collected the reply of a `DoIO()`, that
 unread reply, a command in flight, a running `DoIO()` and a running handler
 control still make the request lost. So does an audio request whose write
 message goes to the port of a second child. Both children then end at the
-same time, and the storage of the first one must stay held. While a `DoIO()`
-is inside the device, another task's early `WaitIO()` returns but the request
-cannot be sent again.
+same time, and the storage of the first one must stay held. After each exit no
+native message may name the port of that Process or be on its list. The
+fixture then overwrites the Process and lets the device reply, and the
+overwritten memory must not change. A reply behind 5000 unread messages must
+leave the port as well. A list with a broken link, or with a link back to its
+header, must stay as it is, and a request sent during the exit is lost then too.
+While a `DoIO()` is inside the device, another task's early `WaitIO()` returns
+but the request cannot be sent again.
 
 The fixture's `timer.device` has the private flag that the native one sets
 with a reply. The test fails if `AbortIO()` finds that flag on a node without
@@ -3586,9 +3592,10 @@ request stays allocated. The bridge also refuses submission, waiting,
 polling and Exec-side abort on that binding. The device-vector abort
 keeps its existing check. When the context is freed, its mapping table
 is freed with it. The native request can remain with its reply
-destination still set and any bridge-owned queue still allocated. DOS
-owns the embedded Process port and can reclaim it before a late native
-reply. A native sender can read a wakeup target before its port is
+destination still set and any bridge-owned queue still allocated. That
+destination is then a port behind the request, never the embedded Process
+port. A handler reply on the Process port must move there with its type,
+and one that is on no list must keep its links. A native sender can read a wakeup target before its port is
 disarmed. Native child exit clears its registry slot and
 releases its context reference. The last release can run cleanup.
 A request a child leaves outstanding holds only that child's storage until

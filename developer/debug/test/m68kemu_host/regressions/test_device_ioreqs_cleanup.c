@@ -800,6 +800,16 @@ static void Remove(struct Node *n)
     s->on_reply_queue = FALSE;
     s->waits++; /* include direct collection in the dequeue tally */
 }
+/* Task exit moves a reply to another port. That does not collect it. */
+static void AddTail(struct List *list, struct Node *n)
+{
+    DevReqState *s = req_state((struct IORequest *)n);
+
+    assert(s && !s->on_reply_queue);
+    list_addtail(list, n);
+    s->on_reply_queue = TRUE;
+    s->waits--;
+}
 static void FreeMem(APTR p, size_t sz) { (void)sz; free(p); }
 static BOOL input_handler_command(const struct M68KIoMap *m);
 static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
@@ -1290,20 +1300,27 @@ static void test_input_reply_cleanup(enum InputReplyState scenario, BOOL process
     CHECK(slot->queued == (scenario != INPUT_REPLY_REOPENED) && !m68k_devices_busy(&ctx),
           "only a posted handler reply awaits collection and it does not pin the arena");
 
-    struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
-    struct List before = reply->mp_MsgList;
     if (process_port)
     {
+        const struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
+
         g_cur_task = &owner.pr_Task;
         m68k_ts_drop(&ctx);
-        CHECK(io->io_Message.mn_ReplyPort == reply && node->ln_Type == NT_REPLYMSG &&
-              state->waits == 0 && state->double_removes == 0 &&
-              node->ln_Succ == succ && node->ln_Pred == pred,
-              "task exit leaves the Process port and handler reply untouched");
+        CHECK(list_is_empty(&reply->mp_MsgList) && io->io_Message.mn_ReplyPort != reply &&
+              node->ln_Type == NT_REPLYMSG && state->waits == 0 && state->double_removes == 0,
+              "task exit takes the handler reply off the Process port");
+        reply = io->io_Message.mn_ReplyPort;
+        if (scenario == INPUT_REPLY_LINKED)
+            CHECK(reply->mp_MsgList.lh_Head == node, "the handler reply moves to the request's own port");
+        else
+            CHECK(node->ln_Succ == succ && node->ln_Pred == pred && list_is_empty(&reply->mp_MsgList),
+                  "task exit leaves an unlinked handler reply untouched");
         CHECK(slot->lost_process_port && slot->close_deferred,
               "task exit quarantines the retained Process binding");
     }
 
+    const struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
+    const struct List before = reply->mp_MsgList;
     m68k_devices_cleanup(&ctx);
     CHECK(io_find(&ctx, addr) == slot && slot->native == io && !is_freed(io) &&
           io->io_Message.mn_ReplyPort == reply && !is_freed(reply) && state->closes == 0,

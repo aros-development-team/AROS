@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026, The AROS Development Team. All rights reserved.
+ * Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
  *
  * Behavioural regression test: OpenDevice() clears io_Device and io_Unit to
  * NULL (matching rom/exec/opendevice.c) on every refused or failed open.
@@ -145,6 +145,7 @@ static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const cha
     return 0x00002400u;
 }
 
+static void io_init_request(struct IORequest *io, ULONG size) { io->io_Message.mn_Length = size; }
 static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG mp, BOOL *own)
 {
     (void)ctx; (void)mp;

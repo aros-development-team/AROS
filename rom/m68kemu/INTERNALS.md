@@ -2317,13 +2317,10 @@ task exit skips requests on private queues and requests whose final reply
 port signals another task. On timeout it can disarm a reply port outside
 the Process that signals the departing task. Total cleanup time can be
 longer. Input handler commands can leave a reply type on an unlinked
-message. Automatic cleanup leaves a possible handler reply, its request and
-its destination in place. As before, a handler reply still queued on a 68k
-child's Process port stays there when the child returns to DOS. If DOS
-closes a packet-backed stream during exit, its default packet wait can
-dequeue the handler reply and interpret its node name as a packet pointer.
-`DoPkt()` raises `AN_AsyncPkt` if that pointer differs from the expected
-packet.
+message. Automatic cleanup leaves a possible handler reply and its request in
+place. Only the port of a departing Process is given up, as described below:
+a handler reply that is found on its list moves with its type. DOS could
+otherwise take it for a packet when it closes a stream during exit.
 
 Non-audio `CloseDevice()` polls within a shared 50 one-tick delay bound.
 When `waiting`, `waiters` or `draining` is nonzero at entry, it aborts under the
@@ -2419,10 +2416,17 @@ waiting and Exec-side abort also refuse that binding. The device
 vector can still reach native abort. When the context is freed, its
 mapping table is freed with it. The native request can remain with
 its reply destination still set, and any bridge-owned reply queue for
-it remains allocated. DOS owns the embedded Process port and can
-reclaim it before a late native reply. A lost copy can permanently defer
+it remains allocated. DOS frees the Process with its port, so the request
+must not reply there. Each native request is allocated with room for a port
+behind it. At the end of `m68k_devices_task_end()` `io_leave_port()` makes that
+port, which signals nobody, the reply port under `Disable()` and moves a reply
+that is already on the old list. If a link of that list does not match before
+the reply is found, the message keeps the old port. It does the same for the
+start message of an audio write. The request is marked as lost in every case.
+This covers the second of two Processes whose ports one request uses, and a
+request that a peer sends during the exit. A lost copy can permanently defer
 the last matching open's close and block submissions on that open and its
-other copies. Reassigning a live device's reply destination is unsafe.
+other copies.
 
 A request a child leaves outstanding (a timed-out drain, a binding retained
 on its Process port, or a queued submission task exit leaves in place, such
@@ -2497,7 +2501,8 @@ only if it is still `pending` or from a quick `DoIO()`. The native
 `AbortIO()` of a request that the timer has replied loops until the node
 has the type `NT_REPLYMSG`, and it can run without the program lock after
 another task has collected the reply. If
-the Process port is lost in between, the waiter leaves the reply there.
+the Process port is lost in between, the waiter leaves the reply on the port
+behind the request.
 
 The first collector clears `waiting`. The separate count `waiters` keeps
 the slot, native request and child storage in place until the last
@@ -3564,6 +3569,18 @@ Further limitations visible in the code:
   live reply port before it sends the request again. The old address can
   still lead to the freed native port.
   See [Device I/O Path](#device-io-path).
+- When a Process ends, the requests that still name its port get another reply
+  port. Code that has read the old address before that, and uses it afterwards
+  without the program lock, can still reach the freed Process. This can be a
+  device task, or an interrupt on another processor, in `ReplyMsg()`. The task
+  of `audio.device` also reads the flags of the port before it replies. In this
+  library it can be an `AbortIO()`, or a `BeginIO()` in `clip_begin()` or
+  `io_do_request()`, that runs without the program lock and replies, or a
+  waiter that looks at the port in `io_wait_done()` or `io_wait()`. An
+  interrupt on the same processor cannot. If a link of the old port's message
+  list does not match before the reply is found, the message keeps the old
+  port, whether or not the reply is on that list. The request is still marked
+  as lost.
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
 - `NewCreateTaskA` and `NewAddTask` return NULL. Neither the entry and

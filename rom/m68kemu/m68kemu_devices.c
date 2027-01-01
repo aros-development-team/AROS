@@ -560,6 +560,23 @@ static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG addr, BOO
     return port;
 }
 
+/* Every native request is allocated with room for a port behind it, which
+   lives as long as the request and signals nobody. See io_leave_port(). */
+static void io_init_request(struct IORequest *io, ULONG size)
+{
+    struct MsgPort *port = (struct MsgPort *)((UBYTE *)io + size);
+
+    io->io_Message.mn_Length = size;
+    port->mp_Node.ln_Type = NT_MSGPORT;
+    port->mp_Flags = PA_IGNORE;
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinInit() macro */
+    KrnSpinInit(&port->mp_SpinLock);
+#endif
+    NEWLIST(&port->mp_MsgList);
+}
+
 /* Called with the program lock held. A recursive release would leave
    the lock held, so refuse the marked copy at that depth. Limit the
    polling even at depth one: the Paula call holding the mark can stall. */
@@ -938,9 +955,10 @@ static struct M68KIoMap *io_new_copy(struct M68KEmuContext *ctx, ULONG addr, str
     }
     size = owner->kind == DEV_TIMER ? sizeof(struct timerequest)
          : owner->kind == DEV_CLIPBOARD ? sizeof(struct IOClipReq) : sizeof(struct IOStdReq);
-    io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
+    io = AllocVec(size + sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
     if (!io)
         return NULL;
+    io_init_request(io, size);
     mport = m68k_read32(ctx, addr + IO_REPLYPORT);
     retry = mport && !m68k_in_mem(ctx, mport, 34);
     port = io_reply_port(ctx, retry ? 0 : mport, &own);
@@ -950,7 +968,6 @@ static struct M68KIoMap *io_new_copy(struct M68KEmuContext *ctx, ULONG addr, str
         return NULL;
     }
     io->io_Message.mn_ReplyPort = port;
-    io->io_Message.mn_Length = size;
     io->io_Device = owner->native->io_Device;
     io->io_Unit = owner->native->io_Unit;
     /* Keep the old result and reply intact until both allocations succeed. */
@@ -1137,9 +1154,10 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             return NULL;
     }
     struct M68KIoMap fresh = {0};
-    fresh.native = AllocVec(sizeof(struct IOAudio), MEMF_PUBLIC | MEMF_CLEAR);
+    fresh.native = AllocVec(sizeof(struct IOAudio) + sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
     if (!fresh.native)
         return NULL;
+    io_init_request(fresh.native, sizeof(struct IOAudio));
     fresh.m68k = addr;
     if (!audio_copy_reply_port(ctx, &fresh))
     {
@@ -1162,7 +1180,6 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
     m->kind = DEV_AUDIO;
     m->audio_owner = owner;
     m->native->io_Device = owner->native->io_Device;
-    m->native->io_Message.mn_Length = sizeof(struct IOAudio);
     return m;
 }
 
@@ -1668,12 +1685,13 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
         }
     }
 
-    io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
+    io = AllocVec(size + sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
     if (!io)
     {
         err = IOERR_OPENFAIL;
         goto fail;
     }
+    io_init_request(io, size);
 
     /* A program may store mn_ReplyPort only after the device is open: the
        field can still hold whatever was in that memory before. A value that
@@ -1691,7 +1709,6 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
     if (!own)
         io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
     io->io_Message.mn_ReplyPort = port;
-    io->io_Message.mn_Length = size;
     slot->m68k = mio;
     slot->native = io;
     slot->kind = kind;
@@ -1817,9 +1834,9 @@ static void io_wait_done(struct M68KIoMap *m, ULONG addr, struct IORequest *io)
     while (m->m68k == addr && m->native == io && !CheckIO(io))
     {
         /* A Process can end and take the port away after that test. Without
-           a port no signal comes. */
+           a port, or on one that signals nobody, no signal comes. */
         const struct MsgPort *port = io->io_Message.mn_ReplyPort;
-        if (port)
+        if (port && (port->mp_Flags & PF_ACTION) == PA_SIGNAL)
             Wait(1UL << port->mp_SigBit);
         else
             Delay(1);
@@ -2288,6 +2305,57 @@ static void io_task_end_tag(struct M68KIoMap *m, struct Task *task, BOOL hold)
         m->submitter = NULL;
 }
 
+/* DOS frees a Process with its port, and a device can still reply later.
+   Let the reply go to the port behind the request. One that is already on
+   the old port moves with its type. A handler reply can be unlinked with
+   the same type, so look for it on the list. Nodes whose links match all
+   the way from the head can form a cycle only through the header, and a
+   NULL lh_Tail excludes that, so the walk ends. If a link does not match
+   first, the list is damaged: leave the message and its port as they are.
+   TRUE if the message named the old port. */
+static BOOL io_leave_port(const struct IORequest *io, struct Message *msg, struct MsgPort *old)
+{
+    struct MsgPort *port = (struct MsgPort *)((UBYTE *)io + io->io_Message.mn_Length);
+
+    if (!old || msg->mn_ReplyPort != old)
+        return FALSE;
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;
+#endif
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinLock(&old->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    struct List *list = &old->mp_MsgList;
+    struct Node *pred = (struct Node *)&list->lh_Head, *n = list->lh_Head;
+    BOOL sound = !list->lh_Tail;
+    while (sound && n != (struct Node *)&list->lh_Tail)
+    {
+        sound = n && n->ln_Pred == pred && n->ln_Succ && n->ln_Succ->ln_Pred == n;
+        if (!sound || n == &msg->mn_Node)
+            break;
+        pred = n;
+        n = n->ln_Succ;
+    }
+    if (sound)
+    {
+        if (n == &msg->mn_Node)
+        {
+            Remove(n);
+            AddTail(&port->mp_MsgList, n);
+        }
+        msg->mn_ReplyPort = port;
+    }
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+    KrnSpinUnLock(&old->mp_SpinLock);
+#endif
+    Enable();
+    return TRUE;
+}
+
 static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *m,
                                   struct Task *task, struct MsgPort *proc_port,
                                   BOOL keep_input, BOOL hold)
@@ -2343,8 +2411,8 @@ static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *
     }
     if (m->native == io && m->m68k == addr)
     {
-        /* Do not dereference the embedded port through this slot after DOS
-           removes the Process. Native I/O keeps its storage. */
+        /* The port goes with the Process. The native request stays, and
+           m68k_devices_task_end() gives it another one. */
         m->lost_process_port = TRUE;
         m->close_deferred = TRUE;
         io_task_end_tag(m, task, hold);
@@ -2393,6 +2461,22 @@ void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
         if (!io_drain_bounded(ctx, m, task, proc_port, TRUE, NULL) &&
             m->native == io && m->m68k == addr)
             io_task_end_tag(m, task, hold);
+    }
+    /* The lock stays held from here. Besides the requests that are lost, a
+       second Process's audio request can name this port, and a peer can have
+       sent one again during a drain. */
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+        struct IORequest *io = m->native;
+
+        if (!io)
+            continue;
+        BOOL named = io_leave_port(io, &io->io_Message, proc_port);
+        if (m->kind == DEV_AUDIO)
+            named |= io_leave_port(io, &((struct IOAudio *)io)->ioa_WriteMsg, proc_port);
+        if (named)
+            m->lost_process_port = m->close_deferred = TRUE;
     }
     /* Only a child takes a hold, and m68k_devices_take_hold() clears its
        address then. Another task must not leave its address behind: a later
