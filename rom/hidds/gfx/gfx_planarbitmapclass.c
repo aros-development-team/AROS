@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Gfx Hidd planar bitmap class implementation.
 */
@@ -117,7 +117,7 @@ OOP_Object *PBM__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg)
     struct Library *UtilityBase = CSD(cl)->cs_UtilityBase;
     struct Library *OOPBase = CSD(cl)->cs_OOPBase;
     IPTR height, bytesperrow;
-    UBYTE depth;
+    IPTR depth;
     IPTR displayable = FALSE;
     BOOL interleaved;
     BOOL ok = FALSE;
@@ -173,6 +173,17 @@ OOP_Object *PBM__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *msg)
 
     /* By default we create 1-plane bitmap */
     depth = GetTagData(aHidd_BitMap_Depth, 1, msg->attrList);
+
+    /* struct BitMap has room for 8 plane pointers */
+    if (depth > 8)
+    {
+        OOP_MethodID dispose_mid = OOP_GetMethodID(IID_Root, moRoot_Dispose);
+
+        D(bug("[PlanarBM] %s: depth %lu is more than 8 planes\n",
+              __func__, (unsigned long)depth));
+        OOP_CoerceMethod(cl, o, (OOP_Msg)&dispose_mid);
+        return NULL;
+    }
     interleaved = GetTagData(aHidd_PlanarBM_Interleaved, FALSE,
                              msg->attrList);
 
