@@ -31,6 +31,7 @@ static BOOL   WB_BuildArguments(struct WBStartup *startup, BPTR lock, CONST_STRP
 static BOOL   HandleDrawer(STRPTR name, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleTool(STRPTR name, LONG isDefaultIcon, struct DiskObject *icon, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *icon, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
+static BPTR   GetSearchPath(struct WorkbenchBase *WorkbenchBase);
 
 /*****************************************************************************
 
@@ -54,6 +55,10 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
     RESULT
 
     NOTES
+        A program or default tool that is given without a path is looked up
+        in the current directory, then in the command path of the caller. A
+        caller without a CLI has no command path. For such a caller the
+        search path of Workbench is used.
 
     EXAMPLE
 
@@ -127,8 +132,8 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
 
             if (strpbrk(name, "/:") == NULL)
             {
-                struct CommandLineInterface *cli = Cli();
-                if (cli != NULL)
+                BPTR searchpath = GetSearchPath(WorkbenchBase);
+                if (searchpath != BNULL)
                 {
                     BPTR *paths;          /* Path list */
                     BOOL  running = TRUE;
@@ -136,7 +141,7 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
                     /* Iterate over all paths in the path list */
                     for
                     (
-                        paths = (BPTR *) BADDR(cli->cli_CommandDir);
+                        paths = (BPTR *) BADDR(searchpath);
                         running == TRUE && paths != NULL;
                         paths = (BPTR *) BADDR(paths[0]) /* next path */
                     )
@@ -739,6 +744,20 @@ static BOOL HandleTool
 
 /****************************************************************************/
 
+/*
+    The directories to search for a program without a path: the command path of
+    the caller, or the search path of Workbench if the caller has no CLI. The
+    list belongs to its owner and must not be freed.
+*/
+static BPTR GetSearchPath(struct WorkbenchBase *WorkbenchBase)
+{
+    struct CommandLineInterface *cli = Cli();
+
+    return cli != NULL ? cli->cli_CommandDir : WorkbenchBase->wb_SearchPath;
+}
+
+/****************************************************************************/
+
 static BOOL HandleProject
 (
     STRPTR name, LONG isDefaultIcon, struct DiskObject *icon,
@@ -836,8 +855,8 @@ static BOOL HandleProject
 
                 if (!found && strpbrk(icon->do_DefaultTool, "/:") == NULL) /* relative path */
                 {
-                    struct CommandLineInterface *cli = Cli();
-                    if (cli != NULL)
+                    BPTR searchpath = GetSearchPath(WorkbenchBase);
+                    if (searchpath != BNULL)
                     {
                         BPTR *paths;          /* Path list */
                         BOOL  running = TRUE;
@@ -845,7 +864,7 @@ static BOOL HandleProject
                         /* Iterate over all paths in the path list */
                         for
                         (
-                            paths = (BPTR *) BADDR(cli->cli_CommandDir);
+                            paths = (BPTR *) BADDR(searchpath);
                             running == TRUE && paths != NULL;
                             paths = (BPTR *) BADDR(paths[0]) /* next path */
                         )
