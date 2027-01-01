@@ -168,6 +168,47 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
 
 /****************************************************************************/
 
+/*
+    Append a name in quotes, or only count the characters if 'dest' is NULL.
+
+    '*' is the escape character inside quotes, and the Shell expands variables
+    and embedded commands there too. A name must reach the program unchanged,
+    so escape all these characters. ReadItem(), ReadArgs() and the C startup
+    code remove the '*' again.
+*/
+static ULONG CLI_AppendQuoted(STRPTR dest, CONST_STRPTR name)
+{
+    ULONG length = 0;
+
+#define PUT(c) do { if (dest != NULL) dest[length] = (c); length++; } while (0)
+    PUT('"');
+    for (; *name != '\0'; name++)
+    {
+        switch (*name)
+        {
+            case '\n':
+                PUT('*');
+                PUT('N');
+                break;
+
+            case '*':
+            case '"':
+            case '$':
+            case '`':
+                PUT('*');
+                /* fall through */
+
+            default:
+                PUT(*name);
+                break;
+        }
+    }
+    PUT('"');
+#undef PUT
+
+    return length;
+}
+
 static STRPTR CLI_BuildCommandLine
 (
     CONST_STRPTR command, struct TagItem *tags,
@@ -178,7 +219,8 @@ static STRPTR CLI_BuildCommandLine
     struct TagItem *tag      = NULL;
     BPTR            lastLock = BNULL;
     STRPTR          buffer   = NULL;
-    ULONG           length   = strlen(command) + 3 /* NULL + 2 '"' */;
+    STRPTR          end      = NULL;
+    ULONG           length   = CLI_AppendQuoted(NULL, command) + 1 /* NULL */;
 
     /*-- Calculate length of resulting string ------------------------------*/
     while ((tag = NextTagItem(&tstate)) != NULL)
@@ -199,7 +241,7 @@ static STRPTR CLI_BuildCommandLine
                         STRPTR path = AllocateNameFromLock(lock);
                         if (path != NULL)
                         {
-                            length += 3 /* space + 2 '"' */ + strlen(path);
+                            length += 1 /* space */ + CLI_AppendQuoted(NULL, path);
                             FreeVec(path);
                         }
 
@@ -217,12 +259,8 @@ static STRPTR CLI_BuildCommandLine
 
     if (buffer != NULL)
     {
-        buffer[0] = '\0';
-
         /*-- Build command line --------------------------------------------*/
-        strcat(buffer, "\"");
-        strcat(buffer, command);
-        strcat(buffer, "\"");
+        end = buffer + CLI_AppendQuoted(buffer, command);
 
         tstate = tags; lastLock = BNULL;
         while ((tag = NextTagItem(&tstate)) != NULL )
@@ -243,9 +281,8 @@ static STRPTR CLI_BuildCommandLine
                             STRPTR path = AllocateNameFromLock(lock);
                             if (path != NULL)
                             {
-                                strcat(buffer, " \"");
-                                strcat(buffer, path);
-                                strcat(buffer, "\"");
+                                *end++ = ' ';
+                                end += CLI_AppendQuoted(end, path);
                                 FreeVec(path);
                             }
 
@@ -257,6 +294,8 @@ static STRPTR CLI_BuildCommandLine
                     break;
             }
         }
+
+        *end = '\0';
     }
     else
     {
