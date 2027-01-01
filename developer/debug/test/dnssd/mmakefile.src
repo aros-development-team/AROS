@@ -5,8 +5,10 @@ include $(SRCDIR)/config/aros.cfg
 USER_CFLAGS := $(CFLAGS_GNU99) -Wall -Wextra -Werror
 USER_INCLUDES := -I$(SRCDIR)/workbench/network/mdns
 
-#MM- test : test-dnssd-model test-dnssd-ipc test-dnssd-link test-dnssd-link-aros test-dnssd-reg
-#MM- test-quick : test-dnssd-model test-dnssd-ipc test-dnssd-link test-dnssd-link-aros test-dnssd-reg
+#MM- test : test-dnssd-model test-dnssd-ipc test-dnssd-link test-dnssd-link-aros test-dnssd-reg \
+#MM      test-dnssd-text
+#MM- test-quick : test-dnssd-model test-dnssd-ipc test-dnssd-link test-dnssd-link-aros test-dnssd-reg \
+#MM      test-dnssd-text
 #MM test-dnssd-model : includes linklibs
 #MM test-dnssd-model-quick : test-dnssd-model
 #MM test-dnssd-ipc : includes linklibs
@@ -17,6 +19,8 @@ USER_INCLUDES := -I$(SRCDIR)/workbench/network/mdns
 #MM test-dnssd-link-aros-quick : test-dnssd-link-aros
 #MM test-dnssd-reg : includes linklibs
 #MM test-dnssd-reg-quick : test-dnssd-reg
+#MM test-dnssd-text : includes linklibs workbench-network-mdns-dnssd-includes
+#MM test-dnssd-text-quick : test-dnssd-text
 
 %build_prog mmake=test-dnssd-model \
     progname=dnssdmodeltest \
@@ -43,6 +47,11 @@ USER_INCLUDES := -I$(SRCDIR)/workbench/network/mdns
 %build_prog mmake=test-dnssd-reg \
     progname=dnssdregtest \
     files="dnssd_reg_test $(SRCDIR)/workbench/network/mdns/dnssd_reg" \
+    targetdir=$(AROS_TESTS)/dnssd
+
+%build_prog mmake=test-dnssd-text \
+    progname=dnssdtexttest \
+    files="dnssd_text_test" \
     targetdir=$(AROS_TESTS)/dnssd
 
 %common

@@ -112,6 +112,9 @@ free_session(struct DNSSDSession *ds)
         DeleteMsgPort(ds->ds_ClosePort);
     }
     FreeVec(ds->ds_Close);
+    FreeVec(ds->ds_Raw);
+    FreeVec(ds->ds_Scratch);
+    FreeVec(ds->ds_Addresses);
     FreeVec(ds);
 }
 
@@ -213,10 +216,10 @@ host_addresses(struct TagItem *tags, struct DNSSDAddress *addresses)
 }
 
 /* An operation of session from msg (NULL: rc says why it was not made),
- * which names it and is freed here; the tags every one takes. */
+ * which names it and is freed here, on link (0: every one). */
 static LONG
 start(struct DNSSDSession *session, struct DNSSDIPCMsg *msg, LONG rc,
-    struct TagItem *tags, DNSSDOperationRef *operation)
+    ULONG link, DNSSDOperationRef *operation)
 {
     struct DNSSDOperation *op;
     ULONG id;
@@ -229,7 +232,7 @@ start(struct DNSSDSession *session, struct DNSSDIPCMsg *msg, LONG rc,
         FreeVec(msg);
         return DNSSD_ERR_NOMEM;
     }
-    msg->dm_Request.interface_index = GetTagData(DNSSD_Interface, 0, tags);
+    msg->dm_Request.interface_index = link;
     rc = dnssdSend(msg);
     id = msg->dm_Request.operation;
     FreeVec(msg);
@@ -283,6 +286,292 @@ instance_part(CONST_STRPTR instance, struct dnssd_ipc_parts *parts)
     parts->instance = (const UBYTE *)instance;
     parts->instance_size = length;
     return DNSSD_OK;
+}
+
+/* A browse of session: type and domain as text, subtype a label or NULL,
+ * on link (0: every one). */
+static LONG
+browse(struct DNSSDSession *session, CONST_STRPTR type, CONST_STRPTR domain,
+    CONST_STRPTR sub, ULONG link, DNSSDOperationRef *operation)
+{
+    struct dnssd_ipc_parts parts;
+    struct DNSSDIPCMsg *msg;
+    UBYTE typeWire[256], domainWire[256], subtype[64];
+    LONG rc;
+
+    memset(&parts, 0, sizeof(parts));
+    rc = service_parts(type, domain, typeWire, domainWire, &parts);
+    if (rc != DNSSD_OK) {
+        return rc;
+    }
+    if (sub != NULL) {
+        LONG length = label_to_wire(sub, subtype, 0);
+
+        if (length < 0) {
+            return DNSSD_ERR_BADNAME;
+        }
+        parts.subtypes = subtype;
+        parts.subtypes_size = (ULONG)length;
+    }
+    msg = dnssdNewMsg(DNSSD_IPC_BROWSE, &parts, session, &rc);
+    return start(session, msg, rc, link, operation);
+}
+
+/* A resolve of session; timeout seconds, 0 until it is cancelled. */
+static LONG
+resolve(struct DNSSDSession *session, CONST_STRPTR instance, CONST_STRPTR type,
+    CONST_STRPTR domain, ULONG link, ULONG timeout, DNSSDOperationRef *operation)
+{
+    struct dnssd_ipc_parts parts;
+    struct DNSSDIPCMsg *msg;
+    UBYTE typeWire[256], domainWire[256];
+    LONG rc;
+
+    memset(&parts, 0, sizeof(parts));
+    if ((rc = instance_part(instance, &parts)) != DNSSD_OK ||
+        (rc = service_parts(type, domain, typeWire, domainWire, &parts)) != DNSSD_OK) {
+        return rc;
+    }
+    msg = dnssdNewMsg(DNSSD_IPC_RESOLVE, &parts, session, &rc);
+    if (msg != NULL) {
+        msg->dm_Request.timeout = timeout;
+        if (timeout == 0) {
+            msg->dm_Request.flags = DNSSD_IPC_FLAG_UNTIL_CANCELLED;
+        }
+    }
+    return start(session, msg, rc, link, operation);
+}
+
+/* An operation of a find, marked as the find's. */
+static LONG
+inner(struct DNSSDFind *df, LONG rc, struct DNSSDOperation **op)
+{
+    if (rc == DNSSD_OK) {
+        (*op)->do_Kind = DNSSD_OP_INNER;
+        (*op)->do_Find = df;
+    }
+    return rc;
+}
+
+LONG
+dnssdBrowseInner(struct DNSSDFind *df, struct DNSSDOperation **op)
+{
+    return inner(df, browse(df->df_Session, (CONST_STRPTR)df->df_Type,
+        (CONST_STRPTR)df->df_Domain,
+        df->df_Subtype[0] != '\0' ? (CONST_STRPTR)df->df_Subtype : NULL,
+        df->df_Interface, op), op);
+}
+
+LONG
+dnssdResolveInner(struct DNSSDFind *df, const char *instance, ULONG link,
+    ULONG timeout, struct DNSSDOperation **op)
+{
+    return inner(df, resolve(df->df_Session, (CONST_STRPTR)instance,
+        (CONST_STRPTR)df->df_Type, (CONST_STRPTR)df->df_Domain, link, timeout,
+        op), op);
+}
+
+/* Ends an operation of a find; events of it still queued are dropped
+ * as they are read (live()). */
+void
+dnssdCancelInner(struct DNSSDOperation *op)
+{
+    struct DNSSDSession *ds = op->do_Session;
+    struct DNSSDIPCMsg *msg;
+    LONG rc;
+
+    msg = dnssdNewMsg(DNSSD_IPC_CANCEL, NULL, ds, &rc);
+    if (msg != NULL) {
+        msg->dm_Request.operation = op->do_ID;
+        dnssdSend(msg);
+        FreeVec(msg);
+    }
+    Remove((struct Node *)op);
+    FreeVec(op);
+}
+
+/* Is an event's operation one of the session's still? A cancelled one's
+ * events, queued before the cancel, are never read (LOST is the session's,
+ * of no operation). */
+static BOOL
+live(const struct DNSSDSession *ds, const struct DNSSDEvent *e)
+{
+    const struct DNSSDOperation *op;
+
+    if (e->de_Kind == DNSSD_EVENT_LOST) {
+        return TRUE;
+    }
+    for (op = (const struct DNSSDOperation *)ds->ds_Operations.mlh_Head;
+         op->do_Node.mln_Succ != NULL;
+         op = (const struct DNSSDOperation *)op->do_Node.mln_Succ) {
+        if (op->do_ID == e->de_Operation) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Has the session operations of the caller's own other than finds? */
+static BOOL
+has_plain(const struct DNSSDSession *ds)
+{
+    const struct DNSSDOperation *op;
+
+    for (op = (const struct DNSSDOperation *)ds->ds_Operations.mlh_Head;
+         op->do_Node.mln_Succ != NULL;
+         op = (const struct DNSSDOperation *)op->do_Node.mln_Succ) {
+        if (op->do_Kind == DNSSD_OP_PLAIN) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL
+has_finds(const struct DNSSDSession *ds)
+{
+    const struct DNSSDOperation *op;
+
+    for (op = (const struct DNSSDOperation *)ds->ds_Operations.mlh_Head;
+         op->do_Node.mln_Succ != NULL;
+         op = (const struct DNSSDOperation *)op->do_Node.mln_Succ) {
+        if (op->do_Kind == DNSSD_OP_FIND) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/*
+ * One event from mdnsd into event (*size bytes), as DNSSD_ReadEvent()
+ * gives it without finds.
+ */
+static LONG
+read_raw(struct DNSSDSession *session, struct DNSSDEvent *event, ULONG *size)
+{
+    struct dnssd_ipc_parts parts;
+    struct DNSSDIPCMsg *msg;
+    ULONG room;
+    LONG rc;
+
+    /* mdnsd writes the event into the request's block, then it is copied
+     * out. The room is never more than the caller has: an event that does
+     * not fit stays mdnsd's, and the reply says its size (a caller with no
+     * buffer asks just that) */
+    room = event != NULL ? (*size & ~3UL) : 0;
+    if (room > DNSSD_IPC_MAX_SIZE - 512) {
+        room = DNSSD_IPC_MAX_SIZE - 512;
+    }
+    memset(&parts, 0, sizeof(parts));
+    parts.reply_room = room != 0 ? room : 4;
+    msg = dnssdNewMsg(DNSSD_IPC_READ, &parts, session, &rc);
+    if (msg == NULL) {
+        return rc;
+    }
+    /* lent again only if mdnsd finds nothing to read */
+    if (notify_back(session)) {
+        msg->dm_Notify = &session->ds_Notify;
+    }
+    /* mdnsd marks the notification lent when it keeps it */
+    rc = dnssdSend(msg);
+    if (rc == DNSSD_OK) {
+        CopyMem((UBYTE *)&msg->dm_Request + msg->dm_Request.reply.offset, event,
+            msg->dm_Request.reply.size);
+    }
+    if (rc == DNSSD_OK || rc == DNSSD_ERR_TOOSMALL) {
+        *size = msg->dm_Request.reply.size;
+    }
+    FreeVec(msg);
+    return rc;
+}
+
+/* The event read into ds_Raw, for the caller: kept there while it does not
+ * fit. */
+static LONG
+give_raw(struct DNSSDSession *ds, struct DNSSDEvent *event, ULONG *size)
+{
+    const struct DNSSDEvent *raw = (const struct DNSSDEvent *)ds->ds_Raw;
+
+    if (event == NULL || *size < raw->de_Size) {
+        *size = raw->de_Size;
+        ds->ds_Pending = TRUE;
+        return DNSSD_ERR_TOOSMALL;
+    }
+    CopyMem((APTR)raw, event, raw->de_Size);
+    *size = raw->de_Size;
+    ds->ds_Pending = FALSE;
+    return DNSSD_OK;
+}
+
+/* The session's next event when it has finds: theirs are taken, what they
+ * have to tell comes first, and what is the caller's is given as it is. */
+static LONG
+read_with_finds(struct DNSSDSession *ds, struct DNSSDEvent *event, ULONG *size)
+{
+    for (;;) {
+        ULONG got;
+        LONG rc;
+
+        if (ds->ds_Pending) {
+            return give_raw(ds, event, size);
+        }
+        if ((rc = dnssdFindNext(ds, event, size)) != DNSSD_ERR_EMPTY) {
+            return rc;
+        }
+        if (ds->ds_Raw == NULL) {
+            ds->ds_RawSize = sizeof(struct DNSSDEvent) + 2048;
+            if ((ds->ds_Raw = AllocVec(ds->ds_RawSize, MEMF_ANY)) == NULL) {
+                ds->ds_RawSize = 0;
+                return DNSSD_ERR_NOMEM;
+            }
+        }
+        got = ds->ds_RawSize;
+        rc = read_raw(ds, (struct DNSSDEvent *)ds->ds_Raw, &got);
+        if (rc == DNSSD_ERR_TOOSMALL) {
+            /* a larger event (a TXT of up to 8900 bytes): a larger buffer */
+            UBYTE *bigger = AllocVec((got + 3) & ~3UL, MEMF_ANY);
+
+            if (bigger == NULL) {
+                return DNSSD_ERR_NOMEM;
+            }
+            FreeVec(ds->ds_Raw);
+            ds->ds_Raw = bigger;
+            ds->ds_RawSize = (got + 3) & ~3UL;
+            continue;
+        }
+        if (rc == DNSSD_ERR_EMPTY) {
+            /* read to the end: a browse begun again has found what it
+             * will; what it did not is told gone now */
+            dnssdFindSettled(ds);
+            return dnssdFindNext(ds, event, size);
+        }
+        if (rc == DNSSD_ERR_STALE || rc == DNSSD_ERR_NOENGINE) {
+            /* mdnsd ended: what was told reachable is told gone, then the
+             * end */
+            LONG told;
+
+            dnssdFindEnded(ds);
+            told = dnssdFindNext(ds, event, size);
+            return told != DNSSD_ERR_EMPTY ? told : rc;
+        }
+        if (rc != DNSSD_OK) {
+            return rc;
+        }
+        if (((struct DNSSDEvent *)ds->ds_Raw)->de_Kind == DNSSD_EVENT_LOST) {
+            /* the finds begin their browses again (dnssdFindLost); the
+             * caller is told only of what it began itself */
+            dnssdFindLost(ds);
+            if (has_plain(ds)) {
+                return give_raw(ds, event, size);
+            }
+            continue;
+        }
+        if (!live(ds, (const struct DNSSDEvent *)ds->ds_Raw) ||
+            dnssdFindTake(ds, (const struct DNSSDEvent *)ds->ds_Raw)) {
+            continue;
+        }
+        return give_raw(ds, event, size);
+    }
 }
 
 /*****************************************************************************
@@ -412,6 +701,9 @@ instance_part(CONST_STRPTR instance, struct dnssd_ipc_parts *parts)
     notify_back(session);
     while ((op = (struct DNSSDOperation *)RemHead(
             (struct List *)&session->ds_Operations)) != NULL) {
+        if (op->do_Kind == DNSSD_OP_FIND) {
+            dnssdFindFree(op->do_Find, FALSE);
+        }
         FreeVec(op);
     }
     free_session(session);
@@ -438,50 +730,37 @@ instance_part(CONST_STRPTR instance, struct dnssd_ipc_parts *parts)
         it needs. With none left the call says DNSSD_ERR_EMPTY, and the
         session's port is told when the next one comes.
 
+        A find's operations (DNSSD_FindA()) are taken here: its events are
+        made from them. Before DNSSD_ERR_STALE or DNSSD_ERR_NOENGINE the
+        session's finds tell every instance they told reachable as gone.
+
     RESULT
         DNSSD_OK, DNSSD_ERR_EMPTY, DNSSD_ERR_TOOSMALL, DNSSD_ERR_STALE (mdnsd
-        restarted: the session is no more) or DNSSD_ERR_NOENGINE.
+        restarted: the session is no more), DNSSD_ERR_NOENGINE or
+        DNSSD_ERR_NOMEM.
 
 *****************************************************************************/
 {
     AROS_LIBFUNC_INIT
-    struct dnssd_ipc_parts parts;
-    struct DNSSDIPCMsg *msg;
-    ULONG room;
-    LONG rc;
-
     if (session == NULL || size == NULL) {
         return DNSSD_ERR_BADPARAM;
     }
-    /* mdnsd writes the event into the request's block, then it is copied
-     * out. The room is never more than the caller has: an event that does
-     * not fit stays mdnsd's, and the reply says its size (a caller with no
-     * buffer asks just that) */
-    room = event != NULL ? (*size & ~3UL) : 0;
-    if (room > DNSSD_IPC_MAX_SIZE - 512) {
-        room = DNSSD_IPC_MAX_SIZE - 512;
+    /* without finds, straight from mdnsd into the caller's buffer - but
+     * never an event of a find's operation, cancelled before its events
+     * were read */
+    if (!has_finds(session) && !session->ds_Pending) {
+        for (;;) {
+            ULONG given = *size;
+            LONG rc = read_raw(session, event, &given);
+
+            if (rc == DNSSD_OK && !live(session, event)) {
+                continue;
+            }
+            *size = given;
+            return rc;
+        }
     }
-    memset(&parts, 0, sizeof(parts));
-    parts.reply_room = room != 0 ? room : 4;
-    msg = dnssdNewMsg(DNSSD_IPC_READ, &parts, session, &rc);
-    if (msg == NULL) {
-        return rc;
-    }
-    /* lent again only if mdnsd finds nothing to read */
-    if (notify_back(session)) {
-        msg->dm_Notify = &session->ds_Notify;
-    }
-    /* mdnsd marks the notification lent when it keeps it */
-    rc = dnssdSend(msg);
-    if (rc == DNSSD_OK) {
-        CopyMem((UBYTE *)&msg->dm_Request + msg->dm_Request.reply.offset, event,
-            msg->dm_Request.reply.size);
-    }
-    if (rc == DNSSD_OK || rc == DNSSD_ERR_TOOSMALL) {
-        *size = msg->dm_Request.reply.size;
-    }
-    FreeVec(msg);
-    return rc;
+    return read_with_finds(session, event, size);
     AROS_LIBFUNC_EXIT
 }
 
@@ -497,10 +776,10 @@ instance_part(CONST_STRPTR instance, struct dnssd_ipc_parts *parts)
         struct DNSSDIntern *, DNSSDBase, 8, DNSSD)
 
 /*  FUNCTION
-        Ends the operation, if it has not ended, and frees its handle.
-        Events of it already queued may still be read; none comes after.
-        Every operation's handle is freed this way, ended or not (or by
-        DNSSD_CloseSession()).
+        Ends the operation, if it has not ended, and frees its handle. No
+        event of it is read afterwards, not even one mdnsd queued before
+        the cancel. Every operation's handle is freed this way, ended or
+        not (or by DNSSD_CloseSession()).
 
 *****************************************************************************/
 {
@@ -510,6 +789,13 @@ instance_part(CONST_STRPTR instance, struct dnssd_ipc_parts *parts)
 
     if (operation == NULL) {
         return DNSSD_ERR_BADPARAM;
+    }
+    if (operation->do_Kind == DNSSD_OP_FIND) {
+        /* its browse and resolves end; what it had to tell is not told */
+        dnssdFindFree(operation->do_Find, TRUE);
+        Remove((struct Node *)operation);
+        FreeVec(operation);
+        return DNSSD_OK;
     }
     msg = dnssdNewMsg(DNSSD_IPC_CANCEL, NULL, operation->do_Session, &rc);
     if (msg != NULL) {
@@ -579,7 +865,7 @@ instance_part(CONST_STRPTR instance, struct dnssd_ipc_parts *parts)
         msg->dm_Request.family = GetTagData(DNSSD_Family, DNSSD_FAMILY_ANY, tags);
         msg->dm_Request.timeout = timeout;
     }
-    return start(session, msg, rc, tags, operation);
+    return start(session, msg, rc, GetTagData(DNSSD_Interface, 0, tags), operation);
     AROS_LIBFUNC_EXIT
 }
 
@@ -838,33 +1124,14 @@ out:
 *****************************************************************************/
 {
     AROS_LIBFUNC_INIT
-    struct dnssd_ipc_parts parts;
-    struct DNSSDIPCMsg *msg;
-    UBYTE typeWire[256], domainWire[256], subtype[64];
-    CONST_STRPTR sub = (CONST_STRPTR)GetTagData(DNSSD_Subtype, 0, tags);
-    LONG rc;
-
     if (session == NULL || type == NULL || operation == NULL) {
         return DNSSD_ERR_BADPARAM;
     }
     *operation = NULL;
-    memset(&parts, 0, sizeof(parts));
-    rc = service_parts(type, (CONST_STRPTR)GetTagData(DNSSD_Domain, (IPTR)"local", tags),
-        typeWire, domainWire, &parts);
-    if (rc != DNSSD_OK) {
-        return rc;
-    }
-    if (sub != NULL) {
-        LONG length = label_to_wire(sub, subtype, 0);
-
-        if (length < 0) {
-            return DNSSD_ERR_BADNAME;
-        }
-        parts.subtypes = subtype;
-        parts.subtypes_size = (ULONG)length;
-    }
-    msg = dnssdNewMsg(DNSSD_IPC_BROWSE, &parts, session, &rc);
-    return start(session, msg, rc, tags, operation);
+    return browse(session, type,
+        (CONST_STRPTR)GetTagData(DNSSD_Domain, (IPTR)"local", tags),
+        (CONST_STRPTR)GetTagData(DNSSD_Subtype, 0, tags),
+        GetTagData(DNSSD_Interface, 0, tags), operation);
     AROS_LIBFUNC_EXIT
 }
 
@@ -901,32 +1168,16 @@ out:
 *****************************************************************************/
 {
     AROS_LIBFUNC_INIT
-    struct dnssd_ipc_parts parts;
-    struct DNSSDIPCMsg *msg;
-    UBYTE typeWire[256], domainWire[256];
     ULONG timeout = GetTagData(DNSSD_Timeout, 5, tags);
-    LONG rc;
 
     if (session == NULL || instance == NULL || type == NULL ||
         operation == NULL || timeout > 60) {
         return DNSSD_ERR_BADPARAM;
     }
     *operation = NULL;
-    memset(&parts, 0, sizeof(parts));
-    if ((rc = instance_part(instance, &parts)) != DNSSD_OK ||
-        (rc = service_parts(type,
-            (CONST_STRPTR)GetTagData(DNSSD_Domain, (IPTR)"local", tags),
-            typeWire, domainWire, &parts)) != DNSSD_OK) {
-        return rc;
-    }
-    msg = dnssdNewMsg(DNSSD_IPC_RESOLVE, &parts, session, &rc);
-    if (msg != NULL) {
-        msg->dm_Request.timeout = timeout;
-        if (timeout == 0) {
-            msg->dm_Request.flags = DNSSD_IPC_FLAG_UNTIL_CANCELLED;
-        }
-    }
-    return start(session, msg, rc, tags, operation);
+    return resolve(session, instance, type,
+        (CONST_STRPTR)GetTagData(DNSSD_Domain, (IPTR)"local", tags),
+        GetTagData(DNSSD_Interface, 0, tags), timeout, operation);
     AROS_LIBFUNC_EXIT
 }
 
@@ -982,7 +1233,7 @@ out:
         msg->dm_Request.rrtype = (UWORD)rrtype;
         msg->dm_Request.timeout = timeout;
     }
-    return start(session, msg, rc, tags, operation);
+    return start(session, msg, rc, GetTagData(DNSSD_Interface, 0, tags), operation);
     AROS_LIBFUNC_EXIT
 }
 
@@ -1114,7 +1365,7 @@ out:
         msg->dm_Request.port = (UWORD)port;
         msg->dm_Request.ttl = ttl;
     }
-    return start(session, msg, rc, tags, operation);
+    return start(session, msg, rc, GetTagData(DNSSD_Interface, 0, tags), operation);
     AROS_LIBFUNC_EXIT
 }
 
@@ -1279,3 +1530,116 @@ out:
     return operation != NULL ? operation->do_ID : 0;
     AROS_LIBFUNC_EXIT
 }
+
+/*****************************************************************************
+
+    NAME */
+        AROS_LH4(LONG, DNSSD_FindA,
+
+/*  SYNOPSIS */
+        AROS_LHA(DNSSDSessionRef, session, A0),
+        AROS_LHA(CONST_STRPTR, type, A1),
+        AROS_LHA(DNSSDOperationRef *, operation, A2),
+        AROS_LHA(struct TagItem *, tags, A3),
+
+/*  LOCATION */
+        struct DNSSDIntern *, DNSSDBase, 19, DNSSD)
+
+/*  FUNCTION
+        Finds the instances of a service type ("_ipp._tcp"), resolves them
+        and follows them, until cancelled: what DNSSD_BrowseA() and
+        DNSSD_ResolveA() do together, told one event per instance, whatever
+        the links it is on.
+
+        DNSSD_EVENT_FOUND tells an instance (de_Instance, de_Type,
+        de_Domain) once it is reachable - its port and an address are
+        known on a link - again with DNSSD_EVENTF_CHANGED when it says
+        something else (its addresses, port, host or TXT), and with
+        DNSSD_EVENTF_REMOVED when it is reachable on no link any more,
+        saying what it was. de_Target, de_Port, de_Priority, de_Weight,
+        de_TXT, de_TTL and de_Interface are those of one link it is on, one
+        with an IPv4 address if any; de_Addresses holds every address of
+        every link, each with its interface. de_Sequence is 0.
+
+        A find follows DNSSD_FindFollow instances at a time; the others
+        are resolved once, DNSSD_FindResolve at a time, and followed when a
+        followed one goes - what changed meanwhile is told then. When mdnsd
+        drops the session's events (DNSSD_EVENT_LOST) the find begins its
+        browse again by itself: what it does not find again is told
+        removed. DNSSD_EVENT_LOST reaches the caller only when the session
+        has operations other than finds. A LOST again before that browse
+        has found what it will (mdnsd gives a new browse all it knows at
+        once, and more instances than a session's queue holds overflow it)
+        is not begun again: the find keeps what it has told and goes on
+        with the events that come.
+
+        A find uses 1 + DNSSD_FindFollow + DNSSD_FindResolve of the
+        session's operations.
+
+    INPUTS
+        DNSSD_Domain - default "local"
+        DNSSD_Subtype - only the instances of this subtype ("_printer")
+        DNSSD_Interface - only this interface index
+        DNSSD_FindFollow - instances followed at a time, default 16
+        DNSSD_FindResolve - others resolved once at a time, default 4
+
+    RESULT
+        DNSSD_OK, DNSSD_ERR_BADPARAM, DNSSD_ERR_BADNAME, DNSSD_ERR_NOMEM,
+        DNSSD_ERR_BUSY, DNSSD_ERR_STALE or DNSSD_ERR_NOENGINE.
+
+    SEE ALSO
+        DNSSD_BrowseA(), DNSSD_ResolveA(), DNSSD_ReadEvent()
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+    CONST_STRPTR domain = (CONST_STRPTR)GetTagData(DNSSD_Domain, (IPTR)"local", tags);
+    CONST_STRPTR sub = (CONST_STRPTR)GetTagData(DNSSD_Subtype, 0, tags);
+    ULONG follow = GetTagData(DNSSD_FindFollow, 16, tags);
+    ULONG once = GetTagData(DNSSD_FindResolve, 4, tags);
+    struct DNSSDOperation *op;
+    struct DNSSDFind *df;
+    LONG rc;
+
+    if (session == NULL || type == NULL || operation == NULL || follow == 0 ||
+        follow + once + 1 > DNSSD_SESSION_OPERATIONS ||
+        strnlen(type, 256) > 255 || strnlen(domain, 256) > 255 ||
+        (sub != NULL && strnlen(sub, 64) > 63)) {
+        return DNSSD_ERR_BADPARAM;
+    }
+    *operation = NULL;
+    df = AllocVec(sizeof(*df), MEMF_PUBLIC | MEMF_CLEAR);
+    op = AllocVec(sizeof(*op), MEMF_PUBLIC | MEMF_CLEAR);
+    if (df == NULL || op == NULL) {
+        FreeVec(df);
+        FreeVec(op);
+        return DNSSD_ERR_NOMEM;
+    }
+    df->df_Session = session;
+    df->df_Follow = follow;
+    df->df_Resolve = once;
+    df->df_Interface = GetTagData(DNSSD_Interface, 0, tags);
+    memcpy(df->df_Type, type, strnlen(type, 255));
+    memcpy(df->df_Domain, domain, strnlen(domain, 255));
+    if (sub != NULL) {
+        memcpy(df->df_Subtype, sub, strnlen(sub, 63));
+    }
+    NEWLIST((struct List *)&df->df_Instances);
+    /* the browse names the find: its events carry the browse's number */
+    rc = dnssdBrowseInner(df, &df->df_Browse);
+    if (rc != DNSSD_OK) {
+        FreeVec(df);
+        FreeVec(op);
+        return rc;
+    }
+    df->df_ID = df->df_Browse->do_ID;
+    op->do_Session = session;
+    op->do_ID = df->df_ID;
+    op->do_Kind = DNSSD_OP_FIND;
+    op->do_Find = df;
+    AddTail((struct List *)&session->ds_Operations, (struct Node *)op);
+    *operation = op;
+    return DNSSD_OK;
+    AROS_LIBFUNC_EXIT
+}
+
