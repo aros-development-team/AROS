@@ -1,6 +1,6 @@
 /*
     Copyright (C) 1999, David Le Corfec.
-    Copyright (C) 2002 - 2014, The AROS Development Team.
+    Copyright (C) 2002 - 2027, The AROS Development Team.
     All rights reserved.
 
 */
@@ -397,7 +397,7 @@ struct MUIP_CreateFrameClippingRegion
 #define MUIA_Dropable \
     (MUIB_MUI | 0x0042fbce)   /* MUI: V11 isg BOOL              */
 #define MUIA_FillArea \
-    (MUIB_MUI | 0x004294a3)   /* MUI: V4  is. BOOL              */
+    (MUIB_MUI | 0x004294a3)   /* MUI: V4  is. BOOL; Zune 19.86 isg */
 #define MUIA_FixHeight \
     (MUIB_MUI | 0x0042a92b)   /* MUI: V4  i.. LONG              */
 #define MUIA_FixHeightTxt \

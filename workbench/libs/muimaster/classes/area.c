@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2002-2026, The AROS Development Team.
+    Copyright (C) 2002-2027, The AROS Development Team.
     Copyright (C) 1999, David Le Corfec.
     All rights reserved.
 
@@ -420,10 +420,11 @@ extern struct Library *MUIMasterBase;
 *       rectangles to the area outside the inner box.
 *
 *   INPUTS
-*       BOOL; initialize and set.
+*       BOOL; initialize, set and get. Get returns TRUE when filling
+*       the content region is enabled, otherwise FALSE (Zune 19.86).
 *
 *   NOTES
-*       There is no getter and the setter does not itself request redraw.
+*       The setter does not itself request redraw.
 *       Rounded-frame preparation can first paint the parent background over the
 *       frame area even when FillArea is FALSE. This flag does not suppress the
 *       frame/title.
@@ -1738,6 +1739,10 @@ static IPTR Area__OM_GET(struct IClass *cl, Object *obj, struct opGet *msg)
     case MUIA_NestedDisabled:
         STORE =
             ((data->mad_DisableCount & ~(1 << 31)) != 0) ? (IPTR)TRUE : (IPTR)FALSE;
+        return TRUE;
+
+    case MUIA_FillArea:
+        STORE = !!(data->mad_Flags & MADF_FILLAREA);
         return TRUE;
 
     case MUIA_Font:
