@@ -150,8 +150,10 @@ void core_SetupMMU(struct CPUMMUConfig *MMU, IPTR memtop, IPTR maptop)
          * First (cold) start: decide how large the identity map is and
          * allocate the paging structures for it. Both survive a warm
          * reboot in KernBootPrivate, so the size must not be recomputed
-         * afterwards: core_InitMMU() fills exactly mmu_PDEPageCount
-         * entries of the PDE table allocated here.
+         * afterwards. The PDE table allocated here holds whole page
+         * directories: core_InitMMU() fills mmu_PDEPageCount entries
+         * and clears the rest of the last page directory, which is
+         * reachable through its PDP entry but maps nothing.
          */
         IPTR top = memtop;
         IPTR needed, fixed, avail, room;
