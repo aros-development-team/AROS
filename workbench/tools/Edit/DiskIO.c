@@ -208,14 +208,18 @@ char myFWrite(BPTR file, CONST_STRPTR buf, ULONG size)
 char myFClose( BPTR file )
 {
 	char retcode = 1;
-	/* Flush buffer before closing */
+	LONG error = 0;
+	/* Flush buffer before closing. Close() can also report a write error. */
 	if(buffer) {
-		/* Everything must be controlled */
-		if(usage > 0 && Write(file, buffer, usage) != usage)
+		if(usage > 0 && Write(file, buffer, usage) != (LONG)usage)
+		{
 			retcode = 0;
+			error = IoErr();
+		}
 		FreeVec(buffer); buffer=NULL; usage=0;
 	}
-	Close(file);
+	if(!Close(file) && retcode) return 0;
+	if(!retcode) SetIoErr(error);
 	return retcode;
 }
 
@@ -274,8 +278,7 @@ BYTE save_file(STRPTR name, LINE *svg, unsigned char eol, LONG protection)
 				if( i>=0 && (FWrite(fh, buf,       i,     1) != 1 ||
 					FWrite(fh, chEOL+eol, szeol, 1) != 1 ) )
 				{
-					wrterr: ThrowDOSError(Wnd, name);
-					i=0;    break;
+					goto wrterr;
 				}
 
 				/* Writes the modified line */
@@ -288,16 +291,27 @@ BYTE save_file(STRPTR name, LINE *svg, unsigned char eol, LONG protection)
 		/* Flush buffer */
 		if( i>szeol && FWrite(fh,buf,i-szeol,1)!=1 ) goto wrterr;
 
-		FClose( fh );
-		SetProtection(name, protection);
-
-		retval = 1;
+		if(FClose(fh))
+		{
+			SetProtection(name, protection);
+			retval = 1;
+		}
+		else ThrowDOSError(Wnd, name);
 
 	} else if(IoErr() == ERROR_OBJECT_EXISTS)
 		ThrowError(Wnd, ErrMsg(ERR_WRONG_TYPE));
 	else
 		ThrowDOSError(Wnd, name);
 
+	goto done;
+
+	wrterr:
+	/* Do not retry a partially completed write while releasing the buffer. */
+	ThrowDOSError(Wnd, name);
+	if(buffer) FreeVec(buffer);
+	buffer = NULL; usage = 0;
+	Close(fh);
+	done:
 	WakeUp(Wnd);
 	return retval;
 }
