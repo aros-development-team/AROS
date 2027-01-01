@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2000-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 2000-2026, The AROS Development Team. All rights reserved.
 
     Desc: DataTypesDescriptorCreator
 */
@@ -34,6 +34,7 @@ struct DTDesc
  char *OutputName;
  char *DTCD;
  FILE *Input;
+ int CheckOnly;
 
  struct DataTypeHeader DTH;
  uint8_t  Name[READBUFFERSIZE];
