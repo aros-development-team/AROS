@@ -2386,9 +2386,9 @@ through a copy follows that rule even after the copy is freed. A handler
 installed directly stays with its own open. The last matching open collects
 each remaining copy within a separate drain bound. A stalled copy defers
 close and blocks new work on the closing open. An open made later can
-still inherit it, and it then works again. Close publishes the completion
-fields of a reply it collects but never repeats a completed copy-out to an
-old frame.
+still inherit it. The copy can resume work unless it lost its Process port.
+Close publishes the completion fields of a reply it collects but never
+repeats a completed copy-out to an old frame.
 
 A completed copy can be deleted with `DeleteIORequest()`, replaced by an
 open at the same address or rebound on submission. Deletion frees the

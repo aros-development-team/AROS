@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     m68kemu.library — device I/O for m68k programs. The program's IORequest
     (m68k layout) has a native twin; fields are copied in before each call
@@ -972,7 +972,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
 
     if (m && !m->audio_owner)
     {
-        if (!io_wait_drained(ctx, m) || m->close_deferred ||
+        if (!io_wait_drained(ctx, m) || m->lost_process_port || m->close_deferred ||
             (m->copy_owner && m->copy_owner->close_deferred) ||
             (m->queued && !CheckIO(m->native)))
             return NULL;
@@ -1043,7 +1043,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
         }
     }
     /* A retry must still refer to the same copy after the lock comes back. */
-    if (m && (!io_wait_drained(ctx, m) || m->close_deferred))
+    if (m && (!io_wait_drained(ctx, m) || m->lost_process_port || m->close_deferred))
         return NULL;
     /* The program can reuse a collected audio copy for another device. */
     if (m && m68k_read32(ctx, addr + IO_DEVICE) != M68KEmu_FindLibBase(ctx, "audio.device") &&
@@ -1184,6 +1184,11 @@ static struct M68KIoMap *io_submit_async(struct M68KEmuContext *ctx, ULONG addr,
     struct M68KIoMap *m = io_find(ctx, addr);
     IPTR before = m ? (IPTR)m->native : 0;
 
+    if (m && m->lost_process_port)
+    {
+        *result = 0;
+        return NULL;
+    }
     m = io_submit_map(ctx, addr);
     if (!m)
         *result = io_refuse_audio(ctx, addr, before);
@@ -2538,8 +2543,8 @@ static BOOL io_close_open(struct M68KEmuContext *ctx, struct M68KIoMap *m)
             if (other)
             {
                 copy->copy_owner = other;
-                /* The pending close belongs to the old open. */
-                copy->close_deferred = FALSE;
+                /* The move cannot restore a lost Process port. */
+                copy->close_deferred = copy->lost_process_port;
                 continue;
             }
             const BOOL collected = io_close_ready(ctx, copy);

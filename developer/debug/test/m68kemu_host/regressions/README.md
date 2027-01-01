@@ -2337,6 +2337,8 @@ The program sees the quick flag cleared as soon as the device keeps a request.
 A peer opens an equal timer and closes the original while another
 close waits on a copy. The copy must accept a fresh command on the
 surviving open as soon as the waiter collects the abort.
+A copy that lost a child's Process port stays refused after the move.
+The fixture checks that submission leaves the old list untouched.
 
 For `console.device` the runner extracts the typed Window lookup. The
 fixture passes a mapped Window to units 0, 1 and 3,

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026, The AROS Development Team. All rights reserved.
+ * Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
  */
 
 /* A program opens a device with one request, copies it byte for byte into
@@ -301,7 +301,8 @@ static struct MsgPort *CreateMsgPort(void)
     port->mp_SigTask = &task;
     return port;
 }
-static void Disable(void) {}
+static unsigned disables;
+static void Disable(void) { disables++; }
 static void Enable(void) {}
 /* A peer task can run while the bridge sleeps without the program lock. */
 static void (*delay_hook)(void);
@@ -1114,6 +1115,54 @@ static void test_delete_copy(void)
           "idle deletion also frees the private port");
     close_device(&ctx, &cpu, REQ);
     finish(&ctx, "copy deletion leaves the open closable");
+}
+
+static void test_lost_copy_port(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+    struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; } child = { 0 };
+    struct MsgPort *port = &child.pr_MsgPort;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, TIMER, REQ, UNIT_VBLANK, PORT) &&
+          !open_device(&ctx, &cpu, TIMER, REQ2, UNIT_VBLANK, PORT), "two equal timer opens");
+    current_task = &child.pr_Task;
+    NEWLIST(&port->mp_MsgList);
+    port->mp_SigTask = current_task;
+    shadow_register(&ctx, PORT2, port, 0);
+    copy_request(&ctx, COPY, REQ, TR_SIZE);
+    m68k_write32(&ctx, COPY + IO_REPLYPORT, PORT2);
+    command(&ctx, COPY, TR_ADDREQUEST);
+    send_io(&ctx, &cpu, COPY);
+    struct M68KIoMap *copy = io_find(&ctx, COPY);
+    CHECK(copy && copy->copy_owner == io_find(&ctx, REQ) && copy->submitter == current_task &&
+          copy->native->io_Message.mn_ReplyPort == port, "the child submits on its Process port");
+    ignore_abort = TRUE;
+    m68k_devices_task_end(&ctx, current_task, port);
+    current_task = &task;
+    CHECK(copy && copy->lost_process_port && copy->close_deferred, "task exit cannot drain the copy");
+    complete(last_begin, IOERR_ABORTED);
+    struct Node *node = port->mp_MsgList.lh_Head;
+    unsigned before = begins, locks = disables;
+    close_device(&ctx, &cpu, REQ);
+    CHECK(closes[TIMER] == 1 && copy && copy->copy_owner == io_find(&ctx, REQ2) &&
+          copy->lost_process_port && copy->close_deferred, "the copy keeps the lost port on its new open");
+    m68k_write32(&ctx, COPY + IO_REPLYPORT, PORT);
+    command(&ctx, COPY, TR_GETSYSTIME);
+    send_io(&ctx, &cpu, COPY);
+    CHECK(do_io(&ctx, &cpu, COPY) == IOERR_NOCMD && begins == before, "the moved copy refuses reuse");
+    copy->close_deferred = FALSE;
+    dev_BeginIO(&ctx, &cpu);
+    CHECK(!io_submit_map(&ctx, COPY) && begins == before && disables == locks &&
+          node == &copy->native->io_Message.mn_Node && port->mp_MsgList.lh_Head == node &&
+          port->mp_MsgList.lh_TailPred == node && copy->queued,
+          "the lost port alone prevents a search or removal on the old list");
+
+    /* Only the fixture still owns the Process and can retire its reply. */
+    copy->lost_process_port = FALSE;
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "lost port fixture released");
 }
 
 static void test_equal_opens(void)
@@ -4106,6 +4155,7 @@ int main(void)
 {
     test_delete_copy();
     test_equal_opens();
+    test_lost_copy_port();
     test_closing_survivor();
     test_moved_copy();
     test_moved_reply();
