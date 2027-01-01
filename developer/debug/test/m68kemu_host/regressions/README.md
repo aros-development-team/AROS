@@ -2352,6 +2352,15 @@ by `GetMsg()`, a resend with another reply port, a private port armed for
 a newer call and refusal to wait for or collect a different program
 address.
 
+A child Process also ends while another task is inside `WaitIO()` for a
+request that replies to the child's port. If the child collected the reply
+with `WaitIO()`, `DoIO()` or `GetMsg()`, the request can be sent again and
+closed after the late caller returns, by the program or at its end. An
+unread reply, a command in flight, a running `DoIO()` and a running handler
+control still make the request lost. So does an audio request whose write
+message goes to the port of a second child. Both children then end at the
+same time, and the storage of the first one must stay held.
+
 For `console.device` the runner extracts the typed Window lookup. The
 fixture passes a mapped Window to units 0, 1 and 3,
 writes while a copied read waits, and collects the input byte. It checks

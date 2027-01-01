@@ -2487,6 +2487,30 @@ request again at that address, but not with another reply port: the late
 waiter still uses the first one, and the program could delete it. A waiter that finds a different program
 address returns `IOERR_NOCMD` without collecting the other request.
 
+If the Process that owns the reply port exits while such a caller is still
+inside, a collected request is not lost. If a request is not queued and its
+native type is `NT_FREEMSG`, its reply is off the port and no device has it.
+Only a running input handler control can look the same. `DoIO()` sets that
+type after a quick command too, except on `timer.device`. A `WaitIO()` stopped
+by `RemTask()` sets it on `audio.device` and `timer.device`, after it has
+collected the request. On other devices it sets it only if it took a reply off
+the port, because another task's `DoIO()` can still be inside the device.
+
+The request gives up the port and refuses submissions until the last caller
+returns. The child's storage is held until then. After that the request can
+be closed. It can also be sent again with a live reply port, except an
+`audio.device` open, which must be closed and opened again. These requests
+still become lost while a caller is inside:
+- a request that is queued, also with an unread reply on the port;
+- a request with another node type, because a `DoIO()` can still be inside
+  the device even if its `waiting` mark is clear. A quick `BeginIO()` sent
+  while a late waiter is inside can leave such a type as well;
+- an input handler control, which keeps the old type while it runs;
+- an `audio.device` request with a write message port, unless that port and
+  the reply port are both the child's;
+- a `timer.device` or `audio.device` request whose reply `GetMsg()` took
+  while `WaitIO()` still has it marked `waiting`.
+
 On an idle open or bound copy, `WaitIO()` returns the program's signed `io_Error` at
 once. This also applies after collection with `GetMsg()` or `WaitIO()`.
 An idle `CheckIO()` returns the address without overwriting fields prepared
@@ -3497,6 +3521,9 @@ Further limitations visible in the code:
   leaves outstanding hold that child's storage until those slots are
   collected, released or resubmitted after completion, or until teardown,
   and outstanding I/O at teardown can keep the program arena allocated.
+  A program must give a request that replied to a departed Process port a
+  live reply port before it sends the request again. The old address can
+  still lead to the freed native port.
   See [Device I/O Path](#device-io-path).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
@@ -3543,16 +3570,12 @@ Further limitations visible in the code:
   mark of that `DoIO()`. Until the `DoIO()` has returned, the program must
   not use the request again. The bridge allows another submission, so a
   request that the device has queued can be linked twice, which can damage
-  memory. A console read is not affected. Two results of the same
+  memory. A console read is not affected. One more result of the same
   window:
   - `WaitIO()` can return `IOERR_NOCMD` although nothing was sent again. This
     happens if the device clears the quick flag between the two tests that
     `WaitIO()` makes, or if a third task's early return has cleared the
     waiting mark. Only the result is wrong, the request is left alone.
-  - A task that is stopped by `RemTask()` in this `WaitIO()` marks the request
-    free. If the device has already set the message type and then queues the
-    request, it looks complete while it is in flight. `DoIO()` can then
-    return early, and sending the request again can damage memory.
 - A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.

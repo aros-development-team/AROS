@@ -977,6 +977,9 @@ static BOOL io_port_held(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
 
     if (!m->waiters)
         return FALSE;
+    /* The port went with its Process: any other would be a new one. */
+    if (!m->native->io_Message.mn_ReplyPort)
+        return TRUE;
     if (!port || !m68k_in_mem(ctx, port, 34))
         return copy && !m->ownport;
     /* Such an open keeps the port it was opened with. */
@@ -1796,7 +1799,15 @@ static BOOL io_wait_polls(struct M68KIoMap *m)
 static void io_wait_done(struct M68KIoMap *m, ULONG addr, struct IORequest *io)
 {
     while (m->m68k == addr && m->native == io && !CheckIO(io))
-        Wait(1UL << io->io_Message.mn_ReplyPort->mp_SigBit);
+    {
+        /* A Process can end and take the port away after that test. Without
+           a port no signal comes. */
+        const struct MsgPort *port = io->io_Message.mn_ReplyPort;
+        if (port)
+            Wait(1UL << port->mp_SigBit);
+        else
+            Delay(1);
+    }
 }
 
 static BOOL io_in_flight(struct M68KIoMap *m)
@@ -1916,7 +1927,10 @@ again:
     }
     err = io_collect(m, addr, io, mine);
 collected:
-    if (*mine && stop && __atomic_load_n(stop, __ATOMIC_RELAXED) && m->m68k == addr)
+    /* io_collect() marks the other kinds, and leaves a DoIO() that is still
+       inside the device alone. */
+    if (*mine && stop && __atomic_load_n(stop, __ATOMIC_RELAXED) && m->m68k == addr &&
+        (m->kind == DEV_AUDIO || m->kind == DEV_TIMER))
     {
         io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
     }
@@ -2263,13 +2277,30 @@ static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *
 {
     struct IORequest *io = m->native;
     ULONG addr = m->m68k;
+    const BOOL held = m->waiters || m->waiting;
+    /* A second child could own the other port of an audio request. It could
+       end while this one drains, and take over the only tag. */
+    const struct MsgPort *start_port = m->kind == DEV_AUDIO ?
+                                       ((struct IOAudio *)io)->ioa_WriteMsg.mn_ReplyPort : NULL;
+    const BOOL own_ports = !start_port ||
+                           (start_port == proc_port && io->io_Message.mn_ReplyPort == proc_port);
+    /* A free node is off the port and out of the device, so its callers only
+       have to return. With another type a DoIO() can still be inside the
+       device, even if an early WaitIO() cleared its waiting mark. A handler
+       control leaves the old type while it runs. */
+    const BOOL collected = io->io_Message.mn_Node.ln_Type == NT_FREEMSG && own_ports &&
+                           !input_handler_command(m) &&
+                           (!m->waiting || (m->kind != DEV_AUDIO && m->kind != DEV_TIMER));
 
-    if (!m->waiters && !m->waiting && !m->draining && !keep_input)
+    if ((!held || collected) && !m->draining && !keep_input)
     {
         if (!m->queued && CheckIO(io))
         {
             if (io->io_Message.mn_ReplyPort == proc_port)
                 io->io_Message.mn_ReplyPort = NULL;
+            /* A late caller can still write the child's request. */
+            if (held)
+                io_task_end_tag(m, task, hold);
             if (m->kind != DEV_AUDIO)
                 return;
             struct Message *start = &((struct IOAudio *)io)->ioa_WriteMsg;
@@ -2281,7 +2312,7 @@ static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *
             if (start->mn_ReplyPort != proc_port)
                 return;
         }
-        if (m->queued && io_drain_bounded(ctx, m, task, proc_port, TRUE, NULL) &&
+        if (!held && m->queued && io_drain_bounded(ctx, m, task, proc_port, TRUE, NULL) &&
             (m->native != io || m->m68k != addr ||
              (io->io_Message.mn_ReplyPort != proc_port &&
               (m->kind != DEV_AUDIO ||
@@ -3483,6 +3514,9 @@ static BYTE io_do_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG a
                 return IOERR_NOCMD;
             io_own_port_done(m);
         }
+        else
+            /* A quick command is out of the device too. */
+            io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         m->queued = FALSE;
         m->submitter = NULL;
         if (m68k_task_removed(ctx))
