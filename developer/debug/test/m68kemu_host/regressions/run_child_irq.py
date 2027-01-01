@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise guest child IRQs with Moira and a deterministic E-clock."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
 import argparse
@@ -13,6 +13,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from run_memory_bounds import extract_function
+from run_device_ioreqs_cleanup import submission_commands
 
 HERE = Path(__file__).resolve().parent
 BRIDGE = Path("rom/m68kemu")
@@ -21,15 +22,10 @@ def prepare(bridge, output):
     output.mkdir(parents=True, exist_ok=True)
     tasks = bridge / "m68kemu_tasks.c"
     task_code = tasks.read_text()
-    wait_functions = ["cia_wait_req", "m68k_ts_timers_free", "m68k_chipset_wait_armed",
-                      "wait_core", "m68k_wait_sigs", "m68k_delay_ticks"]
-    for helper in ("timer_reap", "chipset_fire_due"):
-        if f"static void {helper}(" in task_code:
-            wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
-    wait_functions.insert(wait_functions.index("wait_core"), "m68k_task_removed")
-    wait_functions.insert(wait_functions.index("m68k_delay_ticks"), "delay_native")
-    wait_functions.insert(wait_functions.index("wait_core"), "wait_cycle")
-    wait_functions.insert(wait_functions.index("wait_core"), "m68k_wait_timer")
+    wait_functions = ("cia_wait_req", "timer_reap", "m68k_ts_timers_free",
+                      "m68k_chipset_wait_armed", "m68k_task_removed", "wait_cycle",
+                      "m68k_wait_timer", "wait_core", "m68k_wait_sigs",
+                      "delay_native", "m68k_delay_ticks")
     wait_code = "".join(extract_function(tasks, name) for name in ("m68k_ts_find", "m68k_ts"))
     wait_code += task_code[task_code.index("void m68k_ts_main("):
                            task_code.index("static BOOL cia_wait_req(")]
@@ -54,11 +50,13 @@ def prepare(bridge, output):
     device_code += devices[devices.index("IPTR m68k_OpenDevice("):
                            devices.index("void m68k_audio_cleanup(")]
     for name in ("port_targets_other", "input_reply_may_be_linked",
-                 "io_disarm_reply_ports", "io_drain_bounded", "m68k_CloseDevice"):
+                 "io_disarm_reply_ports", "io_drain_bounded", "io_close_ready", "io_equal_open",
+                 "io_close_open", "m68k_CloseDevice"):
         device_code += extract_function(bridge / "m68kemu_devices.c", name)
-    device_code += extract_function(bridge / "m68kemu_devices.c", "io_do_request")
+    for name in ("io_own_port_done", "io_do_request", "io_waiter_done", "io_do_bound"):
+        device_code += extract_function(bridge / "m68kemu_devices.c", name)
     device_code += devices[devices.index("IPTR m68k_DoIO("):]
-    (output / "devices.inc").write_text(device_code)
+    (output / "devices.inc").write_text(submission_commands(bridge.parents[1]) + device_code)
 
 
 def run(args, output):

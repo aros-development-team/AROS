@@ -759,8 +759,8 @@ when there is no timer deadline.
 - Calls that wait release the lock around the native call: `Wait`, `WaitPort` on
   a native port, `Delay`, `DoIO`, `WaitIO`, `ObtainSemaphore` on a native
   semaphore, and the 68k semaphore and port waits.
-  A serviced timer request releases the lock for each sleep and collects
-  the completed reply under the lock.
+  A serviced timer request releases the lock for each sleep. The completed
+  reply of any request is collected under the lock.
   `RemTask` of another AddTask runner releases the lock while waiting for
   teardown or detachment.
 - `Forbid`/`Permit` count `ctx->forbid`; `Disable`/`Enable` count both
@@ -1885,6 +1885,9 @@ struct {
     BPTR  stream_native[3];     /* the native pr_CIS, pr_COS, pr_CES last written ... */
     ULONG stream_handle[3];     /* ... and the handles they had */
     UBYTE exec_task;            /* a Task the program started with AddTask() */
+    UBYTE program_window;       /* opened through an OpenWindow vector */
+    UBYTE idcmp_owed;           /* published, gadget state not copied back yet */
+    ULONG idcmp_port;           /* program port holding this linked IntuiMessage */
 } shadow_map[M68KEMU_MAX_SHADOWS];  /* 1024 */
 UWORD num_shadows;
 ```
@@ -2016,7 +2019,7 @@ them) thereby has the layout of the build. Format of the header comments: Name
 | Process | 228B | 51 | exec |
 | Preferences | 232B | 48 | intuition |
 | Locale | 168B | 42 | locale |
-| ConUnit | 296B | 42 | devices |
+| ConUnit | 296B | 42 | devices, dedicated one-way copy for console units |
 | MonitorSpec | 160B | 41 | graphics |
 | PrtInfo | 128B | 37 | devices |
 | PrinterData | 6842B | 31 | devices |
@@ -2142,14 +2145,159 @@ stay at their original guest addresses. The table is freed at context teardown.
 Device I/O lives in `m68kemu_devices.c`. The program's `IORequest` stays in its
 memory in 68k layout (its own allocation, or the one `CreateIORequest` makes
 there, of the size asked for); a native twin is kept in `ctx->ioreqs[64]`
-(`struct M68KIoMap { m68k, native, kind, pending, queued, waiting, draining,
-close_deferred, lost_process_port, retry_reply_port, submitter, departed, ownport,
-audio_owner }`).
-Fields are copied in before each call (`io_in()`: `io_Command`, `io_Flags`, and per kind
-`tr_time`, the `IOAudio` fields, or `io_Length/io_Data/io_Offset`) and out after
-it (`m68k_ioreq_out()`: `io_Error`, `io_Flags`, `io_Actual` or the time, the
-audio key and length). A runner stopped during native `DoIO()` or `WaitIO()`
+(`struct M68KIoMap { m68k, native, kind, refused, pending, queued, result_pending,
+waiting, waiters, draining, close_deferred, lost_process_port, retry_reply_port,
+private_clip, submitter, departed, ownport, audio_owner, copy_owner, open_device, open_unit,
+console_window, console_window_addr }`).
+For a submission, `io_prepare()` reads `io_Command` and checks it against
+the device kind saved at open. For commands that pass, `io_in()` copies
+`io_Flags` and, according to the kind, `tr_time`, the `IOAudio` fields or
+`io_Actual/io_Length/io_Data/io_Offset`. `IND_SETTHRESH` and
+`IND_SETPERIOD` of `input.device` carry `tr_time` too. The native
+`io_Error` starts at zero, since `input.device` leaves it alone for
+several commands. After the call `m68k_ioreq_out()` copies back
+`io_Error`, `io_Flags` and the count, time or audio key and length, plus
+the offset and any clip ID for clipboard requests. A runner stopped
+during native `DoIO()` or `WaitIO()`
 skips the result copy on return and clears pending on the matching binding.
+Before releasing the program lock for native `DoIO()`, the bridge sets
+`IOF_QUICK` and clears the node type. A peer closing the device then sees
+no abortable operation left over from an earlier quick completion.
+After an asynchronous submission the bridge copies `io_Flags` back at
+once, so the program sees that a request the device kept was not quick.
+
+`console.device` types a read `NT_MESSAGE` before it links the request
+to its queue, and an abort in between would unlink a node that is on no
+list. For a synchronous console read the bridge calls the device's
+`BeginIO()` before it releases the program lock, then waits.
+
+For an `IOStdReq`, a device that rejects a command by setting only
+`io_Error` leaves the program's count intact. If the device sets
+`io_Actual` even on error, the program receives that value. A local
+refusal leaves the count alone and posts a reply unless the call is quick.
+
+For `clipboard.device`, the open and each copy use a native `IOClipReq`.
+The bridge transfers `io_Offset` at byte 44 in both directions. For the
+signed `io_ClipID` at byte 48, it checks each request's own `mn_Length`
+(big-endian word at byte 18). If the length is zero or at least 52
+and the first 52 bytes fit in program memory, `io_prepare()` reads the ID and
+`m68k_ioreq_out()` writes it back.
+
+For a nonzero length below 52 or when the first 52 bytes do not
+fit, the bridge never accesses the ID in program memory. The native twin
+starts with ID zero and keeps the device's ID across commands
+(`private_clip`). An ID left by a full request at the same address does
+not count. Before the next command, the bridge changes a private ID of -1
+to zero. Use the same request for the whole transaction and reset the
+offset before starting another one. A separate copy has its own twin.
+A copy that holds a live private ID is never evicted.
+
+`SendIO()` and `BeginIO()` release the program lock while the native
+clipboard device runs, because it can wait for the unit that another
+task of the program holds between commands. The slot is marked
+`draining` meanwhile, so nothing reuses it, a close waits for it and
+`CheckIO()` reports it unfinished. `WaitIO()` returns at once from a
+quick request, as Exec does, and leaves the result to the submitter.
+
+On an accepted clipboard command, the first copy-out returns the fields
+with `io_Actual`, including on error, quick completion or collection after
+`AbortIO()`. It clears `pending` and `result_pending`. After `CheckIO()`
+publishes the result, the reply remains queued but collecting it leaves
+the program's new field values alone.
+
+With a full request, a zero ID starts a write or read. The program
+keeps the returned ID and offset across chunks. `CMD_UPDATE` ends a write
+with ID -1. Reset both fields to zero before reading and continue through
+the zero-byte read that ends the read with ID -1. `CBD_CURRENTREADID` and
+`CBD_CURRENTWRITEID` both return the native unit's write ID on this device.
+
+For `console.device` units 0, 1 and 3, `io_Data` must identify a Window
+mapped in this program. After acquiring the request slot, open looks
+up a manual or generated Window entry in the program's shadow table.
+The native device gets the native Window. The program keeps its original
+address. Missing or wrong-type entries and the DOS -1 sentinel fail with
+`IOERR_OPENFAIL`. The native device rejects unsupported unit numbers.
+Unit -1 ignores the payload and returns -1 in `io_Unit`.
+Window units read and write ordinary byte buffers,
+including on a copy of the opened request.
+
+On a window unit, `io_Unit` points to a 296-byte public `ConUnit` in
+program memory. The open saves this address in `open_unit` until native
+close. A copied request shares it. If allocation fails the bridge closes
+the native unit and fails the open.
+`m68k_console_unit_out()` in `m68kemu_shadow.c` writes
+the program's Window address, both axes of the cursor, grid limits,
+cell size, raster origin and extent, minimum shrink and character
+cursor, plus tab stops, mask, pens, draw mode, minterms, algorithmic
+style, text flags and metrics, modes and raw event bits. It clears
+`cu_MP` (no public reply port here), `cu_KeyMapStruct` and `cu_Font`
+(no converted pointer tables or font), and the obsolete fields.
+Some native fields, including the text metrics, can themselves be zero.
+
+The bridge refreshes the copy on open, when native console writes
+return even before reply collection, and on request copy-out. This
+includes a `CheckIO` that finds a completed submission, a `WaitIO`
+that copies out a result and message collection. Polling an idle or
+unfinished request leaves the copy alone. Window synchronization on
+`GetMsg`, `WaitPort`, `Wait`, `Delay` and `WaitTOF` refreshes all open
+units. Each iteration of the `WaitSelect` loop refreshes them too.
+`Wait` also refreshes after waking. A native resize can still finish
+after a refresh.
+
+`CloseWindow` drains the console units bound to the native Window
+before the existing UserPort and menu cleanup. The bridge collects
+copies before their open. If a peer closes a request while the program
+lock is released, the scan starts again. Reusing both request addresses
+on another Window leaves that open alone. `CloseWindow` rechecks the
+Window mapping before native close. A later `CloseDevice` on an
+unmapped request does nothing.
+
+`FreeSysRequest` drains the requester window's units and checks the
+mapping again. It then detaches device requests from the window's
+`UserPort` as `CloseWindow` does, before unlinking the texts or freeing
+the requester. At program exit, device cleanup runs first. If a surviving
+unit still names a tracked system requester or a request still replies
+to its port, its Window and borrowed texts stay allocated.
+
+For `WM_CLOSE`, `WM_ICONIFY` and `OM_DISPOSE` in `do_method`, direct
+`DisposeObject` and independent superclass disposal, the bridge looks
+for `window.class` in the public class chain. It asks that class for
+`WINDOW_Window` directly, bypassing any program subclass for this query
+only. It drains the returned Window before dispatch and again when a
+program dispatcher forwards the method to its superclass. A dispatcher
+can open another unit in between. A refused superclass disposal leaves
+the object and Window mapped for the caller. If a peer closes
+the Window during disposal, the bridge can still destroy the object.
+It checks for a replacement Window and drains it first. After the units,
+`m68k_window_detach()` detaches device requests from the window's own
+`UserPort`. The native close deletes whatever port the Window still has.
+Before the native class runs, the bridge therefore takes the Window off
+a port the program made or another mapped window uses, and replies its
+input there. Requests that name such a port keep it. Window mappings
+remain available to a program dispatcher until the superclass returns.
+If the Window is gone by then, the bridge frees its mappings and the
+copy of its port before the dispatcher goes on.
+
+`OpenDevice()` takes no command payload from the program for clipboard,
+trackdisk or keyboard. On both the opened request and its copies,
+`DoIO()`, `SendIO()` and the device's `BeginIO()` refuse the
+commands listed under [Known Bugs and Limitations](#known-bugs-and-limitations)
+before `io_in()`. A copy inherits its owner's device kind. Its own native
+message carries the reply to the port selected for the copy.
+
+On a local refusal the bridge leaves the program's hook, interrupt or
+clipboard post port alone. The `refused` flag keeps completion from
+copying an old count, clipboard offset or clip ID out of the twin.
+Only `io_Error`, `io_Flags` and the message type are updated. The error is
+`IOERR_NOCMD` for unsupported commands and `IOERR_BADLENGTH` for the
+console key map commands and for clipboard ID queries without a result
+field.
+`DoIO()` returns the error immediately. `SendIO()` posts a reply.
+`BeginIO()` preserves the supplied flags and replies unless `IOF_QUICK`
+is set. `CheckIO()` reports completion without consuming the reply.
+`WaitIO()`, `GetMsg()` or the normal close or exit drain can collect it.
+An unread refusal follows the same reuse rule as any completed non-audio
+reply, including on a private queue.
 
 The main task and 68k children drain eligible async submissions as they
 leave. The drain checks both native reply destinations for the embedded
@@ -2178,26 +2326,28 @@ dequeue the handler reply and interpret its node name as a packet pointer.
 packet.
 
 Non-audio `CloseDevice()` polls within a shared 50 one-tick delay bound.
-When `waiting` or `draining` is set at entry, it aborts under the
+When `waiting`, `waiters` or `draining` is nonzero at entry, it aborts under the
 unit rule (`DEV_TIMER` or `io_Unit != NULL`, excluding a possibly linked
 input handler reply) if the request has not completed, with the program
 lock still held, sets `close_deferred`, and waits for the mark to clear so
 a waiting `WaitIO()` or `DoIO()` caller can collect the reply. The mark
-poll sends that abort once; a drain that follows can abort again. After handler removal and each
+poll sends that abort once; a drain that follows can abort again. If only
+late waiters remain, `close_deferred` is set as well. After handler removal and each
 delay it rechecks the native request and program address. If no mark is
 set and the request is still in flight (`queued` and incomplete), close
 sets `close_deferred` and runs `io_drain_bounded()` with the program lock
 released within the same 50-tick bound: it aborts when the device has a
 unit (`DEV_TIMER` or `io_Unit != NULL`), polls completion, collects the
 reply, writes the completion fields the device kind carries (`io_Error`
-and `io_Flags`, `io_Actual` or the time of a timer request, and
+and `io_Flags`, `io_Actual` or the time of a timer request,
+`io_Offset` and any `io_ClipID` for clipboard requests, and
 `NT_FREEMSG` in `ln_Type`) back to the 68k request, and closes the device
 immediately so native units such as `console.device` dispose while
 resources like the program's window are still open. If a peer marks the
-slot `waiting` or `draining` during the drain lock drop, close returns to
+slot `waiting` or `draining` or enters a wait during the drain lock drop, close returns to
 the mark poll within the same bound instead of deferring immediately.
 Close defers only when the request does not complete within the bound,
-when a `waiting` or `draining` mark present at entry or appearing during
+when a waiter or a `waiting` or `draining` mark present at entry or appearing during
 the drain does not clear within the bound, when an input handler reply
 may be linked, or on a binding retained on a departed Process port
 (`lost_process_port`, in which case the drain returns without calling
@@ -2207,11 +2357,59 @@ request, can disarm its reply port and can hold child storage. A close
 that defers past the bound stays deferred until the program retries
 `CloseDevice()` after completion and mark clearance (while the binding is
 still usable) or until context teardown; `GetMsg()` and `WaitIO()` do not
-close a deferred binding implicitly. A deferred binding refuses new
+close a deferred binding implicitly. For `audio.device` a close defers at
+once while a waiter remains. A deferred binding refuses new
 submissions, and a deferred audio open is skipped when looking for the
 owner of a submitted copy. Native audio close can use a current-task
 queue for its close command; if the queue is needed and allocation fails,
 close defers.
+
+A program can copy an opened non-audio request byte for byte and submit the
+copy. When `BeginIO`, `DoIO` or `SendIO` finds no binding for the address and
+its `io_Device` and `io_Unit` equal those `OpenDevice` wrote into one of the
+program's open requests (`DEV_STD`, `DEV_TIMER`, `DEV_INPUT`, `DEV_CONSOLE`,
+`DEV_KEYBOARD`, `DEV_TRACKDISK` or `DEV_CLIPBOARD`) whose close is not
+deferred, the copy gets a binding of its own
+(`copy_owner` names the open): a native request of the open's size with the
+open's native `io_Device` and `io_Unit`, and a reply port chosen as
+`OpenDevice` chooses one. An audio copy is bound by its allocation key
+instead; any other unbound request is refused.
+`CheckIO`, `WaitIO` and `AbortIO` find the copy by its address like any
+other binding. The slot saves the published device base and unit handle at
+open. Overwriting the original program fields cannot change a match.
+`OpenDevice()` fails if a non-null unit gets no handle.
+The opening address stays bound until close. Opening again there fails,
+and submitting another device's copy at that address uses the original
+binding. `CloseDevice()` on a copy does nothing.
+
+Copies cannot distinguish equal opens. When an open closes, a surviving
+open of the same kind with the same native device and unit inherits its
+copies, outstanding work and unread replies intact. A handler installed
+through a copy follows that rule even after the copy is freed. A handler
+installed directly stays with its own open. The last matching open collects
+each remaining copy within a separate drain bound. A stalled copy defers
+close and blocks new work on the closing open. An open made later can
+still inherit it. The copy can resume work unless it lost its Process port.
+Close publishes the completion fields of a reply it collects but never
+repeats a completed copy-out to an old frame.
+
+After the last waiter returns, a completed copy can be deleted with
+`DeleteIORequest()`, replaced by an open at the same address or rebound
+on submission. Deletion frees the
+native request and any private queue before the thunk frees the program
+block by its message length. A busy copy stays bound and logs that the
+request is in use. Direct `FreeMem()` does not release a slot. Rebinding
+selects the new open and obtains its request and port before dropping
+the old reply or saved result. No match or allocation failure returns
+`IOERR_NOCMD` from `DoIO()`. Asynchronous submission then posts nothing.
+Teardown frees copies before opens.
+
+A full table can evict an idle copy, except a clipboard copy with a live
+private ID. An evicted copy answers `CheckIO()` with NULL until
+resubmission. Unread replies and results owed to peers (`result_pending`)
+are protected. Enough unclaimed results at different addresses can exhaust
+the table and prevent new opens and copies until collection, release or
+explicit reuse.
 
 After the owner of the Process port exits, a surviving task's
 `CloseDevice()` returns without closing a request retained on that
@@ -2222,16 +2420,21 @@ vector can still reach native abort. When the context is freed, its
 mapping table is freed with it. The native request can remain with
 its reply destination still set, and any bridge-owned reply queue for
 it remains allocated. DOS owns the embedded Process port and can
-reclaim it before a late native reply.
+reclaim it before a late native reply. A lost copy can permanently defer
+the last matching open's close and block submissions on that open and its
+other copies. Reassigning a live device's reply destination is unsafe.
 
 A request a child leaves outstanding (a timed-out drain, a binding retained
 on its Process port, or a queued submission task exit leaves in place, such
 as one on a private queue, `PA_IGNORE` or peer-signaling port, input handler
-request, or a slot marked `waiting` or `draining`) holds only that child's
+request, or a slot with waiters or marked `waiting` or `draining`) holds only that child's
 stack, owned code copy and owned seglist record on `ctx->held_children` until
 those slots are collected, released or resubmitted after completion, or until
 context teardown; in-flight requests of other tasks do not hold back an
-exiting child's storage. At teardown, if a stuck request, a retained Process
+exiting child's storage. An unread local refusal on a private or peer
+port can also retain child storage. Collection can still write the
+program's request, even though no native device holds its data pointer.
+At teardown, if a stuck request, a retained Process
 binding or a retained engine domain (`ctx->eng_kept`) keeps the program arena
 allocated, the child's 68k blocks stay untouched in that arena while its
 native seglist record and child record are freed.
@@ -2246,8 +2449,8 @@ and probes at least every 20 ms of scheduled sleep, since even a live port
 can be disarmed. Native `WaitIO()` removes only that reply. If other messages
 remain on the port, the bridge restores a consumed reply signal. A nested
 `WaitIO()` on the marked timer returns `IOERR_NOCMD`. Submissions cannot
-reuse the slot. If a program `GetMsg()` takes the reply first, it marks the
-native message free and leaves the slot hold for the waiter.
+reuse the slot. If a program `GetMsg()` takes the reply first, it clears the
+`queued` mark and leaves the slot hold for the waiter.
 Quick or completed requests need no sleep. Without a current CPU, a usable
 private timer or a reply port, or with a recursive lock hold, the native
 path remains in use. A fault or removal ends service without abandoning
@@ -2256,8 +2459,8 @@ the request. If the Process port is lost during service, the waiter returns
 
 Timer `DoIO()` sets the flags to `IOF_QUICK`, clears the message type and
 calls `BeginIO()` once under the program lock. A quick command returns
-directly. Otherwise the request is pending for `AbortIO()` and uses the
-same serviced wait. Its native fallback collects with `WaitIO()`.
+directly. Otherwise the request is pending for `AbortIO()`, marked `queued`
+until its reply is off the port, and uses the same serviced wait. Its native fallback collects with `WaitIO()`.
 
 Synchronous audio `DoIO()` uses the request's existing destination,
 which can fail to wake the caller if it signals another task or has
@@ -2269,7 +2472,123 @@ A request with a NULL guest reply port owns a private native queue. During
 `OpenDevice`, `DoIO` or native close, the queue can wake the current native caller on
 `SIGB_M68KEMU`. Otherwise it stays in `PA_IGNORE` mode without a task owner.
 For asynchronous replies, `WaitIO` checks completion with the guest lock
-released and calls native `WaitIO` to remove the completed reply.
+released, obtains the lock and calls native `WaitIO` to remove the
+completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
+under the same lock and marks a reply that it takes from under a waiter as
+free, so a waiter returns the result without removing the node again. A
+waiter marks the reply that it collects in the same way for a second waiter,
+except on `audio.device`, see the limitations. A `timer.device` request is
+never marked free there. Its `queued` mark tells the waiter if the reply is
+still on the port. The native `AbortIO()` of a request that the timer has
+replied loops until the node has the type `NT_REPLYMSG`, and it can run
+without the program lock after another task has collected the reply. If
+the Process port is lost in between, the waiter leaves the reply there.
+
+The first collector clears `waiting`. The separate count `waiters` keeps
+the slot, native request and child storage in place until the last
+`WaitIO()` or `DoIO()` caller leaves. The program can still send the same
+request again at that address, but not with another reply port: the late
+waiter still uses the first one, and the program could delete it. A waiter that finds a different program
+address returns `IOERR_NOCMD` without collecting the other request.
+
+If the Process that owns the reply port exits while such a caller is still
+inside, a collected request is not lost. On `timer.device` that is a request
+that is complete and not queued. Elsewhere it must also have the native type
+`NT_FREEMSG`. Only a running input handler control can look the same. It is
+told apart by its `waiting` mark, which a late caller leaves alone. `WaitIO()`
+sets the free type when it takes the reply, and `GetMsg()` when it takes the
+reply from under a caller. `DoIO()` and a quick `BeginIO()` set it when the
+command is done. A `WaitIO()` that finds no reply leaves the type and the
+`waiting` mark alone, except on `audio.device` and `timer.device`, because
+another task's `DoIO()` can still be inside the device.
+
+The request gives up the port and refuses submissions until the last caller
+returns. The child's storage is held until then. After that the request can
+be closed. It can also be sent again with a live reply port, except an
+`audio.device` open, which must be closed and opened again. These requests
+still become lost while a caller is inside:
+- a request that is queued, also with an unread reply on the port;
+- a request with another node type, except on `timer.device`, because a
+  `DoIO()` can still be inside the device;
+- an input handler control while it runs;
+- an `audio.device` request that Paula is being attached to or freed from, which
+  has it marked `draining`;
+- an `audio.device` request with a write message port, unless that port and
+  the reply port are both the child's.
+
+`timer.device` lets no second caller in while one waits. There the child can
+only take the reply of another task's `WaitIO()` or `DoIO()` with `GetMsg()`.
+
+On an idle open or bound copy, `WaitIO()` returns the program's signed `io_Error` at
+once. This also applies after collection with `GetMsg()` or `WaitIO()`.
+An idle `CheckIO()` returns the address without overwriting fields prepared
+for the next submission. A local refusal has already copied out its error,
+so draining its reply at task exit leaves no result to publish.
+A non-audio task-exit drain or a stopped non-audio waiter can collect the
+reply without copying out the result. The slot then has `result_pending`
+set. A surviving task's `WaitIO()` copies the native result and returns
+its error without another removal, even when a stopped timer `DoIO()`
+left the node typed `NT_REPLYMSG`. Copy-out (including through `CheckIO()`)
+clears the mark, and collecting that reply later does not set it again.
+A new submission discards the previous result.
+If a stopped waiter skips copy-out on an original audio request,
+`result_pending` preserves the native error for later waits until reuse.
+These waits leave the program fields and Paula state alone.
+
+Reopening `input.device` can leave a handler command and an unlinked
+`NT_REPLYMSG` on the native request. Both opens and copies stay marked `waiting`
+while a handler control releases the program lock. During that interval,
+before the control posts its reply, a peer's `CheckIO()` returns NULL and
+its `WaitIO()` returns `IOERR_NOCMD`. A non-quick handler control sets
+`queued` before posting its reply. `CheckIO()` can clear `pending` while
+`queued` still reserves the reply for collection. A completed handler
+reply alone does not retain the program arena.
+
+Native `SendIO()` resets the type without removing the previous reply.
+A program's `Remove()` on its own request does not collect the native twin.
+To avoid linking it twice, the bridge retires a completed main reply
+before resubmitting the request. Explicit close, drain and disposal
+of a completed non-audio copy use the same removal rule. `io_unlink_reply()` checks
+membership from the live port's current head under Exec queue protection.
+It never follows stale links from a removed node or an earlier list.
+The search examines at most 4096 nodes. If it cannot reach the reply or
+the end, the bridge keeps the binding and reply. `DoIO()` returns
+`IOERR_NOCMD`, `SendIO()` and `BeginIO()` post nothing, and automatic
+collection, deletion or close cannot free the request. Collect the old
+reply before retrying. The bound also covers a cycle on a shared port.
+Only a queued completion can take that path. An ordinary submission adds
+no lock, allocation or table scan. A port in program memory has a separate
+native list. Rebuilding the program list alone does not clear the twin.
+
+The program can submit another write on the opened audio request after
+`CheckIO()` reports completion or the port signals the reply. If an
+`ADCMD_ALLOCATE` or `ADCMD_FREE` result is still pending, the bridge logs
+once per refused submission and keeps the reply.
+`CheckIO()`, `WaitIO()` or `GetMsg()` applies the result to Paula.
+An audio copy still requires collection of its final reply before reuse.
+
+Before freeing a port owned through `CreateMsgPort()`, deletion detaches
+completed non-audio replies and releases idle bindings, including both
+reply destinations of idle audio requests. Unpublished results stay
+available to a peer. A waiter, drain, lost binding, active operation,
+outstanding audio request or unread audio start message on that port
+prevents deletion. A refused `DeleteMsgPort()` logs once per call. The
+port and signal remain allocated until the program retries successfully.
+A search that reaches its limit can leave earlier replies collected.
+
+For a private UserPort, `CloseWindow()` detaches device requests and drops
+the port copy before Intuition drains and deletes the native port.
+A failed detach leaves the window open and logs the refusal.
+`ModifyIDCMP(window, 0)` also logs a failed detach and returns false.
+On a program-opened window, a program port or a port still shared with
+another window survives either operation with its device bindings intact.
+The bridge strips the window's messages in one linear pass over the
+queue under `Disable()`. It replies after `Enable()`. A long queue can
+therefore delay interrupts. For windows the program did not open itself,
+clear a shared `UserPort` before closing the window.
+Programs must serialize collection, replace stale port addresses before reuse and
+keep other foreign destinations alive. The bridge cannot observe a port
+freed outside these paths or collection by an independent native consumer.
 
 `OpenDevice` does not follow a non-zero `mn_ReplyPort` that is not 34 bytes
 inside the program's memory: a program may store the port only after the
@@ -2278,23 +2597,31 @@ private queue too, marked `retry_reply_port`, and the next submission that
 finds a port in the program's memory moves the request to it and frees the
 private queue.
 
-A request keeps the native reply port `OpenDevice` resolved, and `io_in()`
-does not copy `mn_ReplyPort`. For a non-audio request, `io_submit_map()`,
-which `BeginIO`, `DoIO` and `SendIO` all go through, calls
-`io_refresh_reply_port()`: if the request was opened with a guest reply port
-or is marked `retry_reply_port`, and is idle (not `pending`, which is set at submit and cleared when the
-result is copied out or a stopped waiter collects it, and complete by
-`CheckIO()`), the guest `mn_ReplyPort`
-is resolved again with `m68k_port_twin()`. A port the program set since, or a
+Non-audio copies resolve the program port on every submission, switching
+between a private queue and a program port in either direction. A failed
+allocation preserves the previous binding. Port twins use `PA_SIGNAL` on
+the task that creates the twin. They do not inherit the program's port
+action or signal task, so a parent waiting for a child's signal can miss it.
+
+`io_in()` leaves `mn_ReplyPort` alone. For non-audio opens, `BeginIO`,
+`DoIO` and `SendIO` use `io_submit_map()` to call
+`io_refresh_reply_port()`. If the request started with a program port or
+has `retry_reply_port` set, the bridge resolves `mn_ReplyPort` again with
+`m68k_port_twin()` once `pending` is clear and `CheckIO()` reports completion.
+Asynchronous dispatch sets `pending`. Copy-out or collection by a stopped
+waiter clears it. A port the program set since, or a
 new port built where a freed one was (whose old twin is disarmed), then gets
-the reply. A request in flight, one opened with a zero port, a guest port
-that is zero or outside memory, or a lookup that fails (no memory, shadow
-table full) keeps the native port it has. Copied audio requests re-read the
-port in `audio_copy_reply_port()`; the request that opened `audio.device`
-keeps the one `OpenDevice` gave it.
-If task exit clears the final reply port of an original audio request,
-further submissions fail. A program can close and reopen the request if
-the binding remains usable.
+the reply. A request opened with a zero port keeps its private queue.
+A zero or out-of-range program port or a failed lookup leaves a live
+destination unchanged. After deletion or window detach, an open with
+no usable destination gets a private queue on its next submission and
+retries the program port on later submissions. Allocation failure leaves
+the request unsubmitted. Audio copies use `audio_copy_reply_port()`.
+An audio original normally keeps its open port. After losing a Process
+port on task exit it can require close and reopen.
+
+`io_close_ready()` handles the bounded non-audio wait and collection.
+Only a successful return lets the caller close and release the open.
 
 Audio `DoIO()` holds a waiting mark through collection and any result
 copy. Paula copy-out uses the other mark when it is available, so
@@ -2359,8 +2686,9 @@ observe that work.
 An original audio request is visible before its Paula attachment
 finishes, and submissions on it check the waiting and draining marks. An
 already-dequeued native reply can be returned by a collector while
-Paula work is still in progress. The marks do not arbitrate a race
-between native `GetMsg()` and `WaitIO()` removing the same reply.
+Paula work is still in progress. The program lock arbitrates between a
+program's `GetMsg()` and the `WaitIO()` of a single waiter removing the same
+reply, not between two waiters on an audio request.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
 native collectors. Waiting for deferred native I/O can
@@ -2376,15 +2704,16 @@ the port again outside it. If a port is disarmed between those checks, the
 remover can count a polling interval as an uncontrolled native wait.
 When the poller sees the stop, it calls native `AbortIO()` once if the
 request is eligible and still incomplete. The deadline for a native call
-applies across the full plain releases for this abort and the stopped
-poller's native collection. The bounded reply poll starts after any abort
+applies across the full plain release for this abort. The stopped poller
+collects the reply under the lock. The bounded reply poll starts after any abort
 returns. If the request is still incomplete at the locked sample after
 50 one-tick delays, the poller detaches itself so the remover can return.
 It keeps the binding marked and polls until it can collect the reply.
 The program must keep the request and its buffers live throughout. Collection
-clears pending and sets `NT_FREEMSG` if the mapping still matches. The
+clears pending if the mapping still matches, and a collected reply gets the
+type `NT_FREEMSG`, except on `timer.device`. The
 runner's `WaitIO()` thunk then skips copy-out.
-`DeleteIORequest()` can poll a draining copy during release. After the
+`DeleteIORequest()` can poll a draining audio copy during release. After the
 release attempt, it logs and refuses deletion if a native request is
 still bound at that address, including a replacement bound during the wait.
 A native sender can already have read the former wakeup
@@ -2393,7 +2722,11 @@ target when the bridge disarms a port.
 Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `console.device`, `input.device`, `keyboard.device`, `gameport.device`,
 `trackdisk.device`, `clipboard.device`. `OpenDevice()` requires a 32-byte
-request header in program memory. With a valid header, an unsupported name
+request header in program memory. A clipboard copy needs room for a
+48-byte `IOStdReq`. It shares the unit with the open. It can exchange IDs
+with the program only if 52 bytes fit and its own `mn_Length` is zero or
+at least 52. Otherwise the ID stays in that copy's native request.
+With a valid header, an unsupported name
 fails with `IOERR_OPENFAIL` and the log message "`<device>` is not supported
 for 68k programs yet".
 
@@ -2406,41 +2739,56 @@ m68k: CreateMsgPort()                     generated thunk → MsgPort shadow
 m68k: CreateIORequest(port, size)         size bytes in containment, mn_ReplyPort and mn_Length set
 m68k: OpenDevice(name, unit, io, flags)   reply port → native port (shadow or twin);
                                           native request of the right size (timerequest,
-                                          IOAudio or IOStdReq); native OpenDevice;
+                                          IOAudio, IOClipReq or IOStdReq); native OpenDevice;
                                           io_Device := an m68k device base (16 vectors) whose
                                           BeginIO/AbortIO (and timer.device's AddTime, SubTime,
                                           CmpTime, ReadEClock, GetSysTime; console.device's
                                           RawKeyConvert) are thunks; io_Unit as a handle
-m68k: DoIO / WaitIO                       DoIO: reply port resolved again if idle; io_in;
+                                          (ConUnit address or -1 for console)
+m68k: DoIO / WaitIO                       DoIO retires a completed main reply and refreshes the
+                                          reply port if idle. If io_prepare refuses the command,
+                                          DoIO returns the refusal's error. Otherwise io_prepare
+                                          calls io_in
                                           timer DoIO: BeginIO once, quick returns directly
                                           timer waits: service interrupts while pending
-                                          lock released around the native call
+                                          lock released around the native wait,
+                                          held again to collect the reply
                                           io_out unless stopped during the wait
-                                          WaitIO: IOERR_NOCMD on a retained Process binding
-                                          or a timer request with an active waiter
-m68k: SendIO / BeginIO                    reply port resolved again if idle; io_in; native
-                                          call; io_out at once for IOF_QUICK
+                                          WaitIO returns IOERR_NOCMD if unmapped, retained on
+                                          a departed Process port or already waiting on a timer
+                                          Idle open or copy returns the program's signed io_Error
+                                          A peer gets the saved non-audio result after a task
+                                          drain or stopped wait, without another removal
+                                          After a stopped wait on an audio original, a peer
+                                          gets the native error without audio copy-out
+m68k: SendIO / BeginIO                    retire a completed main reply and refresh the port if idle
+                                          io_prepare completes refusals with their error
+                                          and replies unless quick. Accepted commands go
+                                          through io_in and dispatch, io_out at once if quick
 m68k: CheckIO                             zero if unmapped, unfinished, a marked audio copy,
                                           or retained on a departed Process port;
                                           otherwise returns the m68k request (io_out for
-                                          non-audio requests or pending audio results)
+                                          non-idle non-audio requests or pending audio results)
 m68k: AbortIO                             only for a request in flight; Exec skips draining audio
                                           copies and bindings retained on a departed Process port
                                           Returns zero even if native audio refuses the abort.
 m68k: GetMsg(replyport)                   a replied request is recognised (m68k_ioreq_of) and io_out run
-m68k: CloseDevice(io)                     aborts an in-flight non-audio request (including one
-                                          with waiting/draining at entry) when the device has a
+m68k: CloseDevice(io)                     ignores non-audio copies, moves them to an equal open
+                                          or collects them before the last matching close
+                                          aborts an in-flight non-audio request (including one
+                                          with waiters or waiting/draining) when the device has a
                                           unit (or timer.device), polls completion and marks
                                           within one bound, writes back completion fields,
                                           collects the reply and closes immediately; defers only
                                           on timeout, an uncleared mark at entry or during drain,
                                           a linked input handler reply, or a retained Process
-                                          binding (deferred close waits for CloseDevice retry or
-                                          teardown); an audio original stays open if it still has
+                                          binding. An audio original stays open if it still has
                                           copies after the close attempt
                                           The last native audio close waits for worker exit.
 ```
 
+For `IND_ADDHANDLER` and `IND_REMHANDLER` the twin's `io_Data` stays null.
+The bridge sends its own request pointing to its own native interrupt.
 `IND_ADDHANDLER` installs a native input handler at the guest priority.
 The input task tries the program lock and runs the handler on a dedicated
 interpreter CPU and guest stack. The handler gets the guest event chain in
@@ -2484,7 +2832,7 @@ and the native event is left alone. Inserted events, copies and their
 payloads are backed by native storage for the rest of the dispatch.
 `IND_REMHANDLER`, `CloseDevice`, and task exit wait for the input task to
 remove the handler before freeing that storage. `IND_WRITEEVENT` translates
-up to 16 chained `InputEvent`s.
+only the `InputEvent` at `io_Data` and passes a null `ie_NextEvent`.
 
 ### IORequest Shadow Layouts
 
@@ -2501,19 +2849,51 @@ up to 16 chained `InputEvent`s.
 
 ### IDCMP Message Flow
 
-1. `OpenWindow` creates the Window shadow; `window_userport_sync()` gives the
-   native `UserPort` a 34-byte m68k MsgPort (`mp_Flags`, `mp_SigBit` copied, so
-   programs can `Wait()` on `1 << mp_SigBit` themselves) at `M68K_WIN_USERPORT`
-   (86); `ModifyIDCMP` makes it come and go
-2. `WaitPort`/`GetMsg` resolve the port shadow; `GetMsg` creates an IntuiMessage
-   shadow (`imsg_to_m68k()`), fills `MouseX/MouseY`, `Seconds/Micros`,
-   `IDCMPWindow` (reverse lookup of the Window shadow) and `IAddress` (the
-   program's own gadget through `gadmap`), updates the window's mouse position,
-   and syncs gadget and menu state back
-3. `ReplyMsg` replies natively and destroys the shadow; `GT_GetIMsg`/
-   `GT_ReplyIMsg` follow the same pattern
-4. A program that sets `Window->UserPort` itself (a shared port) has the native
-   window follow (`window_userport_in()`)
+Only the bridge's `OpenWindow` and `OpenWindowTagList` vectors mark
+a Window entry as `program_window`. `OpenWindowTags` calls the latter.
+A Window entry alone says nothing about who reads the port. System
+requesters use native `SysReqHandler` and `window.class` uses native
+`WM_HANDLEINPUT`. Their queues stay native, including a port shared
+with a known native window. Workbench and screen ports are outside
+this mechanism.
+
+1. `window_userport_sync()` copies an Intuition port into a 34-byte MsgPort
+   (type 4) at the address stored at Window offset 86. A program can instead
+   store its own port there and call `ModifyIDCMP`. `window_userport_in()`
+   attaches its native twin or a port from `CreateMsgPort`.
+2. On return from graphics `WaitTOF` or DOS `Delay`, `idcmp_publish()`
+   checks the calling task, the destination port and the empty program list.
+   Under the same exclusion as Exec `GetMsg`, `idcmp_take()` takes only
+   the native head. The reply port identifies Intuition and `IDCMPWindow`
+   identifies the window. Conversion and replies run outside the port lock.
+3. `imsg_to_m68k()` sets `mn_Length` to the 52 bytes of the copy, maps the
+   reply port, window and gadget, copies mouse coordinates and timestamps
+   and updates menu state. Outside publication it also copies the gadget
+   and string state back.
+   A classic requester's gadgets stay alive while a message naming them
+   is being converted for publication or is still published. Publication
+   leaves requesters and gadgets for the collection of the message.
+   `idcmp_collected()` then ends the
+   requester and copies the gadget and string state back, once, when
+   `GetMsg` takes the copy or, if the program unlinked it itself, before
+   its reply. The message entry records the program port address.
+   `ml_addtail()` links the copy at port offset 20. If the copy or its
+   reply port cannot be allocated, the native head is restored and an
+   entry just made for the reply port is given back.
+4. Publication leaves signals alone. `Wait`, `SetSignal` and `WaitPort`
+   publish nothing. `WaitPort` returns a published copy without taking it.
+   `GetMsg` unlinks and returns the copy first. For `GT_GetIMsg` the bridge
+   puts the original back at the native head for GadTools to filter.
+   A program can also unlink the copy itself. It must reply to input it
+   takes. `ReplyMsg` replies natively and retires the mapping.
+5. On private close the original goes back for Intuition's close drain.
+   On disable or shared close the bridge clears the native `UserPort`,
+   retires that window's linked copies and strips its input from the
+   current queue. It deletes a private port before calling native
+   `ModifyIDCMP(window, 0)`, which then sees a null port. Deleting an
+   owned port or freeing a twin retires the publication before address
+   reuse. Discarding a queued verify request clears its window, code
+   and qualifier as in Intuition's close drain.
 
 `OpenWindow`, `OpenWindowTagList` and system requester windows copy the native
 `IDCMPFlags` to offset 82, including zero. The `ModifyIDCMP` thunk writes back
@@ -2761,7 +3141,8 @@ keeps its `CMF_` bits, which have the same values in both headers.
 
 `developer/debug/test/m68kemu_host/Makefile` builds with `-std=c++20` against the
 stub headers in `stubs/` (`aros/`, `dos/`, `exec/`, `proto/`) and includes the
-production sources directly.
+production sources directly. The device runners require the current request,
+wait and task-exit definitions from the selected source tree.
 
 | Test | File | What it tests |
 |------|------|---------------|
@@ -2794,6 +3175,7 @@ production sources directly.
 | child projection | regressions/run_child_projection.py, test_child_projection.c | `create_proc`, `child_entry`, the `CreateNewProc` and `CreateProc` entries, the tag walker, the Process registry and the seglist copy extracted from the sources with a recording fixture: 191 checks in eight groups, among them a cancelled child, an owned copy and duplicate `NP_FreeSeglist` tags |
 | memory bounds | regressions/run_memory_bounds.py, test_memory_bounds.cpp | compiles `m68k_read16/32`, `m68k_write16/32` and `AROSMoira::read16/write16/read16OnReset/read16Dasm` extracted verbatim from the sources against a fixture; arenas of 0, 1, 2, 3, 4 and 17 bytes, the last complete word/longword, partial accesses, wrapping addresses near `UINT32_MAX`; rejected writes leave memory unchanged; custom-register dispatch, both sentinels and the low-vector guard; `--sanitize` adds ASan/UBSan |
 | device IORequests cleanup | regressions/run_device_ioreqs_cleanup.py, test_device_ioreqs_cleanup.c | task exit and teardown, peer submissions, audio reply routing and writeback, retained requests and late completion |
+| copied non-audio IORequests | regressions/run_io_copied_requests.py, test_io_copied_requests.c | timer, keyboard, console and input copies through the request paths, clipboard writes, update and reads across requests, clipboard, trackdisk and keyboard refusals with separate replies, unmatched copies, owner close with completing and stalled copies, slot pressure, saved results, address reuse and teardown |
 | input close and drain | regressions/run_input_close_drain_race.py, test_input_close_drain_race.c | a drain during handler removal, deferred close and replacement during a close delay |
 
 `make test` runs all of them; `make test-memory-bounds` and
@@ -2833,6 +3215,111 @@ Messages the code prints mark the first group.
   Program](#loading-a-program) (overlays among them) fail the load
   (`m68kemu_memory.c`).
 - Devices outside `known_devices[]` do not open (`m68kemu_devices.c`).
+- A mapped Window can belong to another program.
+  A close outside the bridged paths above bypasses console cleanup.
+  Keep the native Window live until the unit is closed.
+- When tasks of the same program close the same Window through
+  `CloseWindow` or `FreeSysRequest`, the later close can match a
+  replacement Window that reuses its native and program addresses.
+- Closing a window drops the entries of its Window and port. The copies
+  of its `RastPort` and `Layer` stay until the program ends.
+- If `WM_ICONIFY` leaves the window open, device requests on its
+  `UserPort` have already been detached. A finished one keeps its result
+  for `WaitIO` and posts no message to the port.
+- A stalled drain, repeated new opens or a busy UserPort can defer window closure.
+  Earlier units may already be closed. A stalled unit marked
+  `close_deferred` refuses further commands on the open and its copies.
+  `CloseWindow`, `FreeSysRequest` and `DisposeObject` return no status
+  to signal refusal. The program must retry a deferred close itself.
+  Once a request has lost its Process port (`lost_process_port`), the
+  drain cannot succeed on retry.
+- A retry that passes the initial drain runs the program's destructor
+  again after a refused superclass disposal.
+- `WM_CLOSE` can return zero when a peer has already closed the
+  Window during the drain. The bridge skips the second close.
+- If native `WM_ICONIFY` leaves the window open, its mapping remains
+  but its console units have already been closed.
+  This happens on a second `WM_ICONIFY` after reopening with `WM_OPEN`.
+- If the program's dispatcher handles `WM_CLOSE` or `WM_ICONIFY` without
+  closing the window, the console units drained before dispatch stay
+  closed.
+- Finish reads before closing the window. A close can abort a pending
+  read and consume its reply, leaving `IOERR_ABORTED` in the request.
+  A task in `Wait` may wake to an empty port and `WaitPort` may keep
+  waiting. A reader already in `WaitIO` can collect the abort itself.
+  After the binding is gone, `WaitIO` returns `IOERR_NOCMD`.
+- `RawKeyConvert` returns -1 once window closure removes the last
+  console open, even through a saved `io_Device`. Keep unit -1
+  (`CONU_LIBRARY`) open for independent conversion. `CDInputHandler`
+  has no thunk and the normal unsupported vector returns zero.
+- The console unit copy can lag native changes. Refresh discards
+  program edits. Close invalidates the copy. Discard the old request
+  and all its copies before reusing a unit. If a later open reuses the
+  same `ConUnit` address, the stale `io_Device` and `io_Unit` pair can
+  match that open and direct I/O to its window.
+- On a console open or a copy, including unit -1, the bridge refuses
+  `CD_ASKKEYMAP`, `CD_ASKDEFAULTKEYMAP`, `CD_SETKEYMAP` and
+  `CD_SETDEFAULTKEYMAP` locally with `IOERR_BADLENGTH` for any size. The
+  native pointer tables have no 68k conversion, and the native device
+  would keep a default map in program memory after the program exits.
+  A program cannot install a key map. `RawKeyConvert` uses the default map.
+- All devices refuse `NSCMD_DEVICEQUERY` with `IOERR_NOCMD`. The native
+  result includes a pointer to a native command table.
+- For a non-null buffer passed directly to a device through `io_Data`,
+  all `io_Length` bytes must fit in program memory. Zero length is allowed.
+  For `console.device` `CMD_WRITE` with length -1 the bridge looks for a
+  NUL in program memory and passes the byte count before it. A bad span
+  or missing NUL returns `IOERR_BADLENGTH`. This check does not cover
+  `audio.device` buffers.
+- `gameport.device` refuses `GPD_READEVENT`, `GPD_ASKTRIGGER` and
+  `GPD_SETTRIGGER` with `IOERR_NOCMD`. The event and trigger structures
+  have no conversion. `GPD_ASKCTYPE` and `GPD_SETCTYPE` transfer one byte.
+- `trackdisk.device` refuses `TD_GETGEOMETRY` with `IOERR_NOCMD`. The
+  driver would write a native `DriveGeometry` into program memory.
+- `trackdisk.device` refuses the extended commands (`ETD_READ` and the
+  others with `TDF_EXTCOM`) with `IOERR_NOCMD`. The native request has no
+  `iotd_Count` or `iotd_SecLabel` for the driver to read. Use the plain
+  commands.
+- `input.device` refuses `IND_ADDEVENT` with `IOERR_NOCMD`. The device
+  would read the program's events with native fields.
+- `IND_WRITEEVENT` copies the four previous-key bytes for `IECLASS_RAWKEY`
+  and two words for `IECLASS_NULL`, `IECLASS_RAWMOUSE`, `IECLASS_POINTERPOS`,
+  `IECLASS_TIMER`, `IECLASS_NEWMOUSE` and `IECLASS_NEWPOINTERPOS` with
+  `IESUBCLASS_COMPATIBLE`. The other subclasses of `IECLASS_NEWPOINTERPOS`
+  hold an address and are refused with `IOERR_NOCMD`. So is any other class
+  whose position is not zero, since it can hold an address there.
+  A short bound request or a missing or incomplete 22-byte event returns
+  `IOERR_BADLENGTH`. All requests share one translated event.
+  Wait for one request before sending the next.
+- `keyboard.device` refuses `KBD_READEVENT` with `IOERR_NOCMD`. The driver
+  would write native events into the buffer. `KBD_READMATRIX` transfers bytes.
+- `AbortIO()` returns zero whatever the native device answers. Collect the
+  request with `WaitIO()`. It does not reach a command that another task
+  runs through `DoIO()`, other than on `timer.device` and `audio.device`.
+  A console read there waits for input or for the device to close.
+- When no 68k device base can be allocated, `OpenDevice()` still succeeds
+  and `io_Device` is zero. That request works only through the bridge's
+  Exec calls, such as `DoIO()` and `SendIO()`: it has no base for calls
+  through a device vector. Its copies are refused.
+- The device command refusals apply equally to the opened request and
+  copies matched to that open.
+- `clipboard.device` refuses `CBD_CHANGEHOOK` with `IOERR_NOCMD` for both
+  installation and removal. Clipboard changes cannot invoke a program hook.
+- `clipboard.device` refuses `CBD_POST` with `IOERR_NOCMD`. Deferred writes
+  would let a later reader send a native message to a program port that
+  may no longer exist. Programs can write directly with one or more
+  `CMD_WRITE` calls followed by `CMD_UPDATE`.
+- `clipboard.device` refuses `CBD_CURRENTREADID` and `CBD_CURRENTWRITEID`
+  locally with `IOERR_BADLENGTH` when the request lacks a usable ID field.
+  The only result would replace the private transaction ID.
+- `trackdisk.device` refuses `TD_ADDCHANGEINT` and `TD_REMCHANGEINT` with
+  `IOERR_NOCMD`. No disk change interrupt is installed.
+- `trackdisk.device` refuses `TD_REMOVE` with `IOERR_NOCMD` when `io_Data`
+  is nonzero. A null `io_Data` leaves the result to the native driver.
+- `keyboard.device` refuses `KBD_ADDRESETHANDLER` and `KBD_REMRESETHANDLER`
+  with `IOERR_NOCMD`. The program cannot join the reset handler list.
+- `keyboard.device` also refuses `KBD_RESETHANDLERDONE` with `IOERR_NOCMD`
+  even with null data. The program cannot acknowledge a native reset.
 - A 68k input handler (`IND_ADDHANDLER`) may call `RawKeyConvert()` of
   console.device, `Signal()`, `AllocMem()`, `FreeMem()`, `AllocVec()`,
   `FreeVec()` and `PutMsg()` within the input bridge's limits. A refused
@@ -2914,6 +3401,48 @@ Messages the code prints mark the first group.
 
 Further limitations visible in the code:
 
+- Program memory bounds cannot identify allocation boundaries. If a
+  clipboard request has `mn_Length` zero or at least 52 and the first
+  52 bytes fit in program memory, the bridge reads and writes the ID
+  even if the allocation ends at byte 48. A 48-byte request must set
+  its length to protect the next four bytes.
+- A private ID belongs to one native twin. Resetting the offset cannot
+  cancel an unfinished transaction. If a program abandons a short read,
+  writes with a stale read ID fail, unless the device's current write ID
+  has the same number. `CMD_UPDATE` clears that private ID. It fails and
+  leaves the read lock held, or ends the read when the numbers match. A
+  copy with a live private ID keeps its slot until the transaction or
+  the open ends, so enough abandoned ones can fill the table.
+- `CloseDevice()` or program exit during a read or write transaction
+  leaves the native unit locked while another open keeps the unit. The
+  last close frees it. This applies to full requests too.
+  This behavior predates the clipboard changes.
+- `SendIO()` and `BeginIO()` of a clipboard command return only when the
+  native device has run it, as the native device does its work in the
+  caller. If the unit is held by another task or program, the calling
+  task waits for it and the program's other tasks run on.
+- Polling exposes at most one IntuiMessage per port. A nonempty program
+  list, a device reply or other native message at the head blocks further
+  publication. `MENUVERIFY`, `SIZEVERIFY` and `REQVERIFY` stay native.
+  Collect them with `GetMsg` before polling for subsequent events.
+  Polling without `WaitTOF` or `Delay` reveals no new messages.
+- When the shadow table is full, `GetMsg` cannot convert an IntuiMessage.
+  It returns zero and the message it took is lost.
+- Publication requires a valid list and a `PA_SIGNAL` port targeting the
+  calling program task. The bridge never publishes to a Process's
+  `pr_MsgPort` or to a borrowed port found through native `FindPort`.
+  Looking up the program's own public port preserves its ownership.
+  Publication is suppressed during `Forbid`, `Disable` and interrupt
+  handling. Pointer state may be sampled at the wait.
+  Intuition can coalesce only messages still on its native queue. Avoid
+  sharing a polled port with independent native readers unknown to the bridge.
+- Drain the old port before changing a window's destination. Teardown
+  finds linked copies by window, but cannot drain an earlier native
+  queue. Close windows before task exit. Native class disposal and an
+  implicit child close can leave stale window entries in the bridge.
+- On SMP a sender on another CPU may already hold a port pointer when
+  the bridge clears `UserPort`. The queue lock protects list operations
+  and cannot keep that pointer alive across deletion.
 - The Window copy leaves `NextWindow`, `FirstRequest`, `DMRequest`,
   `BorderRPort`, `Parent`, `Descendant`, `Pointer`, `WindowPort`, `MessageKey`,
   `CheckMark`, `ScreenTitle`, `ExtData` and `IFont` untranslated and initially
@@ -2929,6 +3458,9 @@ Further limitations visible in the code:
   window relinks it, as on a classic system. Classic `Requester.ReqGadget`
   lists require fresh, unmapped gadgets and cannot include GadTools
   mirrors. `AddGList` still addresses the window only.
+- `WaitPort` returns the address of the port, not of the message, when
+  the first message is a native one that has no copy yet and is no
+  device reply. Take the message with `GetMsg`.
 - The bridge ignores `GTLV_CallBack` and uses the native listview renderer.
   An unrecognized `GTLV_ShowSelected` gadget becomes `NULL`.
 - `GTSL_DispFunc` has the same instruction budget and library call limits
@@ -2998,6 +3530,9 @@ Further limitations visible in the code:
   leaves outstanding hold that child's storage until those slots are
   collected, released or resubmitted after completion, or until teardown,
   and outstanding I/O at teardown can keep the program arena allocated.
+  A program must give a request that replied to a departed Process port a
+  live reply port before it sends the request again. The old address can
+  still lead to the freed native port.
   See [Device I/O Path](#device-io-path).
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
@@ -3015,6 +3550,39 @@ Further limitations visible in the code:
   it. Selected voices restart from their registers only if all four channels
   can be allocated together. If that allocation is refused, the channel
   stays silent with its bit set in `DMACONR`, as after a refused first start.
+- When two tasks wait at the same time in `WaitIO()` or `DoIO()` for the same
+  request, opened or copied, `timer.device` refuses the second waiter. On
+  `audio.device` both can collect the reply. The second then removes a node
+  that is no longer on the port's list, which can damage memory. On other
+  devices one removes the reply and both return the result. Until both have
+  returned, close keeps the request allocated. If the program
+  sends it again too early, the outcome for the late waiter depends on the
+  new command:
+  - If it is in flight and the late waiter has not yet seen the first
+    completion, the late waiter waits for it. This is typical of a waiter
+    that polls because the reply port belongs to another task.
+  - If it is in flight and the late waiter has seen the first completion but
+    did not yet have the program lock, the late waiter returns `IOERR_NOCMD`
+    and leaves the request alone. Only a late `WaitIO()` waits instead, if
+    another task waits for the new command.
+  - If it has completed, the late waiter collects its reply. A task in
+    `WaitPort()` does not find that reply.
+  - If it is a `DoIO()` still inside `BeginIO()`, the late waiter can return
+    early, as described in the next entry.
+  - If `GetMsg()` has taken its reply, the late waiter sees the free node
+    and leaves it alone.
+  - If it is an input handler control, the late waiter returns `IOERR_NOCMD`
+    and leaves it alone.
+  - A late waiter that is being removed with `RemTask()` can abort it.
+- `WaitIO()` can return early if another task is still inside `DoIO()` for
+  the same request on a device other than `timer.device` and `audio.device`.
+  Until the device's `BeginIO()` returns, the quick flag that `DoIO()` set
+  makes the request look complete. The `DoIO()` keeps its waiting mark, so
+  the bridge refuses to send the request again until it has returned. A
+  console read is not affected. One more result of the same window:
+  - `WaitIO()` can return `IOERR_NOCMD` although nothing was sent again. This
+    happens if the device clears the quick flag between the two tests that
+    `WaitIO()` makes. Only the result is wrong, the request is left alone.
 - A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.

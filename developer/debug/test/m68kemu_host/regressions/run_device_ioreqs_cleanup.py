@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the device IORequest task-end drain and context cleanup regression."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
 import argparse
 import os
@@ -9,6 +9,8 @@ import re
 import shlex
 import subprocess  # nosec B404 - invokes the developer-selected compiler and test
 import tempfile
+
+from device_commands import device_commands
 
 
 def extract_function(path, name):
@@ -38,41 +40,75 @@ def definitions(source, names):
     return ''.join(out)
 
 
-# Added by the task-end drain. Master has none of them: with --source-root
-# on master the fixture is built without them, as the negative control.
-TASK_END_ONLY = frozenset((
-    'io_slot_done',
-    'input_reply_may_be_linked', 'io_port_wakes_me', 'audio_close_finish',
-    'audio_copy_is_bound', 'port_targets_other', 'io_disarm_reply_ports',
-    'io_drain_bounded', 'io_task_takes_hold', 'io_task_end_tag',
-    'io_task_end_proc_port', 'm68k_devices_task_end', 'm68k_devices_take_hold',
-    'm68k_devices_busy', 'm68k_devices_cleanup',
-))
+def submission_commands(root):
+    headers = root / 'compiler/include/devices'
+    return (device_commands(root) +
+            definitions((headers / 'newstyle.h').read_text(encoding='latin1'), ('NSCMD_DEVICEQUERY',)) +
+            definitions((headers / 'trackdisk.h').read_text(encoding='latin1'), ('TD_GETGEOMETRY',)) +
+            definitions((root / 'rom/devs/gameport/include/gameport.h').read_text(encoding='latin1'),
+                        ('GPD_READEVENT', 'GPD_ASKCTYPE', 'GPD_SETCTYPE', 'GPD_ASKTRIGGER', 'GPD_SETTRIGGER')))
 
 
-def device_functions(task_end):
-    names = (
-        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
+def event_classes(root):
+    header = root / 'compiler/include/devices/inputevent.h'
+    return definitions(header.read_text(encoding='latin1'), (
+        'IECLASS_NULL', 'IECLASS_RAWKEY', 'IECLASS_RAWMOUSE', 'IECLASS_POINTERPOS',
+        'IECLASS_TIMER', 'IECLASS_DISKINSERTED', 'IECLASS_NEWPOINTERPOS', 'IECLASS_NEWMOUSE',
+        'IESUBCLASS_COMPATIBLE', 'IESUBCLASS_PIXEL', 'IESUBCLASS_TABLET', 'IESUBCLASS_NEWTABLET'))
+
+
+def console_types(root, output):
+    """Public native unit declaration for the console device double."""
+    public = root / 'rom/devs/console/include'
+    devices = root / 'compiler/include/devices'
+    unit = (public / 'conunit.h').read_text(encoding='latin1')
+    keymap = (devices / 'keymap.h').read_text(encoding='latin1')
+    types = definitions((public / 'console.h').read_text(encoding='latin1'), ('M_LNM',))
+    types += definitions((devices / 'inputevent.h').read_text(encoding='latin1'), ('IECLASS_MAX',))
+    types += definitions(unit, ('PMB_ASM', 'PMB_AWM', 'MAXTABS'))
+    types += re.search(r'^struct KeyMap\s*\{[^}]*\};', keymap, re.M)[0].replace('CONST ', 'const ') + '\n'
+    types += re.search(r'^struct ConUnit\s*\{[^}]*\};', unit, re.M)[0] + '\n'
+    (output / 'console_types.inc').write_text(types)
+
+
+def console_units(root, output):
+    """Public unit types and the production 68k copy."""
+    console_types(root, output)
+    shadow = root / 'rom/m68kemu/m68kemu_shadow.c'
+    size = definitions(shadow.read_text(), ('M68K_CONUNIT_SIZE',))
+    return size + ''.join(extract_function(shadow, name) for name in (
+        'm68k_console_unit_out', 'm68k_console_unit_create',
+        'm68k_console_unit_free', 'm68k_console_refresh'))
+
+
+def device_functions():
+    return (
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_takes_time',
+        'clip_id_fits', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'm68k_port_twin', 'm68k_port_twin_pin', 'io_port_task',
         'm68k_port_twins_freed', 'port_twin_in_ioreqs', 'm68k_port_twins_cleanup',
-        'io_reply_port', 'audio_copy_idle', 'io_free_slot', 'io_open_slot',
+        'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release',
+        'io_unlink_reply', 'm68k_devices_detach_port', 'io_copy_idle',
+        'io_has_copy', 'io_holds_clip', 'io_free_slot', 'io_open_slot',
         'audio_copy_reply_port', 'audio_open_owner',
-        'io_refresh_reply_port', 'io_wait_drained', 'io_submit_map',
+        'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
+        'io_new_copy', 'io_port_held', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
-        'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
-        'input_reply_may_be_linked', 'io_port_wakes_me', 'io_wait', 'audio_drain',
-        'io_release', 'm68k_release_audio_copy', 'audio_close_finish',
+        'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'io_port_wakes_me', 'io_wait_polls',
+        'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel', 'io_wait', 'audio_drain',
+        'm68k_release_copy', 'audio_close_finish',
         'audio_copy_is_bound', 'audio_close', 'm68k_audio_cleanup',
-        'port_targets_other', 'io_disarm_reply_ports', 'io_drain_bounded',
+        'port_targets_other', 'input_reply_may_be_linked', 'io_disarm_reply_ports', 'io_drain_bounded',
         'io_task_takes_hold', 'io_task_end_tag', 'io_task_end_proc_port',
         'm68k_devices_task_end', 'm68k_devices_take_hold', 'm68k_devices_busy',
         'm68k_devices_cleanup',
-        'io_do_request',
-        'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO',
+        'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice', 'input_handler_complete',
+        'io_own_port_done', 'io_do_request', 'io_waiter_done', 'io_do_bound', 'io_wait_bound',
+        'm68k_DoIO', 'm68k_SendIO', 'm68k_CheckIO',
         'm68k_WaitIO', 'm68k_AbortIO',
     )
-    return [name for name in names if task_end or name not in TASK_END_ONLY]
 
 
 def prepare(root, output):
@@ -86,24 +122,17 @@ def prepare(root, output):
     devices_text = devices.read_text()
 
     constants = definitions(header_text, (
-        'M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_TASKS',
-        'SIGB_M68KEMU', 'SIGF_M68KEMU',
+        'M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_TASKS', 'M68KEMU_MAX_OWNED_PORTS',
+        'SIGB_M68KEMU', 'SIGF_M68KEMU', 'IO_DRAIN_TICKS', 'EXEC_REMOVE_WAIT_TICKS',
     ))
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     constants += devices_text[start:devices_text.index('static struct M68KIoMap *io_find')]
-    task_end = 'm68k_devices_task_end(' in devices_text
-    if task_end:
-        constants += definitions(header_text, ('IO_DRAIN_TICKS',))
-    else:
-        constants += '#define IO_DRAIN_TICKS 50\n'
-    constants += definitions(header_text, ('EXEC_REMOVE_WAIT_TICKS',))
+    constants += submission_commands(root)
+    constants += definitions((root / 'compiler/include/devices/input.h').read_text(
+        encoding='latin1'), ('IND_WRITEEVENT',))
     (output / 'constants.inc').write_text(constants)
 
-    iomap = ''
-    if task_end:
-        iomap = ('#define HAVE_DEVICE_TASK_END 1\n' +
-                 re.search(r'struct M68KHoldWaiter\s*\{[^}]*\}', header_text, re.S).group() +
-                 ';\n')
+    iomap = re.search(r'struct M68KHoldWaiter\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
     iomap += re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
     (output / 'iomap.inc').write_text(iomap)
 
@@ -114,8 +143,9 @@ def prepare(root, output):
 
     for fn in ('shadow_register', 'shadow_lookup', 'shadow_remove'):
         parts.append(extract_function(thunks, fn))
-
-    dev_fns = device_functions(task_end)
+    for fn in ('is_window_shadow', 'm68k_windowptr_in'):
+        parts.append(extract_function(bridge / 'm68kemu_shadow.c', fn))
+    parts.append(console_units(root, output))
 
     parts.append('static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];\n')
     parts.append('static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
@@ -123,16 +153,12 @@ def prepare(root, output):
     parts.append('static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
     parts.append('static void audio_discard_write_msg(struct Message *msg);\n')
     parts.append('IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);\n')
-    parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
+    parts.append('BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
 
-    index = dev_fns.index('io_wait')
-    dev_fns[index:index] = ['io_wait_polls', 'io_wait_cancel']
-    for fn in dev_fns:
+    for fn in device_functions():
         parts.append(extract_function(devices, fn))
 
-    if not task_end:
-        parts.append('static void m68k_devices_cleanup(struct M68KEmuContext *ctx) { (void)ctx; }\n')
-
+    parts.append(extract_function(bridge / 'm68kemu_shadow.c', 'm68k_msgport_destroy'))
     parts.append(extract_function(tasks, 'm68k_ts_drop'))
 
     (output / 'production.inc').write_text('\n'.join(parts) + '\n')

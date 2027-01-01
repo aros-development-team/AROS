@@ -1874,6 +1874,28 @@ Use `PROCESS_PORT_ARGS="--source-root /path/to/AROS"` with either target to
 select the production source. The runner accepts `--prepare-only --build-dir`
 with a fresh directory to emit the extracted code without compiling.
 
+## Polled IDCMP and IntuiMessage replies
+
+`test-intuimessage-reply-port` and `test-intuimessage-reply-port-sanitize`
+exercise publication on return from `WaitTOF` and `Delay`, and collection
+through Exec and GadTools. They inspect the program list on a copied port,
+a shared twin and an owned port. The requester case uses Intuition's
+`sysreqhandler_getmsg`. The class case models the native `GetMsg` in
+`WM_HANDLEINPUT`. The fixture covers verify requests, signal and task
+guards, message order, program removal, device refusal and teardown.
+A published gadget message must have its state copied back once, when
+the program takes or replies it, and `GT_GetIMsg` must filter it before
+its requester ends. A nearly full table publishes nothing and leaves
+`GetMsg` the last entry. A program port survives a window whose
+`UserPort` was overwritten.
+Input and notification copies give their own length.
+The program clears the second window's `UserPort` while its input is
+still on the native queue, then closes it with or without first calling
+`ModifyIDCMP(window, 0)`. Only the first window's input remains on the
+shared port for GadTools to deliver.
+Native calls, heap and layout conversion use doubles. The fixture does
+not model real input timing, SMP scheduling or execution of 68k code.
+
 ## Font bridge
 
 Run from the repository root:
@@ -2219,6 +2241,194 @@ checks distinct native storage, Exec flag replacement, message priority
 and final reply identity. It exercises port changes, reclamation under
 table pressure, preservation of an unread reply, and a fresh open at an
 address previously occupied by a copy.
+
+## io-copied-requests
+
+Run `make test-io-copied-requests` or `make test-io-copied-requests-sanitize`
+from `developer/debug/test/m68kemu_host`. The runner accepts `--source-root`
+for running the same fixture against a separate baseline tree.
+
+The runner takes the whole device bridge from `m68kemu_devices.c`, except
+input handler installation, which the fixture replaces with recording stubs.
+The fixture models native Exec `DoIO`, `SendIO`, `WaitIO`, `CheckIO` and
+`AbortIO`. A device completes quickly or keeps the request until
+the test completes it or aborts it, and every native allocation is recorded.
+The program opens a device, copies the request byte for byte and submits the
+copy: `TR_GETSYSTIME` through `DoIO`, `TR_ADDREQUEST` through `SendIO` with
+`CheckIO`, `WaitIO` and `AbortIO`, and keyboard, console and input commands.
+It checks refusal of a copy on a unit or device the program did not open and
+of a copy submitted after its open closed, `CloseDevice()` on a copy, the
+open's close with a copy in flight that finishes on abort and one that does
+not, a full table, an open and a different copy at a copy's address, and
+teardown. The fixture requires the copied-request and command preparation
+paths in the selected tree.
+
+The runner takes `IOClipReq` and the command numbers from the public
+headers. A model clipboard receives two writes and an update on one
+request. The program resets the ID and offset, reads the bytes in two
+pieces and reads again for zero bytes. Checks cover the advancing offset,
+the separate read and write IDs, both current-ID queries and the -1 ID
+at update and end of read. A second read continues on a copy with its
+own port. The fixture checks quick completion, `CheckIO()`, `WaitIO()`,
+`GetMsg()` and abort after the device has replied. It resets the ID and
+offset after polling and verifies that collection preserves both resets.
+Other cases cover stale reads and writes, a wrong update ID, a failed
+write, a read that skips bytes with null data, a result saved at task
+exit and an unread reply collected on close.
+
+The full conversation runs twice with a 52-byte request, once with the
+length set to 52 and once with it unset, including the copied read.
+Both current-ID queries overwrite `io_ClipID` with the
+unit's write ID. The program resets it to zero before starting a write.
+With no transaction open, reusing the current nonzero ID for `CMD_WRITE`
+or `CMD_UPDATE` makes the native device release a lock it does not hold.
+The model tracks the task that owns the unit lock and its nesting depth.
+Closing the device during a write leaves the lock held.
+
+A 48-byte request with a nonzero short length precedes a live heap
+block. The fixture checks the private ID across writes, updates and reads through the zero-byte
+read, including a new write after both current-ID queries were refused
+with `IOERR_BADLENGTH`. It compares the next block's header and contents,
+checks partial declarations and the end of program memory, and verifies
+that refused queries never reach the device. An unset length still
+requires room for all 52 bytes in program memory. A full allocation with
+a short declaration keeps the ID private until the length is corrected.
+A copy with an open write
+survives slot pressure and commits. A short request built where a full
+one was starts with ID zero. Refusing `CBD_CHANGEHOOK`
+and `CBD_POST` leaves the offset and ID alone.
+
+A second task writes through `DoIO()`, `SendIO()` and a quick `BeginIO()`
+while the first holds the unit. The model device checks that it waits
+without the program lock, and that a console read is queued under it.
+
+The runner also takes the request creation, deletion and Remove thunks
+and the native port ownership and destruction functions. Cases cover a
+busy delete followed by completion and deletion, an idle private queue,
+equal timer opens after the original fields were overwritten, and closing
+over an old stack frame. A peer closes the first timer while the second
+close sleeps. The surviving close must drain the inherited copy once.
+Reuse changes the port in both directions, retries
+a failed allocation, replaces a polled copy with another device's copy
+and opens a device at the same address.
+
+Copies of trackdisk, clipboard, keyboard and input requests exercise local
+refusals through `SendIO()`, both forms of `BeginIO()` and `DoIO()`.
+The fixture checks the owner's binding, the copy's separate reply,
+collection by `WaitIO()` and `GetMsg()`, idle waits, abort, ordinary
+reuse and owner close. A refusal supersedes a saved native count.
+Deferred owner close blocks reuse before reply collection.
+The fixture changes ports and then owners with a refusal
+still queued, and checks that task exit leaves the published error alone.
+It deletes a shared port with unread refusals, recreates the port at the
+same address and checks reuse and close across a rebuilt list.
+A copy drained at task exit keeps its unpublished timer result even when
+other copies fill the table.
+
+A copy that timed out on the close of its open works again on an equal
+open made later. A reply that moves to an equal open while the first one
+closes stays queued. An open whose unit gets no handle fails. A copy of a
+timer open can also replace an audio copy that has done no I/O at the
+same address. An input command does not return an earlier error, and the
+key repeat intervals reach the device as times, also from a copy with
+only the 40 bytes of a `timerequest` left in program memory. Reusing that
+copy for `IND_WRITEEVENT` fails locally. The event cases check previous
+key bytes, ignored links to valid and out-of-range events, incomplete
+first events, signed position words including COMPATIBLE, and refusal
+of PIXEL, TABLET and NEWTABLET with and without an address.
+The program sees the quick flag cleared as soon as the device keeps a request.
+
+A peer opens an equal timer and closes the original while another
+close waits on a copy. The copy must accept a fresh command on the
+surviving open as soon as the waiter collects the abort.
+A copy that lost a child's Process port stays refused after the move.
+The fixture checks that submission leaves the old list untouched.
+
+With two waiters, the first collects while the other is still in
+`WaitIO()` or `DoIO()`. A full table refuses another copy until the
+late caller returns. The fixture checks deletion, replacement, cleanup,
+port detach, child storage, close during the wait, a resend collected
+by `GetMsg()`, a resend with another reply port, a private port armed for
+a newer call and refusal to wait for or collect a different program
+address.
+
+A child Process also ends while another task is inside `WaitIO()` for a
+request that replies to the child's port. If the child collected the reply
+with `WaitIO()`, `DoIO()` or `GetMsg()`, or completed it with a quick
+`BeginIO()`, the request can be sent again and closed after the late caller
+returns, by the program or at its end. An audio open can only be closed. The
+cases cover `timer.device`, `audio.device` and the other devices.
+`timer.device` refuses a second caller, so the child takes the reply there
+with `GetMsg()`. For the other ways the fixture counts a caller by hand. An
+unread reply, a command in flight, a running `DoIO()` and a running handler
+control still make the request lost. So does an audio request whose write
+message goes to the port of a second child. Both children then end at the
+same time, and the storage of the first one must stay held. While a `DoIO()`
+is inside the device, another task's early `WaitIO()` returns but the request
+cannot be sent again.
+
+The fixture's `timer.device` has the private flag that the native one sets
+with a reply. The test fails if `AbortIO()` finds that flag on a node without
+the reply type, where the native device would loop. The timer expires and a
+peer takes the reply just before `CloseDevice()` or a stopped `WaitIO()`
+aborts the request.
+
+For `console.device` the runner extracts the typed Window lookup. The
+fixture passes a mapped Window to units 0, 1 and 3,
+writes while a copied read waits, and collects the input byte. It checks
+missing and wrong-type entries, a Window known only to another context,
+the DOS sentinel, native rejection of unit 2 with a valid Window and
+the ignored payload on unit -1.
+
+The production `CloseWindow` thunk drains units on the selected Window.
+Cases cover an original or copied read, another window, a stall after
+one unit has closed, explicit retry and late `CloseDevice`. The delay hook
+models a peer finishing a synchronous write or collecting the abort with
+`WaitIO` and closing the device or the same window. Reopening on another
+window reuses the slot and both request addresses, and in one case the
+copy's slot and native allocation too. The second read must
+remain pending. When a keyboard read still uses the Window's UserPort,
+closure must defer after draining the console. Retry detaches the
+completed keyboard reply and preserves its result.
+
+`FreeSysRequest` keeps a busy requester mapped and drains its console
+before a successful retry frees the window. If a peer frees it during
+the drain, the first caller must skip the native free. The requester
+fixture also checks that the text list survives refusal and that
+teardown keeps the texts and Window while a live unit still names it or
+a request replies to its port, the start message of an audio write
+included. A keyboard read on that port defers
+`FreeSysRequest` as it does `CloseWindow`.
+
+The fixture drives the `window.class` close, iconify and disposal arms of
+`do_method` and the `DisposeObject` thunk against recording native methods.
+It models subclasses that return zero or refuse the attribute query,
+a busy drain, and a peer sending `WM_CLOSE` during disposal with and
+without a subsequent reopen. It checks both Window mappings inside the
+destructor. A simulated dispatcher opens a console after the first
+drain. The forwarding arms of `thunk_boopsi_dispatch` must drain it
+or refuse the superclass call, including disposal with a fresh message.
+When the superclass returns, the closed Window must have no mapping left,
+and one opened at the same address keeps its own. A keyboard read on the
+class window's own `UserPort` refuses the close; one on a port the
+program made or another window uses does not, and native close must not
+find that port on the Window. The fixture does not run 68k code.
+
+The `Wait`, `WaitPort` and `GetMsg` thunks show how the closing task
+can consume the read reply. `RawKeyConvert` runs with and without a
+separate unit -1 open across window closure.
+
+The key map query and installation cases exercise local
+`IOERR_BADLENGTH` on a window unit, unit -1 and their copies
+through `DoIO`, `SendIO` and quick and non-quick `BeginIO`. They check
+the reply, the untouched buffer and count, and absence of native dispatch.
+
+The runner takes the public `ConUnit` declaration and the production
+one-way copy. The fixture checks the 68k offsets, array contents, hidden
+pointers, shared and independent units, allocation failure, storage reuse
+and teardown. It checks cursor updates before reply collection, idle,
+incomplete and complete `CheckIO` polls, collection through `WaitIO` and `GetMsg`,
+an empty `GetMsg` and a resize during `Wait`.
 
 ## audio-write-start-reply
 
@@ -2757,7 +2967,7 @@ The timer `WaitIO()` and `DoIO()` cases run with all user signals allocated.
 They check `DoIO()` submission through `BeginIO()` and quick return,
 VBlank deadlines inside the call, outer registers, quick and completed
 requests, stale and shared signals, ignored and foreign ports, reuse from a server
-and `AbortIO()`.
+and `AbortIO()`. The collected request must keep its reply type.
 
 ## Chipset sources armed during Wait
 
@@ -2809,8 +3019,7 @@ and allocation, posting, freeing and context teardown with a live allocation.
 
 `make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
 and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
-to test another checkout. The master stub completes DoIO successfully and
-fails the check for an installed native handler.
+to test another checkout with the same input bridge.
 
 ## Engine calls while another one is out
 
@@ -3244,6 +3453,20 @@ The ExecBase refresh also checks that a native sync preserves `AttnFlags`.
 `test_engine.cpp` checks the word and the 68k startup test of `AFF_68881`
 after root CPU selection.
 
+## Rejected device commands
+
+`test-device-ioreqs-cleanup` reuses a standard request for
+`NSCMD_DEVICEQUERY` and another unknown command. The bridge refuses the
+query locally. The device double receives the other command. The cases
+check zero and nonzero program counts, buffer guards and an asynchronous
+completion that supplies its own count on error. The fixture also checks
+gameport event and trigger refusals and one-byte controller types.
+
+`test-io-copied-requests` checks device queries, keyboard event reads and
+trackdisk geometry refusals. It checks transfers ending at the last byte
+of program memory and one byte beyond, including console writes with
+length -1 with and without a terminating NUL.
+
 ## Device requests at task exit
 
 Both targets below are part of `test` and have `-sanitize` variants.
@@ -3266,9 +3489,39 @@ the close drain lock drop without calling `WaitIO()` on the lost port; and
 a peer collecting a request before Process exit sets `lost_process_port`).
 A nested timer `WaitIO()` cannot take the outer waiter's slot. A peer
 `GetMsg()` during collection leaves no reply for a second removal.
-A stopped timer `DoIO()` clears its waiting mark without copying out the result.
-`test-input-handlers` covers `CloseDevice()` on `input.device`, including
-handler removal and linked handler replies. Cleanup leaves the binding and
+The idle request cases cover unmapped and open requests, `WaitIO()` after
+`CheckIO()`, and another wait after collection with `WaitIO()` or `GetMsg()`.
+They reopen `input.device` with `IND_ADDHANDLER` or `IND_REMHANDLER` still
+set, then submit that command to check that a posted reply remains
+collectible. The fixture uses `input_handler_complete()` to post the reply.
+It submits again after `CheckIO()` and collects just the new handler reply.
+The fixture removes a middle reply, skips poisoned links on a removed
+node and stops on a cycle. It submits two audio writes with only `CheckIO()`
+between them and repeats the pair without polling. Each write leaves one
+reply. The fixture checks for one log entry when a pending `ADCMD_ALLOCATE`
+or `ADCMD_FREE` result prevents reuse, then polls and submits again.
+It calls `m68k_msgport_destroy()` with active and idle bindings, checks the
+diagnostic and both audio destinations, then uses a private queue until
+a new program port is available. The menu lifecycle fixture checks that a
+busy UserPort blocks disabling events and closing the window. Retrying
+the close drops the port shadow. The port lifecycle fixture checks signal
+ownership across refusal and successful deletion.
+A release hook checks the quick flag and node type visible to a peer
+between a quick console write and native `DoIO()`.
+A peer calls `WaitIO()` after a child exit drain, a stopped `WaitIO()`
+and a stopped timer `DoIO()`. Each case checks that the program receives
+the native result without a second removal. If the child already polled
+the result, its exit leaves fields the peer prepared alone.
+On an original audio request, a peer receives the native error after a
+stopped wait while the program fields stay unchanged.
+
+`test-input-handlers` covers quick completion, collection with `WaitIO()`
+and `GetMsg()`, and `CloseDevice()` with an uncollected error reply
+followed by an unrelated message. A peer tries to poll and wait during
+registration.
+A pre-bound copy posts its own reply and installs a handler on the open.
+An equal open inherits both. The last close collects the reply and removes
+the handler. Automatic cleanup leaves the binding and
 links of a possible input handler reply untouched, including a linked reply,
 a reopened request with an old command and a reply already taken by a native
 consumer. As before, a handler reply still queued on a 68k child's Process
@@ -3278,7 +3531,7 @@ reply for the DOS packet. The explicit `WaitIO()` case completes after the
 cleanup poll budget.
 
 `test-input-close-drain-race` models a drain during handler removal and
-replaces a request during a close delay. Non-audio close polls for an
+replaces a request during a close delay. The extracted `io_close_ready()` polls for an
 existing mark, rechecks after handler removal and each delay, and leaves a
 changed binding alone. Reuse of the same native address and program address
 in the same slot can pass the check. A deferred close stays deferred until
@@ -3290,7 +3543,7 @@ The completion poll is bounded per request. Native Paula, abort,
 synchronous I/O, close, input handler removal and program lock
 reacquisition can outlast it. Synchronous audio `DoIO()` can block
 when its existing port cannot wake the caller. Audio `WaitIO()` retains
-its native waiting behavior. An eligible non-quick refusal writes
+its native waiting behavior. An eligible non-quick audio busy refusal writes
 `IOERR_UNITBUSY` and posts no reply. The program must serialize
 collection through `WaitIO()` and `GetMsg()`.
 
@@ -3317,9 +3570,19 @@ through completion. The fixture models replies and lock drops with
 doubles and quarantines freed allocations.
 
 `DEVICE_IOREQS_CLEANUP_ARGS` and `INPUT_CLOSE_DRAIN_RACE_ARGS` pass runner
-options such as `--source-root PATH`. Pointed at master, which has no
-task-end drain, the runners leave out the functions this change adds and
-the fixtures fail on their checks: that is the negative control.
+options such as `--source-root PATH`. Both runners require the drain,
+copy and command preparation helpers. The request cleanup runner also
+requires the task-end and handler completion definitions in that tree.
+
+`test-device-ioreqs-cleanup` also checks the clipboard change hook and post port,
+trackdisk change interrupts and keyboard reset controls through `DoIO()`,
+`SendIO()` and quick and non-quick `BeginIO()`. A recording device accepts
+the open and records the data pointer without following it. The fixture
+checks the program's memory, reply collection, close with an unread reply,
+null `TD_REMOVE` and ordinary commands through the same entry points.
+It reuses the trackdisk request for removal and ordinary I/O without
+collecting the add reply, with both a program port and a null reply port.
+`TD_MOTOR` shares its number with `CBD_POST` and must still reach trackdisk.
 
 ## Intuition window, screen and prop hooks
 

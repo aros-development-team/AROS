@@ -24,8 +24,8 @@ typedef int BOOL;
 #define MEMF_CLEAR 1
 #define M68KEMU_MAX_SHADOWS 8
 
-struct Node { struct Node *ln_Succ, *ln_Pred; };
-struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
+struct __attribute__((__may_alias__)) Node { struct Node *ln_Succ, *ln_Pred; };
+struct __attribute__((__may_alias__)) List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
 #if defined(__AROSEXEC_SMP__)
 /* An SMP build also locks the port's message list */
 typedef const UBYTE *CONST_STRPTR;
@@ -57,10 +57,11 @@ struct M68KEmuContext
     struct { ULONG cia_trace; } chipset;
     IPTR *handles;
     UWORD num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE idcmp_owed; ULONG idcmp_port; } shadow_map[M68KEMU_MAX_SHADOWS];
     ULONG num_gadmap;
     struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; void *msi_buffer, *msi_undo; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_menumap;
+    struct IntuiMessage *publishing;
     UWORD num_requesters, num_ended_requesters;
 };
 
@@ -140,6 +141,8 @@ static ULONG fx_shadow_register(struct M68KEmuContext *ctx, ULONG addr, void *p,
     ctx->shadow_map[i].m68k_addr = addr;
     ctx->shadow_map[i].native_ptr = p;
     ctx->shadow_map[i].type = type;
+    ctx->shadow_map[i].idcmp_port = 0;
+    ctx->shadow_map[i].idcmp_owed = FALSE;
     return addr;
 }
 
@@ -777,6 +780,37 @@ int main(void)
         FX_CHECK(memcmp(fx_memory + FX_OK, marker, sizeof(marker)) == 0);
     }
     FX_CHECK(fx_live_count == 0 && fx_context.num_shadows == 2 && !fx_get());
+
+    /* Publication removes the last native message before converting it.
+       The gadget must survive both conversion and later retirement passes. */
+    fx_seed_shared();
+    FX_CHECK(fx_call(240, FX_ENDREQ, FX_WINDOW) == TRUE);
+    if (fx_window.FirstRequest && fx_window.FirstRequest->ReqGadget)
+    {
+        struct Gadget *ok = fx_window.FirstRequest->ReqGadget;
+        fx_end_by_gadget();
+        fx_queue(&fx_msgs[0], &fx_window, IDCMP_GADGETUP, ok);
+        calls = fx_end_calls;
+        fx_context.publishing = &fx_msgs[0];
+        FX_CHECK(fx_deliver(&fx_msgs[0]) == FX_OK && gadget_native(&fx_context, FX_OK) == ok);
+        FX_CHECK(fx_end_calls == calls && !fx_context.num_ended_requesters);
+        fx_context.publishing = NULL;
+        FX_CHECK(fx_shadow_register(&fx_context, FX_IMSG, &fx_msgs[0], fx_imsg_layout.shadow_type));
+        fx_context.shadow_map[fx_context.num_shadows - 1].idcmp_owed = TRUE;
+
+        /* The program has taken the published copy off its port. From here
+           on it may free the requester and its gadgets. */
+        idcmp_collected(&fx_context, FX_IMSG);
+        FX_CHECK(fx_end_calls == calls + 1 &&
+                 m68k_read16(&fx_context, FX_ENDREQ + FX_FLAGS) == (POINTREL | SIMPLEREQ));
+        fx_shadow_remove(&fx_context, FX_IMSG);
+        UBYTE marker[FX_SHARED_END - FX_OK];
+        memset(marker, 0xa5, sizeof(marker));
+        memcpy(fx_memory + FX_OK, marker, sizeof(marker));
+        fx_translate(NULL);
+        FX_CHECK(!memcmp(fx_memory + FX_OK, marker, sizeof(marker)));
+        FX_CHECK(!fx_live_count && !fx_context.num_gadmap && fx_context.num_shadows == 2);
+    }
 
     /* A window without a UserPort has no queued message to wait for */
     fx_window.UserPort = NULL;

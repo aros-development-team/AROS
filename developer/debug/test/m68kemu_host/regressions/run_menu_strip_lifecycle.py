@@ -28,12 +28,6 @@ def function(path, name):
     return f'#line {line} "{path.name}"\n' + source[match.start():end] + '\n'
 
 
-def has_function(source, name):
-    masked = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
-                    lambda m: ''.join('\n' if c == '\n' else ' ' for c in m[0]), source)
-    return re.search(r'(?m)^[^\n;{}]*\b' + re.escape(name) + r'\s*\([^;{}]*\)[^;{}]*\{', masked) is not None
-
-
 def menu_constants(root, bridge, header_text, offsets_text, thunks_text, intuition, abi):
     consts = []
     includes = root / 'compiler/include'
@@ -80,14 +74,11 @@ def prepare(root, output):
     offsets_text = offsets.read_text(encoding='latin-1')
     thunks_text = thunks.read_text(encoding='latin-1')
 
-    # Extract menustrips/gtmenus capacity constants if defined, else fall back to legacy sizes.
     consts = []
-    for name, fallback in (('M68KEMU_MAX_MENUITEMS', '512'),
-                           ('M68KEMU_MAX_MENUSTRIPS', '8'),
-                           ('M68KEMU_MAX_GTMENUS', '16')):
+    for name in ('M68KEMU_MAX_MENUITEMS', 'M68KEMU_MAX_MENUSTRIPS', 'M68KEMU_MAX_GTMENUS'):
         m = re.search(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+([^\n]+)', header_text, re.M)
-        consts.append(f'#define {name} {m[1] if m else fallback}\n')
-    for name in ('M68K_WIN_USERPORT',):
+        consts.append(f'#define {name} {m[1]}\n')
+    for name in ('M68K_WIN_USERPORT', 'M68K_WIN_IDCMPFLAGS'):
         m = re.search(r'^[ \t]*#define[ \t]+' + name + r'[ \t]+([^\n]+)', offsets_text, re.M)
         if not m:
             raise ValueError(f'{offsets}: #define {name} not found')
@@ -102,8 +93,6 @@ def prepare(root, output):
             raise ValueError(f'{thunks}: #define {name} not found')
         consts.append(f'#define {name} {m[1]}\n')
 
-    has_owned = 'BOOL owned;' in header_text and 'menustrips[' in header_text
-    consts.append(f'#define HAS_MENUSTRIP_OWNED {1 if has_owned else 0}\n')
     consts.extend(re.findall(r'^#define M68K_WIN_MENUSTRIP\b.*\n', offsets_text, re.M))
     abi = (bridge / 'm68k_offsets.txt').read_text(encoding='latin-1')
     offset = re.search(r'^OFF\|Window\|MenuStrip\|(\d+)\|', abi, re.M)[1]
@@ -125,13 +114,8 @@ def prepare(root, output):
                'items_from_m68k', 'menus_from_m68k', 'items_free', 'menus_free'):
         prod += function(thunks, fn)
 
-    if has_function(thunks_text, 'gt_native_of'):
-        prod += function(thunks, 'gt_native_of')
-    if has_function(thunks_text, 'gt_strip_native'):
-        prod += function(thunks, 'gt_strip_native')
-    for fn in ('strip_of', 'strip_detach_window', 'strip_detach_native'):
-        if has_function(thunks_text, fn):
-            prod += function(thunks, fn)
+    for fn in ('gt_native_of', 'strip_detach_window', 'strip_detach_native'):
+        prod += function(thunks, fn)
 
     for fn in ('menu_m68k_of', 'textattr_in', 'gt_sync_item', 'gt_sync_mirror',
                'gt_drop_font', 'gt_finish_layout', 'gt_layout_value', 'menu_layout_tags',
@@ -141,6 +125,7 @@ def prepare(root, output):
                'menus_sync_back', 'imsg_to_m68k'):
         prod += function(thunks, fn)
 
+    prod += function(thunks, 'thunk_intuition_ModifyIDCMP_p')
     prod += function(thunks, 'thunk_intuition_CloseWindow')
     prod += function(thunks, 'thunk_intuition_SetMenuStrip_t')
     prod += function(thunks, 'thunk_intuition_ClearMenuStrip_t')

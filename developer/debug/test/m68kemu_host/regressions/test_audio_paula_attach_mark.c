@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Host regression: an audio request stays marked while Paula attaches.
     m68k_paula_attach() can release the program lock. With the request
@@ -28,6 +28,7 @@ typedef int32_t  LONG;
 typedef uintptr_t IPTR;
 typedef int BOOL;
 typedef void *APTR;
+typedef char *STRPTR;
 typedef const char *CONST_STRPTR;
 typedef IPTR BPTR;
 
@@ -69,7 +70,7 @@ typedef IPTR BPTR;
 #define D(x) ((void)0)
 #define bug(...) ((void)0)
 
-struct Node {
+struct __attribute__((__may_alias__)) Node {
     struct Node *ln_Succ;
     struct Node *ln_Pred;
     UBYTE ln_Type;
@@ -77,7 +78,7 @@ struct Node {
     char *ln_Name;
 };
 
-struct List {
+struct __attribute__((__may_alias__)) List {
     struct Node *lh_Head;
     struct Node *lh_Tail;
     struct Node *lh_TailPred;
@@ -466,6 +467,7 @@ static BOOL g_next_begin_quick = FALSE;
 static ULONG g_aborts, g_native_waits;
 static BOOL g_abort_completes;
 static void (*g_in_wait)(struct IORequest *io);
+static struct IORequest *g_in_flight;
 
 static BYTE OpenDevice(CONST_STRPTR name, ULONG unit, struct IORequest *io, ULONG flags)
 {
@@ -507,6 +509,7 @@ static void BeginIO(struct IORequest *io)
     {
         io->io_Flags &= (UBYTE)~IOF_QUICK;
         io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        g_in_flight = io;
     }
 }
 
@@ -524,6 +527,21 @@ static struct IORequest *CheckIO(struct IORequest *io)
     if (io->io_Message.mn_Node.ln_Type == NT_MESSAGE && !(io->io_Flags & IOF_QUICK))
         return NULL;
     return io;
+}
+static struct M68KIoMap *g_watched_slot;
+/* Exec Wait() on the reply port: a peer or the device completes the request. */
+static ULONG Wait(ULONG mask)
+{
+    void (*fn)(struct IORequest *) = g_in_wait;
+
+    g_in_wait = NULL;
+    if (fn)
+        fn(g_watched_slot->native);
+    else if (g_in_flight && !CheckIO(g_in_flight))
+        g_in_flight->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    else
+        abort();
+    return mask;
 }
 static void AbortIO(struct IORequest *io)
 {
@@ -544,16 +562,6 @@ static BYTE WaitIO(struct IORequest *io)
     {
         g_freed_io_ops++;
         return 0;
-    }
-    if (g_in_wait)
-    {
-        void (*fn)(struct IORequest *) = g_in_wait;
-
-        g_in_wait = NULL;
-        fn(io);
-        /* Report an error if the simulated abort did not complete the request. */
-        if (!CheckIO(io))
-            return IOERR_NOCMD;
     }
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
         Remove(&io->io_Message.mn_Node);
@@ -638,6 +646,7 @@ static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
     abort();
 }
 
+#include "no_console_window.h"
 #include "production.inc"
 
 static int g_checks = 0;
@@ -784,7 +793,7 @@ static void hook_owner_submits_copy_during_holder_check(struct M68KEmuContext *c
 }
 
 /* The same, but the owner deletes its completed copy: DeleteIORequest()
-   releases it through m68k_release_audio_copy(). */
+   releases it through m68k_release_copy(). */
 static void hook_owner_releases_copy_during_holder_check(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct Task *saved = g_cur_task;
@@ -793,7 +802,7 @@ static void hook_owner_releases_copy_during_holder_check(struct M68KEmuContext *
     (void)io;
     g_hook_ran = TRUE;
     g_cur_task = g_owner_task;
-    g_owner_released = m && m68k_release_audio_copy(ctx, m);
+    g_owner_released = m && m68k_release_copy(ctx, m);
     g_cur_task = saved;
 }
 
@@ -838,7 +847,7 @@ static struct M68KIoMap *fill_table(struct M68KEmuContext *ctx, ULONG port, ULON
 static BOOL any_slot_marked(struct M68KEmuContext *ctx)
 {
     for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
-        if (ctx->ioreqs[i].waiting || ctx->ioreqs[i].draining)
+        if (ctx->ioreqs[i].waiters || ctx->ioreqs[i].waiting || ctx->ioreqs[i].draining)
             return TRUE;
     return FALSE;
 }
@@ -1219,8 +1228,8 @@ static void peer_aborts_waiting_copy(struct IORequest *io)
     struct Task *waiter = g_cur_task;
     struct MsgPort *port = io->io_Message.mn_ReplyPort;
 
-    CHECK(ctx->gil.depth == 0 && g_watched_slot->waiting && !CheckIO(io) &&
-          port->mp_SigTask == waiter,
+    CHECK(ctx->gil.depth == 0 && g_watched_slot->waiting && g_watched_slot->waiters == 1 &&
+          !CheckIO(io) && port->mp_SigTask == waiter,
           "abort: DoIO waits on an incomplete marked copy with its port bound");
     g_cur_task = g_peer_task;
     m68k_gil_obtain(ctx);
@@ -1257,7 +1266,7 @@ static void test_abort_wakes_waiter(IPTR (*fn)(struct M68KEmuContext *, void *))
         g_in_wait = peer_aborts_waiting_copy;
         CHECK(call_io(&ctx, m68k_DoIO, COPY_ADDR) == (IPTR)(LONG)IOERR_ABORTED &&
               ctx.mem[COPY_ADDR + IO_ERROR] == (UBYTE)IOERR_ABORTED && g_aborts == 1 &&
-              copy->native == io && !is_freed(io) && !copy->waiting && !copy->pending,
+              copy->native == io && !is_freed(io) && !copy->waiting && !copy->waiters && !copy->pending,
               "abort: DoIO collects the native error on the same live copy");
         CHECK(copy->ownport && !copy->ownport->mp_SigTask &&
               copy->ownport->mp_MsgList.lh_Head == (struct Node *)&copy->ownport->mp_MsgList.lh_Tail,
@@ -1327,7 +1336,7 @@ static void test_marked_refusal_completion(BOOL quick)
             prep_audio_copy(&ctx, COPY_ADDR, 0x1000, 1, ADCMD_ALLOCATE, IOF_QUICK);
             g_next_begin_quick = TRUE;
             call_io(&ctx, do_beginio, COPY_ADDR);
-            CHECK(!copy->pending && io->io_Message.mn_Node.ln_Type == NT_MESSAGE &&
+            CHECK(!copy->pending && io->io_Message.mn_Node.ln_Type == NT_FREEMSG &&
                   (io->io_Flags & IOF_QUICK),
                   "completion: the old quick BeginIO completed without a native reply");
         }

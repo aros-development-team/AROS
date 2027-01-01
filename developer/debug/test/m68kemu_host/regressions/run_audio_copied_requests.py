@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the focused audio-copied-requests regression against an AROS source tree."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
 import argparse
@@ -10,6 +10,8 @@ import re
 import shlex
 import subprocess  # nosec B404 - this developer test runs a selected compiler
 import tempfile
+
+from run_device_ioreqs_cleanup import event_classes, submission_commands
 
 
 def function(source, name):
@@ -26,15 +28,13 @@ def device_prelude(intern):
     return ''.join(line + '\n' for line in re.findall(rf'^#define (?:{names}) [^\n]+', intern, re.M))
 
 
-def audio_device_bridge(source, intern):
+def audio_device_bridge(root, source, intern):
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the audio request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
-    bridge = device_prelude(intern) + bridge
-    if 'struct M68KInputHandler\n{' not in bridge:
-        return bridge
+    bridge = submission_commands(root) + event_classes(root) + device_prelude(intern) + bridge
     start = bridge.index('/* The m68k InputEvent union')
-    end = bridge.index('static struct InputEvent input_events', start)
+    end = bridge.index('static struct InputEvent input_event;', start)
     # A call to either input-only operation is a dispatch error in these tests.
     stubs = '''static void input_remove_handlers(struct M68KEmuContext *ctx,
                                   struct M68KIoMap *map, struct Task *task)
@@ -49,7 +49,7 @@ static void input_handler_complete(struct M68KEmuContext *ctx,
 }
 
 '''
-    return bridge[:start] + stubs + bridge[end:]
+    return bridge[:start] + stubs + function(source, 'input_has_xy') + '\n' + bridge[end:]
 
 
 def prepare(root, output):
@@ -57,9 +57,8 @@ def prepare(root, output):
 
     intern = (root / 'rom/m68kemu/m68kemu_intern.h').read_text()
     fields = re.search(r'struct M68KIoMap\s*\{[^}]*\}', intern, re.S).group()
-    separate_paula = '#define FIXTURE_SEPARATE_PAULA 1\n' if 'm68k_paula_holder(' in source else ''
-    (output / 'audio_map.inc').write_text(separate_paula + fields + ';\n')
-    (output / 'audio_bridge.inc').write_text(audio_device_bridge(source, intern))
+    (output / 'audio_map.inc').write_text(fields + ';\n')
+    (output / 'audio_bridge.inc').write_text(audio_device_bridge(root, source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()
     names = ('thunk_exec_GetMsg', 'thunk_exec_DeleteIORequest_m',
              'thunk_exec_AllocMem', 'thunk_exec_FreeMem')

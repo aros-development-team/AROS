@@ -518,6 +518,10 @@ static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 #include "ports.inc"
 #include "tags.inc"
 struct DosList;
+static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
+{ (void)ctx; (void)port; (void)take; return 0; }
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
+
 #include "thunks.inc"
 
 /* Offsets of the 68k wire layout used by the caller. */

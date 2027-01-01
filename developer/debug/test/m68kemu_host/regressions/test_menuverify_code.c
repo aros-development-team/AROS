@@ -42,6 +42,7 @@ struct M68KEmuContext {
     struct ShadowEntry shadow_map[1];
     UWORD num_shadows, num_menumap, num_gadmap;
     BOOL trace_calls, trace_end, trace_after_msg;
+    struct IntuiMessage *publishing;
 };
 
 static ULONG reply_address;
@@ -118,6 +119,10 @@ static void gadgets_sync_back(struct M68KEmuContext *ctx) {}
 static BOOL m68k_wbstartup_reply(struct M68KEmuContext *ctx, ULONG addr) { return FALSE; }
 static void m68k_reply(struct M68KEmuContext *ctx, ULONG addr) {}
 static void bug(const char *format, ...) {}
+
+static BOOL idcmp_linked(struct M68KEmuContext *ctx, UWORD slot, BOOL take)
+{ (void)ctx; (void)slot; (void)take; return FALSE; }
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
 
 #include "menuverify_code.inc"
 

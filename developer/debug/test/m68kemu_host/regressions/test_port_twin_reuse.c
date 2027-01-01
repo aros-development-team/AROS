@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Host regression for native MsgPort twins when guest memory is freed and
     reused by another task. Exercises the production shadow table, heap
@@ -37,6 +37,9 @@ typedef bool BOOL;
 #define PA_SIGNAL 0
 #define PA_IGNORE 2
 
+#define ADCMD_FREE 9
+#define ADCMD_ALLOCATE 32
+
 #define M68K_LIB_VERSION 20
 #define M68K_LIB_REVISION 22
 struct Device { struct { UWORD lib_Version, lib_Revision; } dd_Library; };
@@ -50,7 +53,7 @@ struct Task
     ULONG dead_signals;
 };
 
-struct Node
+struct __attribute__((__may_alias__)) Node
 {
     struct Node *ln_Succ;
     struct Node *ln_Pred;
@@ -59,7 +62,7 @@ struct Node
     char *ln_Name;
 };
 
-struct List
+struct __attribute__((__may_alias__)) List
 {
     struct Node *lh_Head;
     struct Node *lh_Tail;
@@ -368,6 +371,7 @@ static struct IORequest *CheckIO(struct IORequest *io)
 {
     return io->io_Message.mn_Node.ln_Type == NT_MESSAGE ? NULL : io;
 }
+static ULONG Wait(ULONG mask) { (void)mask; abort(); }
 
 /* io_submit_map() can wait for another task's mark on an audio copy */
 static void m68k_gil_release(struct M68KEmuContext *ctx)
@@ -547,6 +551,13 @@ static void io_slot_done(struct M68KEmuContext *c, struct M68KIoMap *m)
     (void)c;
     (void)m;
 }
+/* Every request this fixture submits is open, so none is a new copy. */
+static struct M68KIoMap *io_new_copy(struct M68KEmuContext *c, ULONG addr, const struct M68KIoMap *replace)
+{
+    (void)c;
+    (void)addr;
+    abort();
+}
 
 static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
@@ -554,6 +565,9 @@ static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, U
     (void)start;
     (void)end;
 }
+
+static void Disable(void) {}
+static void Enable(void) {}
 
 #include "accessors.inc"
 static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
@@ -584,19 +598,15 @@ static void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
     ctx->mem[ctx->ioreqs[0].m68k + IO_FLAGS] = io->io_Flags;
 }
 
-#include "production.inc"
+static BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    abort();                            /* no copies here */
+}
 
-#ifndef HAVE_PORT_TWINS_CLEANUP
-static void m68k_port_twin_pin(struct M68KEmuContext *c, struct MsgPort *p)
-{
-    (void)c;
-    (void)p;
-}
-static void m68k_port_twins_cleanup(struct M68KEmuContext *c)
-{
-    (void)c;
-}
-#endif
+static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+
+#include "production.inc"
 
 /* -- Fixture helpers -- */
 
@@ -787,6 +797,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     struct Task task2 = { "inflight2", TRUE, 0, 0 };
     struct IORequest io1, io2;
     struct M68KIoMap map2;
+    BOOL mine;
     struct MsgPort *twin1, *twin2;
     ULONG mport1, mport2;
     BOOL own = FALSE;
@@ -842,7 +853,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delayed_io = &io2;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&ctx, &map2) == 0, "io_wait completes on a disarmed port twin");
+    CHECK(io_wait(&ctx, &map2, map2.m68k, &mine) == 0, "io_wait completes on a disarmed port twin");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) until the reply arrived");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on a PA_IGNORE port");
     CHECK(task1.dead_signals == 0 && task2.sigs == 0,
@@ -860,7 +871,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delay_ticks_left = 2;
     delay_calls = 0;
     gil_releases = gil_obtains = 0;
-    CHECK(io_wait(&ctx, &map2) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
+    CHECK(io_wait(&ctx, &map2, map2.m68k, &mine) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
           "io_wait polls a PA_IGNORE port whose other flag bits are set");
     CHECK(gil_releases == 1 && gil_obtains == 1,
           "a live poll releases the program lock once through reply collection");
@@ -903,7 +914,7 @@ static void test_stopped_poll_thunk(enum PollReply reply)
     const IPTR err = m68k_WaitIO(&ctx, &addr);
     CHECK(err == (IPTR)(LONG)IOERR_ABORTED && io_aborts == 1 && io_collections == 1 &&
           IsListEmpty(&port->mp_MsgList) && !ctx.ioreqs[0].pending &&
-          io.io_Message.mn_Node.ln_Type == NT_FREEMSG &&
+          io.io_Message.mn_Node.ln_Type == NT_REPLYMSG &&
           ctx.mem[addr + IO_ERROR] == 0x5A && ctx.mem[addr + IO_FLAGS] == 0xA5 &&
           !ctx.faulted && !ctx.ioreqs[0].waiting && !ctx.ioreqs[0].queued,
           "a stopped poller aborts unit-zero timer I/O and collects once without copy-out");
@@ -995,6 +1006,7 @@ static void test_iowait_other_task_on_armed_port(void)
     struct Task waiter = { "waiter", TRUE, 0, 0 };
     struct IORequest io;
     struct M68KIoMap map;
+    BOOL mine;
     struct MsgPort *twin;
     ULONG mport;
     BOOL own = FALSE;
@@ -1023,7 +1035,7 @@ static void test_iowait_other_task_on_armed_port(void)
     delayed_io = &io;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&ctx, &map) == 0, "io_wait from another task completes cleanly");
+    CHECK(io_wait(&ctx, &map, map.m68k, &mine) == 0, "io_wait from another task completes cleanly");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) while waiting on another task's port");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on another task's port");
     CHECK(owner.sigs == (1UL << 21), "reply on armed port still signalled its owning task");

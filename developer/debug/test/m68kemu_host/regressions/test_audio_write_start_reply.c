@@ -72,13 +72,13 @@ typedef bool BOOL;
 struct Device { struct { UWORD lib_Version, lib_Revision; } dd_Library; };
 struct Unit;
 struct Task { ULONG tc_SigAlloc; };
-struct Node {
+struct __attribute__((__may_alias__)) Node {
     struct Node *ln_Succ, *ln_Pred;
     UBYTE ln_Type;
     BYTE ln_Pri;
     char *ln_Name;
 };
-struct List {
+struct __attribute__((__may_alias__)) List {
     struct Node *lh_Head, *lh_Tail, *lh_TailPred;
     UBYTE lh_Type, l_pad;
 };
@@ -323,6 +323,7 @@ static struct IORequest *CheckIO(struct IORequest *io)
 {
     return (io->io_Flags & IOF_QUICK) || io->io_Message.mn_Node.ln_Type != NT_MESSAGE ? io : NULL;
 }
+static ULONG Wait(ULONG mask) { (void)mask; abort(); }
 static BYTE WaitIO(struct IORequest *io)
 {
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
@@ -380,7 +381,6 @@ static BYTE DoIO(struct IORequest *io) { io->io_Flags = IOF_QUICK; BeginIO(io); 
 
 /* Waveform DMA is outside this fixture. Preserve the allocation owner
    when the device bridge and the register decoder are separate. */
-#ifdef FIXTURE_SEPARATE_PAULA
 static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     ctx->paula_holder = io;
@@ -395,11 +395,7 @@ static void m68k_paula_free(struct M68KEmuContext *ctx)
 {
     ctx->paula_holder = NULL;
 }
-#else
-void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io);
-void m68k_paula_free(struct M68KEmuContext *ctx);
-#endif
-BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
+BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);
 static void Delay(ULONG ticks)
 {
@@ -433,6 +429,13 @@ static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
     abort();
 }
 
+static BOOL m68k_idcmp_delete(struct M68KEmuContext *ctx, struct MsgPort *port)
+{ (void)ctx; (void)port; return FALSE; }
+static ULONG idcmp_head(struct M68KEmuContext *ctx, struct MsgPort *port, BOOL take)
+{ (void)ctx; (void)port; (void)take; return 0; }
+static void idcmp_collected(struct M68KEmuContext *ctx, ULONG mi) { (void)ctx; (void)mi; }
+
+#include "no_console_window.h"
 #include "audio_bridge.inc"
 
 

@@ -188,6 +188,7 @@ static struct IORequest *CheckIO(struct IORequest *io)
 {
     return (io->io_Flags & IOF_QUICK) || io->io_Message.mn_Node.ln_Type != NT_MESSAGE ? io : NULL;
 }
+static ULONG Wait(ULONG mask) { (void)mask; abort(); }
 static BYTE WaitIO(struct IORequest *io)
 {
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)

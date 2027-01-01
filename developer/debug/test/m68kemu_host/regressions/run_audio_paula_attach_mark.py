@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run host regression verifying audio slots stay marked across m68k_paula_attach()."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
 import argparse
 import os
@@ -9,6 +9,8 @@ import re
 import shlex
 import subprocess  # nosec B404 - invokes the developer-selected compiler and test
 import tempfile
+
+from run_device_ioreqs_cleanup import definitions, submission_commands
 
 
 def extract_function(path, name):
@@ -54,7 +56,9 @@ def prepare(root, output):
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     end = devices_text.index('static struct M68KIoMap *io_find')
     constants = ''.join(const_defs) + devices_text[start:end]
-    (output / 'constants.inc').write_text(constants)
+    constants += definitions((root / 'compiler/include/devices/input.h').read_text(
+        encoding='latin1'), ('IND_WRITEEVENT',))
+    (output / 'constants.inc').write_text(constants + submission_commands(root))
 
     iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group() + ';\n'
     (output / 'iomap.inc').write_text(iomap)
@@ -65,25 +69,30 @@ def prepare(root, output):
     parts.append('static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];\n')
     parts.append('static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
     parts.append('static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task);\n')
-    parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
+    parts.append('BOOL m68k_release_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
     parts.append('IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);\n')
 
     dev_fns = [
-        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_takes_time',
+        'clip_id_fits', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
-        'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_free_slot',
+        'io_port_task', 'io_reply_port', 'io_wait_drained', 'audio_copy_idle', 'io_release', 'io_unlink_reply',
+        'io_copy_idle', 'io_has_copy', 'io_holds_clip', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
-        'io_refresh_reply_port', 'io_wait_drained', 'io_submit_map',
+        'io_refresh_reply_port', 'io_copies', 'io_copy_owner',
+        'io_new_copy', 'io_port_held', 'io_submit_map',
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
-        'audio_write_prepare', 'audio_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
-        'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel',
-        'io_wait', 'audio_drain', 'io_release', 'm68k_release_audio_copy',
+        'audio_write_prepare', 'audio_begin', 'io_refuse', 'io_prepare', 'clip_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'io_port_wakes_me', 'io_wait_polls', 'io_wait_done', 'io_in_flight', 'io_collect', 'io_wait_cancel',
+        'io_wait', 'audio_drain', 'm68k_release_copy',
         'audio_close_finish', 'audio_copy_is_bound',
         'audio_close', 'port_targets_other', 'input_reply_may_be_linked',
         'io_disarm_reply_ports', 'io_drain_bounded',
-        'io_do_request',
-        'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO',
+        'io_close_ready', 'io_equal_open', 'io_close_open', 'm68k_CloseDevice',
+        'io_own_port_done', 'io_do_request',
+        'io_waiter_done', 'io_do_bound', 'io_wait_bound',
+        'm68k_DoIO', 'm68k_SendIO',
         'm68k_CheckIO', 'm68k_WaitIO', 'm68k_AbortIO',
     ]
     for fn in dev_fns:

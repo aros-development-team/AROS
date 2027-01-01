@@ -316,6 +316,7 @@ static void bug(const char *fmt, ...)
 }
 
 void m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
+static void m68k_console_refresh(const struct M68KEmuContext *ctx) { (void)ctx; }
 struct BitMap *m68k_bitmap_in(struct M68KEmuContext *ctx, ULONG mb, struct BitMap *scratch);
 /* what m68k_bitmap_in() needs besides the screens; GetBitMapAttr passes no
    scratch BitMap, so planes in program memory are never converted here */

@@ -103,6 +103,7 @@ struct M68KEmuContext {
     GADMAP_DECL
     struct GTLabels *gt_labels;
     ULONG  num_gadmap, num_menumap;
+    struct IntuiMessage *publishing;
 };
 
 struct FakeCpu { ULONG d[8]; ULONG a[8]; };

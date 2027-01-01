@@ -71,7 +71,7 @@ struct M68KEmuContext {
     APTR *handles;
     ULONG num_handles;
     UWORD num_shadows;
-    struct { ULONG m68k_addr; APTR native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct { ULONG m68k_addr; APTR native_ptr; UWORD type; UBYTE program_window; } shadow_map[M68KEMU_MAX_SHADOWS];
     BOOL shadow_full_logged;
     char program_name[1];
     struct { APTR win; WORD dw, dh; } grown[M68KEMU_MAX_GROWN];
@@ -128,10 +128,10 @@ static void m68k_screen_extras(struct M68KEmuContext *c, ULONG addr, struct Scre
 static void rp_state_out(struct M68KEmuContext *c, ULONG mrp, struct RastPort *rp, BOOL font) {}
 static void note_screen_in_bases(struct M68KEmuContext *c, ULONG addr, BOOL opened) {}
 /* screens on the program's own BitMap are not under test here */
-static BOOL screen_bitmap_in(struct M68KEmuContext *c, ULONG ms, struct Screen *s,
+static BOOL screen_bitmap_in(const struct M68KEmuContext *c, ULONG ms, struct Screen *s,
                              ULONG mbm, WORD req_w, WORD req_h) { return FALSE; }
 /* the font a program asks for is not under test here */
-static BOOL textattr_in(struct M68KEmuContext *c, ULONG m68k_ta, struct TextAttr *ta) { return FALSE; }
+static BOOL textattr_in(const struct M68KEmuContext *c, ULONG m68k_ta, struct TextAttr *ta) { return FALSE; }
 static struct TextFont *OpenFont(struct TextAttr *ta) { return NULL; }
 static struct TextFont *OpenDiskFont(struct TextAttr *ta) { return NULL; }
 static void CloseFont(struct TextFont *tf) {}
@@ -204,6 +204,12 @@ static void record_tags(struct TagItem *tags, Tag backfill, Tag title, Tag next)
     }
 }
 
+/* This fixture has no device requests bound to the input port. */
+static BOOL m68k_devices_detach_port(const struct M68KEmuContext *c, const struct MsgPort *port)
+{
+    return port == &input_port;
+}
+
 /* Ordinary Intuition-owned port. Nonzero changes keep the existing port. */
 static BOOL ModifyIDCMP(struct Window *w, ULONG flags)
 {
@@ -250,6 +256,13 @@ static void SetRast(struct RastPort *rp, ULONG pen)
     seen.clears++;
     seen.cleared_port = rp;
     seen.clear_pen = pen;
+}
+
+static BOOL idcmp_release_window(const struct M68KEmuContext *c, ULONG mw, const struct Window *w,
+                                 const struct MsgPort *port, BOOL closing)
+{
+    (void)mw; (void)w; (void)closing;
+    return !port || m68k_devices_detach_port(c, port);
 }
 
 #include "backfill_thunks.inc"
@@ -341,10 +354,35 @@ static void test_window(const struct Scenario *s, ULONG nw)
     fixture_tags(s, FALSE);
     ULONG result = open_window(nw);
     check(result && seen.opens == 1, call, s->label, "native window opened once");
+    check(ctx.num_shadows && ctx.shadow_map[0].program_window, call, s->label, "direct open marks the window");
     check_backfill(call, s);
     check(seen.title == (IPTR)(memory + GUEST_TITLE), call, s->label, "title before backfill converted");
     check(seen.next == (IPTR)(memory + GUEST_SUBTITLE), call, s->label, "screen title after backfill converted");
     check(!seen.super_bitmap, call, s->label, "guest super bitmap omitted");
+}
+
+static void test_window_marker(void)
+{
+    const char *call = "OpenWindow";
+    reset_fixture();
+    shadow_register(&ctx, GUEST_TAGS, &screen, M68K_SHADOW_SCREEN);
+    regs_a[0] = GUEST_NEW;
+    m68k_write32(&ctx, GUEST_NEW + M68K_NW_IDCMPFLAGS, 0);
+    ULONG mw = CALL_OpenWindow(&ctx, NULL);
+    check(mw && seen.opens == 1 && ctx.num_shadows == 2 && !ctx.shadow_map[0].program_window &&
+          ctx.shadow_map[1].m68k_addr == mw && ctx.shadow_map[1].program_window,
+          call, "plain open", "only the direct window is marked");
+    shadow_remove(&ctx, GUEST_TAGS);
+    check(ctx.num_shadows == 1 && ctx.shadow_map[0].m68k_addr == mw &&
+          ctx.shadow_map[0].program_window, call, "move", "mark follows the window");
+
+    /* Removing the last slot leaves its bytes in place. Reuse both
+       the program address and the native Window for a class open. */
+    shadow_remove(&ctx, mw);
+    heap_next = mw;
+    ULONG other = m68k_window_shadow(&ctx, &window);
+    check(other == mw && ctx.num_shadows == 1 && !ctx.shadow_map[0].program_window,
+          call, "reuse", "a native open does not inherit the mark");
 }
 
 static ULONG open_idcmp(ULONG mask, UBYTE fill)
@@ -453,6 +491,7 @@ int main(void)
         test_screen(&cases[i]);
     }
     test_plain_screen();
+    test_window_marker();
     test_idcmp_restore();
     test_idcmp_zero();
     printf("%u checks, %u failures\n", checks, failures);

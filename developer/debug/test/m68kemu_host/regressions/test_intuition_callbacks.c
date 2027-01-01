@@ -16,7 +16,7 @@ static BOOL null_shape;
 #define gadgets_from_m68k(ctx, addr, count) NULL
 #define image_from_m68k(ctx, addr, depth) NULL
 #define newwindow_tags(ctx, addr, tags) 0
-#define m68k_window_shadow(ctx, w) OBJECT
+#define program_window_shadow(ctx, w) OBJECT
 
 static struct Window *OpenWindowTagList(const void *nw, struct TagItem *tags)
 {

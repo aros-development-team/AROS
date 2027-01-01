@@ -89,6 +89,7 @@ struct Window {
     struct Screen *WScreen;
     struct Menu *MenuStrip;
     APTR UserPort;
+    ULONG IDCMPFlags;
     struct Image *CheckMark;
     BOOL closed;
     unsigned clear_count;
@@ -128,12 +129,11 @@ struct M68KEmuContext {
     struct {
         APTR window;
         APTR strip;
-#if HAS_MENUSTRIP_OWNED
         BOOL owned;
-#endif
     } menustrips[M68KEMU_MAX_MENUSTRIPS];
     ULONG menustrip_windows[M68KEMU_MAX_MENUSTRIPS];
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];
+    struct IntuiMessage *publishing;
 };
 
 struct FakeCpu {
@@ -327,6 +327,8 @@ static void *shadow_lookup(struct M68KEmuContext *ctx, ULONG addr)
 static const struct M68KStructLayout g_win_layout = { "Window", M68K_SHADOW_WINDOW };
 static const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
+    static const struct M68KStructLayout port = { "MsgPort", 193 };
+    if (!strcmp(name, port.name)) return &port;
     static const struct M68KStructLayout message = { .name = "IntuiMessage" };
     if (strcmp(name, message.name) == 0) return &message;
     return strcmp(name, "Window") == 0 ? &g_win_layout : NULL;
@@ -362,6 +364,41 @@ static void ClearMenuStrip(struct Window *w)
 {
     w->MenuStrip = NULL;
     w->clear_count++;
+}
+
+static BOOL busy_port;
+static unsigned port_checks, close_warnings, idcmp_warnings;
+static BOOL m68k_devices_detach_port(struct M68KEmuContext *ctx, const struct MsgPort *port)
+{
+    (void)ctx;
+    if (port)
+        port_checks++;
+    return !busy_port;
+}
+static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...)
+{
+    (void)ctx;
+    if (strstr(format, "CloseWindow"))
+        close_warnings++;
+    if (strstr(format, "ModifyIDCMP"))
+        idcmp_warnings++;
+}
+
+static void window_userport_in(struct M68KEmuContext *ctx, ULONG mw, struct Window *w)
+{
+    w->UserPort = shadow_lookup(ctx, m68k_read32(ctx, mw + M68K_WIN_USERPORT));
+}
+static void window_userport_sync(struct M68KEmuContext *ctx, ULONG mw, const struct Window *w)
+{
+    if (!w->UserPort)
+        m68k_write32(ctx, mw + M68K_WIN_USERPORT, 0);
+}
+static BOOL ModifyIDCMP(struct Window *w, ULONG flags)
+{
+    w->IDCMPFlags = flags;
+    if (!flags)
+        w->UserPort = NULL;
+    return TRUE;
 }
 
 static void CloseWindow(struct Window *w)
@@ -588,6 +625,22 @@ static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
 static void gadgets_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 static void bug(const char *format, ...) { (void)format; }
 
+static BOOL idcmp_release_window(struct M68KEmuContext *ctx, ULONG mw, struct Window *w, const struct MsgPort *port, BOOL closing)
+{
+    ULONG mp = m68k_read32(ctx, mw + M68K_WIN_USERPORT);
+    if (!mp) w->UserPort = NULL;
+    if (mp && port && !m68k_devices_detach_port(ctx, port)) return FALSE;
+    if (closing && mp && port) shadow_destroy(ctx, shadow_find_layout("MsgPort"), mp);
+    return TRUE;
+}
+
+/* No device requests in the menu fixture. */
+static BOOL m68k_console_close_window(const struct M68KEmuContext *ctx, const void *window)
+{
+    (void)ctx;
+    (void)window;
+    return TRUE;
+}
 #include "production.inc"
 
 static int g_checks = 0;
@@ -735,12 +788,28 @@ static void test_ibrowse_freemenus_before_closewindow(void)
     CHECK(m68k_read32(&ctx, mw + Window_MenuStrip) == mm, "Window copy holds the GadTools strip");
     CHECK(!call_set_menu(&ctx, mw, 0) && w->MenuStrip == nm &&
           m68k_read32(&ctx, mw + Window_MenuStrip) == mm, "null menu leaves both strips alone");
+    ULONG mp = ctx.heap_next;
+    ctx.heap_next += 34;
+    w->UserPort = ctx.mem + mp;
+    m68k_write32(&ctx, mw + M68K_WIN_USERPORT, mp);
+    ctx.shadow_map[ctx.num_shadows].m68k_addr = mp;
+    ctx.shadow_map[ctx.num_shadows].native_ptr = w->UserPort;
+    ctx.shadow_map[ctx.num_shadows++].type = 4;
+    busy_port = TRUE;
+    struct FakeCpu cpu = { .a = { mw } };
+    CHECK(!thunk_intuition_ModifyIDCMP_p(&ctx, &cpu) && w->UserPort && port_checks == 1 &&
+          idcmp_warnings == 1, "disabling events logs once and keeps a busy reply port");
+    call_close_window(&ctx, mw);
+    CHECK(!w->closed && w->MenuStrip == nm && port_checks == 2 && close_warnings == 1 &&
+          shadow_lookup(&ctx, mp) == w->UserPort, "busy UserPort preserves window and menu");
+    busy_port = FALSE;
     call_free_menus(&ctx, mm);
     CHECK(g_freed_while_attached == 0,
           "FreeMenus detaches attached window via ClearMenuStrip before native FreeMenus");
     CHECK(w->MenuStrip == NULL && w->clear_count == 1,
           "window MenuStrip cleared once by FreeMenus");
     call_close_window(&ctx, mw);
+    CHECK(port_checks == 3 && !shadow_lookup(&ctx, mp), "close retires the UserPort shadow");
     CHECK(w->closed && g_tlsf_faults == 0 && g_freed_while_attached == 0,
           "CloseWindow after FreeMenus causes zero TLSF faults and closes cleanly");
     CHECK(live_manual_allocs() == 0 && live_gt_allocs() == 0,
