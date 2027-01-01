@@ -793,6 +793,11 @@ IPTR gm_input(Class *cl, Object *obj, struct gpInput *msg)
    struct DTSpecialInfo *si= CAST_GAD(obj)->SpecialInfo;
    IPTR rv = GMR_MEACTIVE;
 
+   /* AROS may send GM_GOACTIVE without an InputEvent when a gadget is
+    * activated programmatically.  There is no mouse input to dispatch. */
+   if(msg->gpi_IEvent == NULL)
+      return GMR_NOREUSE;
+
    /* do not handle input in busy state */
    if(si->si_Flags & DTSIF_LAYOUT)
    {
@@ -823,7 +828,7 @@ IPTR gm_input(Class *cl, Object *obj, struct gpInput *msg)
             /* adjust mouse y coordinate so the sub-object doesn't need to
              * know about the navigation bar height.
              */
-            msg->gpi_Mouse.Y -= (nav->Height + AG_NAV_DISTANCE);
+            msg->gpi_Mouse.Y -= (nav != NULL) ? (nav->Height + AG_NAV_DISTANCE) : 0;
 
 	    rv = DoMethodA(data->ag_Actual, (Msg) msg);
 
@@ -1384,7 +1389,7 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
    if(FindTask(NULL)->tc_Node.ln_Type != NT_PROCESS)
    {
       DB(("goto object \"%s\" within input task\n", msg->dtg_NodeName));
-      return 1;
+      return 0;
    }
 
    /* TODO: check this work around...
@@ -1609,9 +1614,23 @@ IPTR dtm_goto(Class *cl, Object *obj, struct dtGoto *msg)
    {
       DB(("error occured %ld for node=\"%s\"\n", err, msg->dtg_NodeName));
 
+      /* The provisional "Loading ..." title is only a progress indicator.
+       * On failure there is no new layout to replace it with the current
+       * node title, so restore that title when leaving the busy state. */
+      STRPTR title = NULL;
+      if(!data->ag_Flags.InAsyncLayout)
+      {
+         if(data->ag_Actual != NULL && data->ag_Actual != obj)
+            GetDTAttrs(data->ag_Actual, DTA_Title, (IPTR)&title, TAG_DONE);
+         if(title == NULL && data->ag_File != NULL)
+            title = data->ag_File->agf_Name;
+         if(title == NULL)
+            title = "amigaguide.datatype";
+      }
       NotifyAttrs(obj, msg->dtg_GInfo, 0,
 		  GA_ID, CAST_GAD(obj)->GadgetID,
 		  DTA_Busy, FALSE,
+		  (title != NULL) ? DTA_Title : TAG_IGNORE, (IPTR)title,
 		  DTA_ErrorString, msg->dtg_NodeName,
 		  DTA_ErrorNumber, err,
 		  DTA_ErrorLevel, 1,
