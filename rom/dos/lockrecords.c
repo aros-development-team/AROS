@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -54,14 +54,16 @@
 
     while (BADDR(recArray->rec_FH) != NULL)
     {
-        BPTR temp;
-
         if (!LockRecord(recArray->rec_FH, recArray->rec_Offset,
                         recArray->rec_Length, recArray->rec_Mode, timeout))
         {
-            temp = recArray->rec_FH;
-            UnLockRecords(rLock);
-            recArray->rec_FH = temp;
+            SIPTR error = IoErr();
+
+            /* Try every acquired record even if one unlock fails. */
+            for (; rLock != recArray; rLock++) {
+                UnLockRecord(rLock->rec_FH, rLock->rec_Offset, rLock->rec_Length);
+            }
+            SetIoErr(error);
 
             return DOSFALSE;
         }
