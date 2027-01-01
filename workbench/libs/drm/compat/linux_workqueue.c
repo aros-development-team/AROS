@@ -395,7 +395,7 @@ bool flush_work(struct work_struct *work)
     /* queued, or being run right now */
     while (work->state == WORK_QUEUED || wq_is_running(wq, work)) {
         waited = true;
-        udelay(100);
+        usleep_range(100, 200);
     }
     return waited;
 }
@@ -416,7 +416,7 @@ void flush_workqueue(struct workqueue_struct *wq)
         wq_unlock(wq);
         if (idle)
             break;
-        udelay(100);
+        usleep_range(100, 200);
     }
 }
 
