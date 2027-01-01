@@ -62,13 +62,21 @@ __dynmodulemsg_t *__dynglue_GetIFMSg(struct MsgPort *dmmport, BOOL inuse)
 __dynmodulemsg_t *__dynglue_DisposeIFPort(struct MsgPort *dmmport)
 {
     __dynmodulemsg_t *ifMsg;
+    char *name = dmmport->mp_Node.ln_Name;
+
+    /*
+     * Other tasks look the port up by its name and send to it inside Forbid().
+     * Remove it together with the last messages, and free the name after that.
+     */
+    Forbid();
     while((ifMsg = (__dynmodulemsg_t *)GetMsg(dmmport))) {
         ifMsg->IFOpenRequest.Error = DMIFERR_Closing;
         ReplyMsg((struct Message *)ifMsg);
     }
-    if (dmmport->mp_Node.ln_Name)
-        FreeVec(dmmport->mp_Node.ln_Name);
     DeletePort(dmmport);
+    Permit();
+
+    FreeVec(name);
 }
 
 /*
