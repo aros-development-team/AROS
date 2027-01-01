@@ -1,4 +1,4 @@
-/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
+/* Copyright (C) 2027, The AROS Development Team. All rights reserved. */
 #ifndef ZUNE_LOGVIEW_H
 #define ZUNE_LOGVIEW_H
 #include <libraries/mui.h>

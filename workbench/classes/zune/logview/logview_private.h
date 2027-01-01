@@ -1,4 +1,4 @@
-/* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
+/* Copyright (C) 2027, The AROS Development Team. All rights reserved. */
 #ifndef LOGVIEW_PRIVATE_H
 #define LOGVIEW_PRIVATE_H
 #include "logview.h"
