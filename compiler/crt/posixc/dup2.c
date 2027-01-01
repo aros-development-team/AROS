@@ -9,7 +9,7 @@
 #include <libraries/fd.h>
 #include "__fdesc.h"
 
-static int duplicate_fd(int oldfd, int newfd, int first_free);
+static int duplicate_fd(int oldfd, int newfd, int first_free, int fdflags);
 
 /*****************************************************************************
 
@@ -69,10 +69,10 @@ static int duplicate_fd(int oldfd, int newfd, int first_free);
 
 ******************************************************************************/
 {
-    return duplicate_fd(oldfd, newfd, 0);
+    return duplicate_fd(oldfd, newfd, 0, 0);
 }
 
-int __dupfd_from(int oldfd, int minimum)
+int __dupfd_from(int oldfd, int minimum, int fdflags)
 {
     int result;
 
@@ -83,12 +83,12 @@ int __dupfd_from(int oldfd, int minimum)
     }
     do
     {
-        result = duplicate_fd(oldfd, minimum, 1);
+        result = duplicate_fd(oldfd, minimum, 1, fdflags);
     } while (result < 0 && errno == EBUSY);
     return result;
 }
 
-static int duplicate_fd(int oldfd, int newfd, int first_free)
+static int duplicate_fd(int oldfd, int newfd, int first_free, int fdflags)
 {
     fdesc *newfdesc;
     fcb *file;
@@ -139,8 +139,9 @@ static int duplicate_fd(int oldfd, int newfd, int first_free)
         return -1;
     }
 
-    /* Initialise new FD */
-    newfdesc->fdflags = 0;
+    /* Initialise new FD. Its flags are set before it is put into the table,
+       where another Task and a child being started can see it. */
+    newfdesc->fdflags = fdflags;
     /* The reference from __getfcb() is the new descriptor's: oldfd may be
        closed by another Task while the slot is being prepared. */
     newfdesc->fcb = file;

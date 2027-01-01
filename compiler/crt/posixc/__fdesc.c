@@ -645,7 +645,7 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
         int stdfd = __devstdfd(pathname);
 
         if (stdfd >= 0)
-            return (wanted_fd == __FD_FIRSTFREE) ? __dupfd_from(stdfd, 0) : dup2(stdfd, wanted_fd);
+            return (wanted_fd == __FD_FIRSTFREE) ? __dupfd_from(stdfd, 0, 0) : dup2(stdfd, wanted_fd);
     }
 
     pathname = __path_u2a(pathname);
