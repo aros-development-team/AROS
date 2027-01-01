@@ -18,7 +18,7 @@ PRIV_EXEC_INCLUDES = \
     -I$(SRCDIR)/rom/kernel
 
 CFILES          := coldreboot moveexecbase shutdowna exec_globals bootstack
-AFILES		:= enable disable readgayle
+AFILES		:= enable disable readgayle coldrebootcpu
 
 #MM kernel-exec-amiga-m68k : \
 #MM     kernel-kernel-amiga-m68k-includes \
