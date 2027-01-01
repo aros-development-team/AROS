@@ -76,6 +76,7 @@
 #include "nouveau_exec.h"
 #include "nouveau_uvmm.h"
 #include "nouveau_sched.h"
+#include <drm-aros/drm_aros_diag.h>
 
 DECLARE_DYNDBG_CLASSMAP(drm_debug_classes, DD_CLASS_TYPE_DISJOINT_BITS, 0,
 			"DRM_UT_CORE",
@@ -1659,8 +1660,7 @@ nouveau_aros_params(void)
 		kfree(v);
 	}
 	if ((v = nouveau_aros_getenv("NOUVEAU_FREEZEDUMP"))) {
-		extern int nouveau_freezedump_secs;
-		nouveau_freezedump_secs = simple_strtoul(v, NULL, 0);
+		drm_compat_freezedump_secs = simple_strtoul(v, NULL, 0);
 		kfree(v);
 	}
 	if ((v = nouveau_aros_getenv("NOUVEAU_VRAM_PUSHBUF"))) {
@@ -1740,8 +1740,7 @@ nouveau_aros_probe(struct pci_dev *pdev, struct drm_device **pdrm)
 	drm = pci_get_drvdata(pdev);
 	*pdrm = drm->dev;
 	{
-		extern void nouveau_freezedump_start(void);
-		nouveau_freezedump_start();
+		drm_compat_freezedump_start();
 	}
 	return 0;
 }

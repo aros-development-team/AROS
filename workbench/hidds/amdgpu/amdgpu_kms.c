@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: The hidd's view of the amdgpu DRM driver: KMS calls through the
           in-process libdrm shim.
@@ -621,7 +621,7 @@ BOOL Amdgpu_KMS_Init(struct Amdgpu_KMS *kms)
         if (!amdgpu_aros_has_3d(kms->card))
             continue;
 
-        kms->fd = drmOpen(NULL, amdgpu_aros_card_busid(kms->card));
+        kms->fd = drmOpen("amdgpu", amdgpu_aros_card_busid(kms->card));
         if (kms->fd < 0)
         {
             bug("[Amdgpu:KMS] %s: drmOpen failed (%d)\n", __func__, kms->fd);

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Class for AMD GPUs.
 */
@@ -67,7 +67,7 @@ static struct OOP_ABDescr attrbases[] =
 };
 
 /* drm-compat/linux_time.c: waits spin rather than yield once this is set */
-extern int amdgpu_compat_atomic;
+#include <drm-aros/drm_aros_diag.h>
 
 /*
  * The system is going down: hand the device back the way the firmware
@@ -77,7 +77,7 @@ AROS_INTH1(ResetHandler, struct Amdgpu_KMS *, kms)
 {
     AROS_INTFUNC_INIT
 
-    amdgpu_compat_atomic = 1;
+    drm_compat_atomic = 1;
     Amdgpu_KMS_ShowCursor(kms, FALSE);
     Amdgpu_KMS_Shutdown(kms);
 

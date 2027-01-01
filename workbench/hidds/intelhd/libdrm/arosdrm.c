@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
 
     AROS DRM user-space interface.
     Implements basic DRM ioctls for modesetting and GEM buffer management.
@@ -7,6 +7,7 @@
 
 #define DEBUG 0
 
+#include <drm-aros/drm_aros_diag.h>
 #include <aros/debug.h>
 #include <proto/exec.h>
 #include <string.h>
@@ -235,7 +236,7 @@ static unsigned long long gtt_alloc_window(unsigned long long size)
     {
         static int _w = 0;
         if (!_w) { _w = 1;
-            intelhd_compat_log("[AROS DRM] GTT aperture EXHAUSTED: next=0x%llx size=0x%llx "
+            drm_compat_log("[AROS DRM] GTT aperture EXHAUSTED: next=0x%llx size=0x%llx "
                 "aperture=0x%lx\n", gtt_next, size, gtt_aperture_size);
         }
     }
@@ -322,7 +323,7 @@ void arosdrm_gtt_init(APTR mmio, APTR table, ULONG table_size,
                32ULL * 1024 * 1024 : 16ULL * 1024 * 1024;
     gtt_free_count = 0;
 
-    intelhd_compat_log("[AROS DRM] GTT init: gen=%lu pte=%lu-bit mmio=%p table=%p size=%lu "
+    drm_compat_log("[AROS DRM] GTT init: gen=%lu pte=%lu-bit mmio=%p table=%p size=%lu "
         "aperture=0x%08lx/%lu\n",
         (unsigned long)generation, gtt_pte32 ? 32UL : 64UL,
         mmio, table, (unsigned long)table_size,
@@ -386,7 +387,7 @@ BOOL arosdrm_gtt_map(unsigned long long aperture_offset, IPTR phys, ULONG size)
     if (!size || (aperture_offset & (GTT_PAGE_SIZE - 1)) ||
         (phys & (GTT_PAGE_SIZE - 1)))
     {
-        intelhd_compat_log("[AROS DRM] gtt_map: BAD ALIGNMENT off=0x%llx phys=0x%lx size=%lu "
+        drm_compat_log("[AROS DRM] gtt_map: BAD ALIGNMENT off=0x%llx phys=0x%lx size=%lu "
             "- PTE NOT written (engine cannot see the buffer)\n",
             aperture_offset, (unsigned long)phys, (unsigned long)size);
         return FALSE;
@@ -512,14 +513,14 @@ static BOOL gem_canary_check(gem_bo_entry *e, const char *tag)
     {
         if (f[i] != GEM_CANARY_FRONT)
         {
-            intelhd_compat_log("[AROS DRM] *** CANARY FRONT (UNDERRUN) handle=%u data=%p "
+            drm_compat_log("[AROS DRM] *** CANARY FRONT (UNDERRUN) handle=%u data=%p "
                 "raw=%p size=%u off=%d val=0x%08lx tag=%s\n",
                 e->handle, e->data, e->raw, (unsigned)e->size, i, f[i], tag);
             return FALSE;
         }
         if (b[i] != GEM_CANARY_BACK)
         {
-            intelhd_compat_log("[AROS DRM] *** CANARY BACK (OVERRUN) handle=%u data=%p "
+            drm_compat_log("[AROS DRM] *** CANARY BACK (OVERRUN) handle=%u data=%p "
                 "raw=%p size=%u off=%d val=0x%08lx tag=%s\n",
                 e->handle, e->data, e->raw, (unsigned)e->size, i, b[i], tag);
             return FALSE;
@@ -550,7 +551,7 @@ static uint32_t alloc_bo(ULONG size)
     {
         static int _warned = 0;
         if (!_warned) { _warned = 1;
-            intelhd_compat_log("[AROS DRM] GEM handle table FULL (%d BOs)\n", MAX_GEM_HANDLES);
+            drm_compat_log("[AROS DRM] GEM handle table FULL (%d BOs)\n", MAX_GEM_HANDLES);
         }
         gem_lock_put();
         return 0;
@@ -759,7 +760,7 @@ void arosdrm_set_ctx_destroy(arosdrm_ctx_destroy_fn fn, void *ctx)
 {
     ctx_destroy_fn = fn;
     ctx_destroy_ctx = ctx;
-    intelhd_compat_log("[AROS DRM] context-destroy hook %s\n", fn ? "registered" : "cleared");
+    drm_compat_log("[AROS DRM] context-destroy hook %s\n", fn ? "registered" : "cleared");
 }
 
 void arosdrm_set_exec_lock(arosdrm_exec_lock_fn lock,
@@ -768,7 +769,7 @@ void arosdrm_set_exec_lock(arosdrm_exec_lock_fn lock,
     exec_lock_fn = lock;
     exec_unlock_fn = unlock;
     exec_lock_ctx = ctx;
-    intelhd_compat_log("[AROS DRM] exec lock %s\n", lock ? "registered" : "cleared");
+    drm_compat_log("[AROS DRM] exec lock %s\n", lock ? "registered" : "cleared");
 }
 
 static void arosd_exec_lock(void)
@@ -787,14 +788,14 @@ void arosdrm_set_gpu_submit(arosdrm_gpu_submit_fn fn, void *ctx)
 {
     gpu_submit_fn = fn;
     gpu_submit_ctx = ctx;
-    intelhd_compat_log("[AROS DRM] GPU submit hook %s\n", fn ? "registered" : "cleared");
+    drm_compat_log("[AROS DRM] GPU submit hook %s\n", fn ? "registered" : "cleared");
 }
 
 void arosdrm_set_ppgtt_map(arosdrm_ppgtt_map_fn fn, void *ctx)
 {
     ppgtt_map_fn = fn;
     ppgtt_map_ctx = ctx;
-    intelhd_compat_log("[AROS DRM] PPGTT map hook %s\n", fn ? "registered" : "cleared");
+    drm_compat_log("[AROS DRM] PPGTT map hook %s\n", fn ? "registered" : "cleared");
 }
 
 /*
@@ -829,13 +830,13 @@ void arosdrm_bo_map_ppgtt_ctx(uint32_t handle, unsigned long long va,
     {
         static int _ml;
         BOOL trace = (_ml < 8);
-        if (trace) { _ml++; intelhd_compat_log("[AROS DRM] private ppgtt map h=%u ctx=%d va=0x%llx size=%llu\n",
+        if (trace) { _ml++; drm_compat_log("[AROS DRM] private ppgtt map h=%u ctx=%d va=0x%llx size=%llu\n",
             handle, hw_ctx_id, va, size); }
         arosd_exec_lock();
         ppgtt_map_fn(ppgtt_map_ctx, hw_ctx_id, va,
                      (unsigned long long)(IPTR)e->data, size);
         arosd_exec_unlock();
-        if (trace) intelhd_compat_log("[AROS DRM] private ppgtt map done h=%u\n", handle);
+        if (trace) drm_compat_log("[AROS DRM] private ppgtt map done h=%u\n", handle);
     }
 }
 
@@ -859,7 +860,7 @@ void arosdrm_set_device_id(int pci_id, int generation)
 {
     g_pci_device_id = pci_id;
     g_generation = generation;
-    intelhd_compat_log("[AROS DRM] device id 0x%04x, gen %d\n", pci_id, generation);
+    drm_compat_log("[AROS DRM] device id 0x%04x, gen %d\n", pci_id, generation);
 }
 
 /* One-shot dump of the GETPARAM values iris reads at screen-create, so a boot
@@ -869,7 +870,7 @@ void arosdrm_dump_params(void)
     struct drm_i915_gem_get_aperture ap;
     memset(&ap, 0, sizeof(ap));
     drmIoctl(0, DRM_IOCTL_I915_GEM_GET_APERTURE, &ap);
-    intelhd_compat_log("[AROS DRM] uAPI: pci=0x%04x gen=%d ctx_isolation=1 no_reloc=1 "
+    drm_compat_log("[AROS DRM] uAPI: pci=0x%04x gen=%d ctx_isolation=1 no_reloc=1 "
         "handle_lut=1 batch_first=1 fence_array=1 subslices=3 eu=24 slm=0x7 "
         "aperture=%luMB\n",
         g_pci_device_id, g_generation,
@@ -1211,7 +1212,7 @@ static int exec_batch(struct drm_i915_gem_exec_object2 *objects,
                     ULONG need = (y0 * pitch + x0 * bpp) + (y1 - y0 + 1) * pitch;
 
                     if (need > dentrp->size)
-                        intelhd_compat_log("[AROS DRM] ANOM fill range: req=%u size=%u "
+                        drm_compat_log("[AROS DRM] ANOM fill range: req=%u size=%u "
                             "%dx%d@(%d,%d) pit=%u\n",
                             need, (unsigned int)dentrp->size,
                             (int)(x1 - x0 + 1), (int)(y1 - y0 + 1),
@@ -1372,7 +1373,7 @@ void arosdrm_set_preferred_mode(ULONG width, ULONG height)
         drm_prefer_w = width;
         drm_prefer_h = height;
         drm_prefer_valid = TRUE;
-        intelhd_compat_log("[AROS DRM] preferred (BIOS) mode override %lux%lu\n",
+        drm_compat_log("[AROS DRM] preferred (BIOS) mode override %lux%lu\n",
             width, height);
     }
 }
@@ -1509,7 +1510,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         struct drm_i915_gem_pwrite *pwrite = arg;
         gem_bo_entry *entry = find_bo(pwrite->handle);
         if (!entry && gem_was_freed(pwrite->handle))
-            intelhd_compat_log("[AROS DRM] *** PWRITE to FREED handle=%u (UAF)\n", pwrite->handle);
+            drm_compat_log("[AROS DRM] *** PWRITE to FREED handle=%u (UAF)\n", pwrite->handle);
         if (entry && pwrite->data_ptr)
         {
             ULONG copy_size = pwrite->size;
@@ -1534,7 +1535,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         struct drm_i915_gem_pread *pread = arg;
         gem_bo_entry *entry = find_bo(pread->handle);
         if (!entry && gem_was_freed(pread->handle))
-            intelhd_compat_log("[AROS DRM] *** PREAD from FREED handle=%u (UAF)\n", pread->handle);
+            drm_compat_log("[AROS DRM] *** PREAD from FREED handle=%u (UAF)\n", pread->handle);
         if (entry && pread->data_ptr)
         {
             ULONG copy_size = pread->size;
@@ -1714,7 +1715,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         else
         {
             /* FIXME: proper errno */
-            intelhd_compat_log("[AROS DRM] EXECBUFFER2: batch execution failed\n");
+            drm_compat_log("[AROS DRM] EXECBUFFER2: batch execution failed\n");
             ret = -1;
         }
         arosd_exec_unlock();
@@ -2208,7 +2209,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         break;
 
     default:
-        intelhd_compat_log("[AROS DRM] Unsupported ioctl 0x%lx\n", request);
+        drm_compat_log("[AROS DRM] Unsupported ioctl 0x%lx\n", request);
         ret = -1;
         break;
     }

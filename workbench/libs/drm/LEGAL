@@ -1,0 +1,55 @@
+:Per-directory license information:
+
+(a)--ROOT, aros
+(b)----drm, gpu
+(c)----compat
+(d)----include/drm, include/uapi
+(e)----include/linux, include/asm*, include/acpi, include/soc, include/video, include/trace, include/kunit, include/sys, include/media, include/xen, include/generated
+(f)----libdrm, include/libdrm, include/xf86drm.h, include/libdrm_macros.h, include/xf86atomic.h, include/libsync.h
+(g)----include/drm-aros, include/drm-compat
+
+(a)
+All files in *these directories* are licensed under APL license.
+aros/drm_mm.c is an APL implementation of the interface of Linux's
+drm_mm.c.
+
+(b)
+Linux 6.18.44 drivers/gpu/drm (core subset, display/, ttm/, scheduler/) and
+drivers/gpu/buddy.c. Files are MIT, or dual GPL-2.0/MIT with MIT selected
+for the AROS port (drm_gpuvm.c, drm_exec.c); nothing GPL-only is imported
+(display/drm_dp_mst_topology_internal.h, GPL-only upstream, is an APL
+prototype-only replacement; scheduler/gpu_scheduler_trace.h is an APL
+no-tracepoint replacement). Local changes are recorded in
+patches/drm-aros.diff.
+
+(c)
+APL, except: linux_dma_fence.c, linux_dma_fence_array.c (BSD-2-Clause, from
+FreeBSD drm-kmod), linux_dma_resv.c (MIT, Linux dma-buf), linux_idr.c and
+linux_compat.c (BSD-2-Clause, FreeBSD linuxkpi), linux_hdmi.c (MIT, Linux
+drivers/video/hdmi.c). Check each file for its notice. linux_dma_fence_chain.c
+(fence chains and unwrapping), linux_dma_fence_unwrap.c, linux_maple_tree.c,
+linux_kobject.c and linux_radix.c are APL implementations of the interfaces
+Linux's GPL-only dma-fence-chain.c, dma-fence-unwrap.h, maple tree, kobject
+and radix tree provide.
+
+(d)
+Linux 6.18.44 include/drm and include/uapi/drm; MIT or dual GPL/MIT (MIT
+selected). GPL-only headers were replaced by APL versions: drm_managed.h,
+drm_gem_ttm_helper.h, drm_lease.h, drm_writeback.h, drm_sysfs.h,
+drm_gem_atomic_helper.h, drm_of.h. Local changes: patches/include-aros.diff.
+
+(e)
+APL compat headers, except those copied from FreeBSD linuxkpi (BSD-2-Clause:
+list.h, rbtree.h, idr.h, radix-tree.h, overflow.h, err.h, average.h,
+interval_tree_generic.h, sys/*), from FreeBSD drm-kmod (BSD-2-Clause:
+dma-fence.h, dma-fence-array.h) and from Linux (MIT: hdmi.h, dma-resv.h,
+gpu_buddy.h). asm/vmware.h is Linux arch/x86/include/asm/vmware.h, GPL-2.0
+or MIT (MIT selected), reduced to the I/O port hypercall method. Check each
+file for its notice.
+
+(f)
+libdrm's KMS wrappers (libdrm/arosdrmmode.c, include/libdrm/arosdrmmode.h)
+are MIT, from libdrm 2.4.134, with additions; the rest is APL.
+
+(g)
+All files in *these directories* are licensed under APL license.

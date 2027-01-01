@@ -11,7 +11,7 @@ GALLIUM_PATH = $(top_srcdir)/src/gallium
 NOUVEAU_DIR  = $(SRCDIR)/workbench/hidds/nvgfx
 
 #MM- hidd-nvgfx : hidd-nvgfx-nouveau
-#MM hidd-nvgfx-nouveau : hidd-nvgfx-gallium hidd-gallium mesa3dgl-linklibs
+#MM hidd-nvgfx-nouveau : workbench-libs-drm-includes hidd-nvgfx-gallium hidd-gallium mesa3dgl-linklibs
 
 GALLIUM_NVDD_SOURCES := \
             nouveau_gallium \
@@ -22,7 +22,10 @@ GALLIUM_NVDD_SOURCES := \
 
 USER_INCLUDES := \
             -I$(NOUVEAU_DIR)/include \
+            -I$(AROS_INCLUDES)/drm \
             -I$(NOUVEAU_DIR)/include/uapi \
+            -I$(AROS_INCLUDES)/drm/uapi \
+            -I$(AROS_INCLUDES)/drm/uapi/drm \
             -I$(NOUVEAU_DIR)/drm/nouveau/include \
             -iquote $(SRCDIR)/$(CURDIR) \
             -iquote $(NOUVEAU_DIR)/include/libdrm/nouveau \
@@ -44,6 +47,12 @@ NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING)
 USER_CFLAGS := $(NOWARN_FLAGS) $(CFLAGS_GNU11)
 
 USER_LDFLAGS := -L$(top_libdir)
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/nvgfx/include/% : ;
 
 %build_module mmake=hidd-nvgfx-nouveau modname=nouveau modtype=library modsuffix=nvdd \
     moduledir=Devs/Drivers conffile=nouveau.conf \

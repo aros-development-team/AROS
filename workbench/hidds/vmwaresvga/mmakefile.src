@@ -12,8 +12,10 @@ include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 # The 3D side is Mesa's own svga gallium driver, driven through its stock
 # drm winsys and an in-process libdrm shim by a port of the Linux vmwgfx
 # kernel driver, in the way nvgfx.hidd is built. The DRM core, TTM and
-# the Linux compatibility layer are the same base the nouveau hidd carries,
-# as a copy of its own in this tree.
+# the Linux compatibility layer are drm.library (workbench/libs/drm).
+
+# The shared DRM headers, as drm.library installs them
+DRM_INCLUDE_DIR := $(AROS_INCLUDES)/drm
 
 ifneq ($(wildcard $(GALLIUM_PATH)/drivers/svga/Makefile.sources),)
 include $(GALLIUM_PATH)/drivers/svga/Makefile.sources
@@ -50,9 +52,20 @@ endif
 #MM- hidd-vmwaresvga-mesa26.3.0 : hidd-vmwaresvga-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)
 #MM- hidd-vmwaresvga-pc-i386 : hidd-vmwaresvga
 #MM- hidd-vmwaresvga-pc-x86_64 : hidd-vmwaresvga
-#MM hidd-vmwaresvga: includes hidd-vmwaresvga-drmcore hidd-vmwaresvga-drm hidd-vmwaresvga-libdrm hidd-vmwaresvga-svga hidd-gallium mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
+#MM hidd-vmwaresvga: includes workbench-libs-drm hidd-vmwaresvga-drm hidd-vmwaresvga-libdrm hidd-vmwaresvga-svga hidd-gallium mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
 #MM hidd-vmwaresvga-svga : mesa3dgl-linklibs
-#MM hidd-vmwaresvga-libdrm : mesa3dgl-linklibs
+#MM hidd-vmwaresvga-libdrm : mesa3dgl-linklibs workbench-libs-drm-includes
+#MM hidd-vmwaresvga-drm : workbench-libs-drm-includes
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/$(CURDIR)/include/% : ;
+$(SRCDIR)/$(CURDIR)/drm/% : ;
+$(SRCDIR)/$(CURDIR)/drm-compat/% : ;
+$(SRCDIR)/$(CURDIR)/drm-aros/% : ;
+$(SRCDIR)/$(CURDIR)/libdrm/% : ;
 
 ###############################################
 # Mesa's svga gallium driver -> libgallium_svga.a
@@ -95,13 +108,16 @@ USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
     files="$(GALLIUM_SVGA_SOURCES)"
 
 ###############################################
-# libdrm shim + Mesa's svga drm winsys -> libdrm_vmwgfx.a
+# libdrm shim + Mesa's svga drm winsys -> libvmwgfx_libdrm.a
 ###############################################
 
 # The libdrm shim reaches into the DRM core; the winsys is Mesa code,
 # compiled from the port tree, and sees the Mesa tree (util/, pipebuffer/)
 # the way the svga driver does.
 USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             $(MESA_INCLUDES) \
             -iquote $(GALLIUM_PATH)/winsys/svga/drm \
@@ -109,14 +125,17 @@ USER_INCLUDES := \
             -I$(SRCDIR)/$(CURDIR)/include/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/drm \
 
-%build_linklib mmake=hidd-vmwaresvga-libdrm libname=drm_vmwgfx objdir=$(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/libdrm \
+%build_linklib mmake=hidd-vmwaresvga-libdrm libname=vmwgfx_libdrm objdir=$(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/libdrm-shim \
     files="$(AROS_VMWGFX_LIBDRM_SOURCES) $(addprefix $(GALLIUM_PATH)/winsys/svga/drm/,$(AROS_VMWGFX_WINSYS_SOURCES))"
 
 ###############################################
-# DRM core, TTM, linux compat -> libdrm_vmwgfx_core.a
+# build settings of the Linux code
 ###############################################
 
 DRM_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
             -I$(SRCDIR)/$(CURDIR)/include/uapi/drm \
@@ -126,13 +145,6 @@ DRM_INCLUDES := \
 # in one binary the driver's is called by its module's name.
 DRM_CPPFLAGS := -D__KERNEL__ -DCONFIG_X86 -DDRM_COMPAT_NAME=\"vmwgfx\" -Dvmw_fence_create=vmwgfx_fence_create
 DRM_NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISSING_BRACES)
-
-USER_INCLUDES := $(DRM_INCLUDES)
-USER_CPPFLAGS := $(DRM_CPPFLAGS)
-USER_CFLAGS := $(DRM_NOWARN_FLAGS) $(CFLAGS_GNU11) -fno-strict-aliasing
-
-%build_linklib mmake=hidd-vmwaresvga-drmcore libname=drm_vmwgfx_core objdir=$(GENDIR)/$(CURDIR)/drmcore \
-    files="$(AROS_VMWGFX_DRMCORE_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
 
 ###############################################
 # vmwgfx driver + AROS glue -> libdrm_vmwgfx_drv.a
@@ -166,6 +178,9 @@ FILES	:=	\
 	vmwaresvga_util
 
 USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             $(MESA_INCLUDES) \
             -iquote $(GALLIUM_PATH)/winsys/svga/drm \
@@ -182,7 +197,7 @@ USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $
 # of the group and the module is linked with the C++ driver.
 USER_LDFLAGS := \
   -L$(top_libdir) -L$(AROS_LIB) \
-  -Wl,--start-group -lgallium_svga -ldrm_vmwgfx -ldrm_vmwgfx_drv -ldrm_vmwgfx_core \
+  -Wl,--start-group -lgallium_svga -lvmwgfx_libdrm -ldrm_vmwgfx_drv -ldrm \
   -lcompiler -lgalliumauxiliary -lmesautil \
   -loop -lhiddstubs -lz -lpthread -lposixc -lstdc
 ifneq ($(TARGET_LIBATOMIC),)

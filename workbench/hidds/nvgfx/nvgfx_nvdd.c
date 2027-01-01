@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 
     The driver's 3D parts as on-demand libraries (include/nvdd/nvdd.h):
     nouveau.nvdd (gallium) and nvk.nvdd (Vulkan) are opened the first time
@@ -169,7 +169,7 @@ static void nvdd_host_fill(struct staticdata *sd, struct nvdd_host *host)
     host->drm          = HIDDNVGfxDrmEntry();
     host->chipset      = sd->carddata.dev ? sd->carddata.dev->chipset : 0;
     host->architecture = sd->carddata.Architecture;
-    host->log          = nouveau_compat_log;
+    host->log          = drm_compat_log;
     host->bitmap_buffer = nvdd_bitmap_buffer;
     host->display_copy  = nvdd_display_copy;
 }

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Class for VMWare.
 */
@@ -33,7 +33,7 @@
 
 #include LC_LIBDEFS_FILE
 
-/* drm-aros/drm_drv.c */
+/* drm-aros/vmwgfx_aros_init.c */
 void *vmwgfx_aros_pcidevice(void);
 
 #if (DEBUG)
@@ -66,8 +66,8 @@ static struct OOP_ABDescr attrbases[] =
     {NULL,                      NULL                            }
 };
 
-/* drm-compat/linux_time.c: waits spin rather than yield once this is set */
-extern int vmwgfx_compat_atomic;
+/* waits spin rather than yield once drm_compat_atomic is set */
+#include <drm-aros/drm_aros_diag.h>
 
 /*
  * The system is going down: hand the device back the way the firmware
@@ -77,7 +77,7 @@ AROS_INTH1(ResetHandler, struct VMWareSVGA_KMS *, kms)
 {
     AROS_INTFUNC_INIT
 
-    vmwgfx_compat_atomic = 1;
+    drm_compat_atomic = 1;
     VMWareSVGA_KMS_ShowCursor(kms, FALSE);
     VMWareSVGA_KMS_Shutdown(kms);
 

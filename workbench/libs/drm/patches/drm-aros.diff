@@ -1,0 +1,232 @@
+--- ./drm-6.18.44/display/drm_dp_mst_topology_internal.h
++++ ./drm/display/drm_dp_mst_topology_internal.h
+@@ -1,11 +1,9 @@
+-/* SPDX-License-Identifier: GPL-2.0-only
+- *
+- * Declarations for DP MST related functions which are only used in selftests
+- *
+- * Copyright © 2018 Red Hat
+- * Authors:
+- *     Lyude Paul <lyude@redhat.com>
+- */
++/*
++    Copyright 2026, The AROS Development Team. All rights reserved.
++
++    Prototypes shared between drm_dp_mst_topology.c and its selftests;
++    replaces the GPL-only upstream header.
++*/
+ 
+ #ifndef _DRM_DP_MST_HELPER_INTERNAL_H_
+ #define _DRM_DP_MST_HELPER_INTERNAL_H_
+@@ -14,13 +12,11 @@
+ struct drm_dp_sideband_msg_tx;
+ struct drm_printer;
+ 
+-void
+-drm_dp_encode_sideband_req(const struct drm_dp_sideband_msg_req_body *req,
+-			   struct drm_dp_sideband_msg_tx *raw);
++void drm_dp_encode_sideband_req(const struct drm_dp_sideband_msg_req_body *req,
++                                struct drm_dp_sideband_msg_tx *raw);
+ int drm_dp_decode_sideband_req(const struct drm_dp_sideband_msg_tx *raw,
+-			       struct drm_dp_sideband_msg_req_body *req);
+-void
+-drm_dp_dump_sideband_msg_req_body(const struct drm_dp_sideband_msg_req_body *req,
+-				  int indent, struct drm_printer *printer);
++                               struct drm_dp_sideband_msg_req_body *req);
++void drm_dp_dump_sideband_msg_req_body(const struct drm_dp_sideband_msg_req_body *req,
++                                       int indent, struct drm_printer *printer);
+ 
+ #endif /* !_DRM_DP_MST_HELPER_INTERNAL_H_ */
+--- ./drm-6.18.44/drm_connector.c
++++ ./drm/drm_connector.c
+@@ -1024,7 +1024,7 @@
+ 	}
+ }
+ 
+-#ifdef CONFIG_LOCKDEP
++#if defined(CONFIG_LOCKDEP) || defined(__AROS__)
+ static struct lockdep_map connector_list_iter_dep_map = {
+ 	.name = "drm_connector_list_iter"
+ };
+--- ./drm-6.18.44/drm_gem.c
++++ ./drm/drm_gem.c
+@@ -131,10 +131,13 @@
+ 				 struct drm_gem_object *obj, size_t size,
+ 				 struct vfsmount *gemfs)
+ {
++#if !defined(__AROS__)
+ 	struct file *filp;
++#endif
+ 
+ 	drm_gem_private_object_init(dev, obj, size);
+ 
++#if !defined(__AROS__)
+ 	if (gemfs)
+ 		filp = shmem_file_setup_with_mnt(gemfs, "drm mm object", size,
+ 						 VM_NORESERVE);
+@@ -145,6 +148,10 @@
+ 		return PTR_ERR(filp);
+ 
+ 	obj->filp = filp;
++#else
++	/* objects are backed by ttm pages, never by a file */
++	obj->filp = NULL;
++#endif
+ 
+ 	return 0;
+ }
+@@ -590,12 +597,14 @@
+  * Move folios to appropriate lru and release the folios, decrementing the
+  * ref count of those folios.
+  */
++#if !defined(__AROS__)
+ static void drm_gem_check_release_batch(struct folio_batch *fbatch)
+ {
+ 	check_move_unevictable_folios(fbatch);
+ 	__folio_batch_release(fbatch);
+ 	cond_resched();
+ }
++#endif
+ 
+ /**
+  * drm_gem_get_pages - helper to allocate backing pages for a GEM object
+@@ -624,6 +633,9 @@
+  */
+ struct page **drm_gem_get_pages(struct drm_gem_object *obj)
+ {
++#if defined(__AROS__)
++	return ERR_PTR(-ENOSYS);
++#else
+ 	struct address_space *mapping;
+ 	struct page **pages;
+ 	struct folio *folio;
+@@ -687,6 +699,7 @@
+ 
+ 	kvfree(pages);
+ 	return ERR_CAST(folio);
++#endif
+ }
+ EXPORT_SYMBOL(drm_gem_get_pages);
+ 
+@@ -700,6 +713,7 @@
+ void drm_gem_put_pages(struct drm_gem_object *obj, struct page **pages,
+ 		bool dirty, bool accessed)
+ {
++#if !defined(__AROS__)
+ 	int i, npages;
+ 	struct address_space *mapping;
+ 	struct folio_batch fbatch;
+@@ -738,6 +752,7 @@
+ 		drm_gem_check_release_batch(&fbatch);
+ 
+ 	kvfree(pages);
++#endif
+ }
+ EXPORT_SYMBOL(drm_gem_put_pages);
+ 
+--- ./drm-6.18.44/drm_syncobj.c
++++ ./drm/drm_syncobj.c
+@@ -651,6 +651,7 @@
+ 	return 0;
+ }
+ 
++#if !defined(__AROS__)
+ static int drm_syncobj_file_release(struct inode *inode, struct file *file)
+ {
+ 	struct drm_syncobj *syncobj = file->private_data;
+@@ -658,10 +659,13 @@
+ 	drm_syncobj_put(syncobj);
+ 	return 0;
+ }
++#endif
+ 
++#if !defined(__AROS__)
+ static const struct file_operations drm_syncobj_file_fops = {
+ 	.release = drm_syncobj_file_release,
+ };
++#endif
+ 
+ /**
+  * drm_syncobj_get_fd - get a file descriptor from a syncobj
+@@ -674,6 +678,10 @@
+  */
+ int drm_syncobj_get_fd(struct drm_syncobj *syncobj, int *p_fd)
+ {
++#if defined(__AROS__)
++	/* sync objects are not files here */
++	return -ENOSYS;
++#else
+ 	struct file *file;
+ 	int fd;
+ 
+@@ -694,6 +702,7 @@
+ 
+ 	*p_fd = fd;
+ 	return 0;
++#endif
+ }
+ EXPORT_SYMBOL(drm_syncobj_get_fd);
+ 
+@@ -714,6 +723,9 @@
+ static int drm_syncobj_fd_to_handle(struct drm_file *file_private,
+ 				    int fd, u32 *handle)
+ {
++#if defined(__AROS__)
++	return -ENOSYS;
++#else
+ 	struct drm_syncobj *syncobj;
+ 	CLASS(fd, f)(fd);
+ 	int ret;
+@@ -741,6 +753,7 @@
+ 		drm_syncobj_put(syncobj);
+ 
+ 	return ret;
++#endif
+ }
+ 
+ static int drm_syncobj_import_sync_file_fence(struct drm_file *file_private,
+@@ -777,6 +790,9 @@
+ static int drm_syncobj_export_sync_file(struct drm_file *file_private,
+ 					int handle, u64 point, int *p_fd)
+ {
++#if defined(__AROS__)
++	return -ENOSYS;
++#else
+ 	int ret;
+ 	struct dma_fence *fence;
+ 	struct sync_file *sync_file;
+@@ -805,6 +821,7 @@
+ err_put_fd:
+ 	put_unused_fd(fd);
+ 	return ret;
++#endif
+ }
+ /**
+  * drm_syncobj_open - initializes syncobj file-private structures at devnode open time
+--- ./drm-6.18.44/drm_vblank.c
++++ ./drm/drm_vblank.c
+@@ -2314,7 +2314,11 @@
+ 	 */
+ 	do {
+ 		cur_count = drm_crtc_vblank_count_and_time(crtc, &cur_time);
++#if defined(__AROS__)
++		*vblank_time = READ_ONCE(vtimer->timer.expires);	/* compat hrtimer */
++#else
+ 		*vblank_time = READ_ONCE(vtimer->timer.node.expires);
++#endif
+ 	} while (cur_count != drm_crtc_vblank_count_and_time(crtc, &cur_time));
+ 
+ 	if (drm_WARN_ON(crtc->dev, !ktime_compare(*vblank_time, cur_time)))
+--- ./drm-6.18.44/scheduler/sched_fence.c
++++ ./drm/scheduler/sched_fence.c
+@@ -211,6 +211,10 @@
+ {
+ 	struct drm_sched_fence *fence = NULL;
+ 
++#if defined(__AROS__)
++	if (!sched_fence_slab && drm_sched_fence_slab_init())
++		return NULL;
++#endif
+ 	fence = kmem_cache_zalloc(sched_fence_slab, GFP_KERNEL);
+ 	if (fence == NULL)
+ 		return NULL;

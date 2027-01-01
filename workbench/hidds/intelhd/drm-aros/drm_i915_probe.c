@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Minimal IntelHD GPU probe for AROS.
     Detects the GPU chipset from the PCI device ID and maps MMIO.
@@ -8,10 +8,10 @@
 #include <aros/debug.h>
 #include <proto/exec.h>
 
-#include <drm-compat/drm_compat_types.h>
-#include <drm-compat/drm_compat_pci.h>
-#include <drm-compat/drm_compat_funcs.h>
-#include <drm-aros/drm_aros_pci.h>
+#include <linux/kernel.h>
+#include <linux/pci.h>
+#include <linux/io.h>
+#include <linux/printk.h>
 #include <libdrm/arosdrm.h>
 #include <uapi/drm/drm_mode.h>
 
@@ -563,7 +563,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
     struct pci_dev *pdev;
     const struct gpu_info *gpu;
 
-    pdev = drm_aros_pci_find_supported_video_card();
+    pdev = intelhd_aros_pdev();
     if (!pdev)
     {
         intellog("[i915] No IntelHD GPU found\n");
@@ -585,7 +585,7 @@ int i915_aros_probe(struct IntelHDCardData *carddata)
 #endif
 
     carddata->Generation = gpu->generation;
-    carddata->IsPCIE = pdev->isPCIE;
+    carddata->IsPCIE = pci_is_pcie(pdev);
     carddata->pdev = pdev;
     carddata->gtt_aperture_size = (ULONG)pci_resource_len(pdev, 2);
 

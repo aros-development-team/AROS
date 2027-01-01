@@ -31,9 +31,9 @@ include $(SRCDIR)/$(CURDIR)/sources.radv.mak
 
 #MM- hidd-amdgpu : hidd-amdgpu-radv
 #MM hidd-amdgpu-vulkan-gen : tools-crosstools-glslang
-#MM hidd-amdgpu-radv : includes hidd-amdgpu-vulkan hidd-amdgpu-libdrm-amdgpu hidd-vulkan \
+#MM hidd-amdgpu-radv : workbench-libs-drm-includes includes hidd-amdgpu-vulkan hidd-amdgpu-libdrm-amdgpu hidd-vulkan \
 #MM     mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
-#MM hidd-amdgpu-vulkan : includes hidd-amdgpu-vulkan-gen \
+#MM hidd-amdgpu-vulkan : workbench-libs-drm-includes includes hidd-amdgpu-vulkan-gen \
 #MM     mesa3d-generate-vulkan-runtime mesa3d-generate-vulkan-wsi \
 #MM     mesa3d-linklib-vulkan-runtime mesa3d-linklib-vulkan-wsi \
 #MM     mesa3d-linklib-aco mesa3d-linklib-amd-common \
@@ -131,7 +131,9 @@ USER_INCLUDES := \
             -I$(top_srcdir)/src \
             -I$(top_srcdir)/src/util \
             -I$(AMDGPU_DIR)/include \
+            -I$(AROS_INCLUDES)/drm \
             -I$(AMDGPU_DIR)/include/uapi/drm \
+            -I$(AROS_INCLUDES)/drm/uapi/drm \
             -I$(AMDGPU_DIR)/libdrm/amdgpu \
             -I$(AMDGPU_DIR)/libdrm \
             -I$(RADV_GENDIR) \
@@ -181,11 +183,17 @@ USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
                 -DWITH_XMLCONFIG=0 -DNO_REGEX -DHAVE_LIBDRM=1 \
                 -DMESA_VK_LOG=0 $(RADV_VIDEO_CODECS) \
                 -DRADV_BUILD_ID_OVERRIDE=\"$(RADV_BUILD_ID)\" \
-                -include $(AMDGPU_DIR)/include/uapi/drm/drm.h \
+                -include $(AROS_INCLUDES)/drm/uapi/drm/drm.h \
                 -include $(SRCDIR)/workbench/libs/mesa/aros_compat/aros_mesa_compat.h
 # the designated initialisers of the extension tables set members twice on
 # purpose (meson's no_override_init_args)
 USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $(NOWARN_FLAGS) -Wno-override-init
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/amdgpu/include/% : ;
 
 # Per Mesa version: the port's sources carry the tarball's timestamps, so an
 # object left from an older Mesa in a shared objdir would pass as up to date.
@@ -206,8 +214,12 @@ AMDD_SOURCES := \
 
 USER_INCLUDES := \
             -I$(AMDGPU_DIR)/include \
+            -I$(AROS_INCLUDES)/drm \
             -I$(AMDGPU_DIR)/include/uapi \
+            -I$(AROS_INCLUDES)/drm/uapi \
+            -I$(AROS_INCLUDES)/drm/uapi/drm \
             -I$(AMDGPU_DIR)/include/uapi/drm \
+            -I$(AROS_INCLUDES)/drm/uapi/drm \
             -I$(top_srcdir)/include \
             -I$(top_srcdir)/src \
             -iquote $(top_builddir)/src \

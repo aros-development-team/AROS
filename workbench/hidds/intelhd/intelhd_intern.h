@@ -1,7 +1,7 @@
 #ifndef _INTELHD_INTERN_H
 #define _INTELHD_INTERN_H
 /*
-    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
 */
 
 
@@ -16,8 +16,12 @@
 
 #include LC_LIBDEFS_FILE
 
-void intelhd_compat_log(const char *fmt, ...);
-#define intellog intelhd_compat_log
+#include <drm-aros/drm_aros_diag.h>
+#define intellog drm_compat_log
+
+/* drm-aros/intelhd_aros_init.c: the claimed card */
+struct pci_dev;
+struct pci_dev *intelhd_aros_pdev(void);
 
 BOOL intelhd_timer_init(void);
 VOID intelhd_timer_exit(void);

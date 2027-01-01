@@ -1,7 +1,7 @@
 #ifndef __INTEL_XF86_H__
 #define __INTEL_XF86_H__
 /*
-    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <string.h>
@@ -76,8 +76,9 @@
 /* UXA PM macros */
 #define UXA_PM_IS_SOLID(d, pm)   (1)
 
-#define MAX(a,b) (((a)>(b))?(a):(b))
-#define MIN(a,b) (((a)<(b))?(a):(b))
+/* Spelled as in <linux/minmax.h>, so that either header may come first */
+#define MAX(a, b)               (((a) > (b)) ? (a) : (b))
+#define MIN(a, b)               (((a) < (b)) ? (a) : (b))
 
 /* Align */
 #ifndef ALIGN

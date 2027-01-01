@@ -1,0 +1,170 @@
+
+include $(SRCDIR)/config/aros.cfg
+
+#
+# drm.library: the Linux DRM core (drivers/gpu/drm core, display helpers,
+# TTM, scheduler), the Linux kernel interfaces it is written against
+# (compat/) and the AROS side of the core (aros/), shared by the graphics
+# drivers that are ports of Linux DRM drivers.
+#
+# The Linux code's x86 parts are chosen by CONFIG_X86, as on Linux.
+#
+
+#MM- workbench-libs-complete : workbench-libs-drm-$(AROS_TARGET_CPU)
+#MM- workbench-libs-drm-i386 : workbench-libs-drm
+#MM- workbench-libs-drm-x86_64 : workbench-libs-drm
+#MM- workbench-libs-drm-riscv64 : workbench-libs-drm
+#MM workbench-libs-drm : workbench-libs-drm-includes hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)
+#MM workbench-libs-drm-includes : includes
+
+###############################################
+# headers -> <SDK includes>/drm
+###############################################
+
+# The kernel-style trees (linux/, asm/, drm/, uapi/ ...) are kept below one
+# folder of the SDK includes; the library and the drivers compile with
+# -I$(DRM_INCLUDE_DIR) and -I$(DRM_INCLUDE_DIR)/uapi.
+
+DRM_INCLUDE_DIR   := $(AROS_INCLUDES)/drm
+DRM_INCLUDE_FILES := $(shell cd $(SRCDIR)/$(CURDIR)/include && find . -type f | sed 's|^\./||')
+DRM_INCLUDE_DEST  := $(addprefix $(DRM_INCLUDE_DIR)/,$(DRM_INCLUDE_FILES)) \
+                     $(addprefix $(GENINCDIR)/drm/,$(DRM_INCLUDE_FILES))
+
+$(DRM_INCLUDE_DIR)/% : $(SRCDIR)/$(CURDIR)/include/%
+	@$(IF) $(TEST) ! -d $(dir $@) ; then $(MKDIR) $(dir $@) ; else $(NOP) ; fi
+	$(Q)$(CP) $< $@
+
+$(GENINCDIR)/drm/% : $(SRCDIR)/$(CURDIR)/include/%
+	@$(IF) $(TEST) ! -d $(dir $@) ; then $(MKDIR) $(dir $@) ; else $(NOP) ; fi
+	$(Q)$(CP) $< $@
+
+#MM
+workbench-libs-drm-includes : $(DRM_INCLUDE_DEST)
+
+###############################################
+# drm core, compat, aros -> drm.library
+###############################################
+
+DRM_CORE_SOURCES := \
+            drm/display/drm_dp_dual_mode_helper \
+            drm/display/drm_dp_helper \
+            drm/display/drm_dp_mst_topology \
+            drm/display/drm_dsc_helper \
+            drm/display/drm_hdmi_helper \
+            drm/display/drm_scdc_helper \
+            drm/drm_atomic \
+            drm/drm_atomic_helper \
+            drm/drm_atomic_state_helper \
+            drm/drm_atomic_uapi \
+            drm/drm_blend \
+            drm/drm_bridge \
+            drm/drm_buddy \
+            drm/drm_color_mgmt \
+            drm/drm_connector \
+            drm/drm_crtc \
+            drm/drm_crtc_helper \
+            drm/drm_damage_helper \
+            drm/drm_displayid \
+            drm/drm_dumb_buffers \
+            drm/drm_edid \
+            drm/drm_eld \
+            drm/drm_encoder \
+            drm/drm_exec \
+            drm/drm_fourcc \
+            drm/drm_framebuffer \
+            drm/drm_gem \
+            drm/drm_gpuvm \
+            drm/drm_mode_config \
+            drm/drm_mode_object \
+            drm/drm_modes \
+            drm/drm_modeset_helper \
+            drm/drm_modeset_lock \
+            drm/drm_plane \
+            drm/drm_plane_helper \
+            drm/drm_print \
+            drm/drm_probe_helper \
+            drm/drm_property \
+            drm/drm_rect \
+            drm/drm_self_refresh_helper \
+            drm/drm_suballoc \
+            drm/drm_syncobj \
+            drm/drm_vblank \
+            drm/drm_vblank_work \
+            drm/scheduler/sched_entity \
+            drm/scheduler/sched_fence \
+            drm/scheduler/sched_main \
+            drm/ttm/ttm_bo \
+            drm/ttm/ttm_bo_util \
+            drm/ttm/ttm_device \
+            drm/ttm/ttm_execbuf_util \
+            drm/ttm/ttm_module \
+            drm/ttm/ttm_range_manager \
+            drm/ttm/ttm_resource \
+            drm/ttm/ttm_sys_manager \
+            drm/ttm/ttm_tt \
+            gpu/buddy
+
+DRM_COMPAT_SOURCES := \
+            compat/linux_agp \
+            compat/linux_compat \
+            compat/linux_dma \
+            compat/linux_dma_fence \
+            compat/linux_dma_fence_array \
+            compat/linux_dma_fence_chain \
+            compat/linux_dma_fence_poll \
+            compat/linux_dma_fence_unwrap \
+            compat/linux_dma_resv \
+            compat/linux_firmware \
+            compat/linux_hdmi \
+            compat/linux_i2c \
+            compat/linux_idr \
+            compat/linux_irq \
+            compat/linux_kobject \
+            compat/linux_maple_tree \
+            compat/linux_mem \
+            compat/linux_mmio \
+            compat/linux_pci \
+            compat/linux_printk \
+            compat/linux_radix \
+            compat/linux_rcu \
+            compat/linux_sched \
+            compat/linux_string \
+            compat/linux_time \
+            compat/linux_workqueue
+
+DRM_AROS_SOURCES := \
+            aros/drm_aros_mem \
+            aros/drm_aros_pci \
+            aros/drm_data \
+            aros/drm_drv \
+            aros/drm_i2cclass \
+            aros/drm_library \
+            aros/drm_mm \
+            aros/drm_stubs \
+            aros/ttm_pool_aros
+
+# The in-process libdrm: what a DRM client gets from the device node on
+# Linux (libdrm/arosdrm.h, libdrm/arosdrmmode.h, xf86drm.h)
+DRM_LIBDRM_SOURCES := \
+            libdrm/arosdrm \
+            libdrm/arosdrmmode
+
+USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(SRCDIR)/$(CURDIR)/drm \
+            -I$(SRCDIR)/$(CURDIR)/aros
+
+USER_CPPFLAGS := -D__KERNEL__ -D__DRM_LIBRARY__
+ifneq ($(filter i386 x86_64,$(AROS_TARGET_CPU)),)
+USER_CPPFLAGS += -DCONFIG_X86
+endif
+
+NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISSING_BRACES)
+USER_CFLAGS := $(NOWARN_FLAGS) $(CFLAGS_GNU11) -fno-strict-aliasing
+
+%build_module mmake=workbench-libs-drm modname=drm modtype=library \
+    files="$(DRM_CORE_SOURCES) $(DRM_COMPAT_SOURCES) $(DRM_AROS_SOURCES) $(DRM_LIBDRM_SOURCES)" \
+    uselibs="oop hiddstubs stdcio stdc"
+
+%common

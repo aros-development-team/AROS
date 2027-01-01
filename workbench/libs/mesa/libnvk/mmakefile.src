@@ -38,7 +38,7 @@ include $(SRCDIR)/$(CURDIR)/../mesa.cfg
 -include $(SRCDIR)/tools/crosstools/rust.cfg
 
 #MM- mesa3d-linklib-nvk-yes : mesa3d-linklib-nvk
-#MM mesa3d-linklib-nvk : includes mesa3d-nvk-generate mesa3d-generate-vulkan-runtime mesa3d-generate-vulkan-wsi \
+#MM mesa3d-linklib-nvk : workbench-libs-drm-includes includes mesa3d-nvk-generate mesa3d-generate-vulkan-runtime mesa3d-generate-vulkan-wsi \
 #MM     mesa3d-linklib-nak mesa3d-linklib-vulkan-runtime mesa3d-linklib-vulkan-wsi \
 #MM     mesa3d-linklib-compiler mesa3d-linklib-mesautil linklibs-galliumauxiliary
 
@@ -184,7 +184,8 @@ USER_INCLUDES := \
     -I$(VK_RT_GENDIR) \
     -I$(VK_UTIL_GENDIR) \
     -I$(WSI_GENDIR) \
-    -iquote $(SRCDIR)/workbench/hidds/nvgfx/include
+    -iquote $(SRCDIR)/workbench/hidds/nvgfx/include \
+    -I$(AROS_INCLUDES)/drm
 
 # xmlconfig without expat (WITH_XMLCONFIG=0 reads the generated
 # driconf_static.h) and without regex, as the lavapipe and amdgpu builds
@@ -205,6 +206,13 @@ USER_CPPFLAGS += \
 
 # the class headers' designated initialisers set members twice on purpose
 USER_CFLAGS += $(MESA_NOWARNFLAGS) $(NOWARN_UNUSED_FUNCTION) -Wno-override-init
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/nvgfx/include/% : ;
+$(SRCDIR)/$(CURDIR)/include/../../../../hidds/nvgfx/include/% : ;
 
 %build_linklib mmake=mesa3d-linklib-nvk \
     libname=nvk \

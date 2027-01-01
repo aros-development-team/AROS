@@ -1,7 +1,7 @@
 #ifndef _NOUVEAU_INTERN_H
 #define _NOUVEAU_INTERN_H
 /*
-    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
     $Id$
 */
 
@@ -262,22 +262,6 @@ VOID HIDDNVGfxTelemetryInit(OOP_Class *cl, OOP_Object *gfx, OOP_Object *pcidev);
 VOID HIDDNVGfxComputeInit(OOP_Class *cl, OOP_Object *gfx);
 IPTR HIDDNVGfxDrmCall(APTR func, IPTR a0, IPTR a1, IPTR a2, IPTR a3);
 
-/* class and interface IDs, shared with drm-compat/linux_i2c.c */
-#include <nvgfx_i2c.h>
-
-#ifndef __OOP_NOATTRBASES__
-extern OOP_AttrBase HiddI2CNVGfxAttrBase;
-#endif
-
-#define IS_I2CNVGFX_ATTR(attr, idx) \
-    (((idx) = (attr) - HiddI2CNVGfxAttrBase) < num_Hidd_I2C_NVGfx_Attrs)
-
-struct HIDDNVGfxI2CData
-{
-    IPTR i2c_adapter;
-};
-
-
 struct CardData
 {
     /* Card controlling objects */
@@ -339,7 +323,6 @@ struct staticdata
     OOP_Class       *gfxclass;
     OOP_Class       *displayclass;
     OOP_Class       *bmclass;
-    OOP_Class       *i2cclass;
     OOP_Class       *thermalclass;      /* the card's sensors (nvgfx_telemetry.c) */
     OOP_Class       *fanclass;
     OOP_Class       *powerclass;
@@ -365,7 +348,6 @@ struct staticdata
     OOP_AttrBase    syncAttrBase;
     OOP_AttrBase    bitMapAttrBase;
     OOP_AttrBase    planarAttrBase;
-    OOP_AttrBase    i2cNVGfxAttrBase;
     OOP_AttrBase    gcAttrBase;
     OOP_AttrBase    bitMapNVGfxAttrBase;
     
@@ -411,8 +393,8 @@ LIBBASETYPE
 #define LOCK_MULTI_BITMAP           { ObtainSemaphore(&(SD(cl))->multibitmapsemaphore); }
 #define UNLOCK_MULTI_BITMAP         { ReleaseSemaphore(&(SD(cl))->multibitmapsemaphore); }
 
-void nouveau_compat_log(const char *fmt, ...);
-#define nvlog nouveau_compat_log
+void drm_compat_log(const char *fmt, ...);
+#define nvlog drm_compat_log
 
 /* Engine work is submitted lazily; a result nobody syncs for (the
    last operation on a visible bitmap) still has to reach the display,

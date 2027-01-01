@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 
     The driver's 3D part as on-demand libraries (include/amdd/amdd.h):
     radeonsi.amdd is opened the first time the display is asked for a
@@ -27,8 +27,7 @@
 
 #define RADEONSI_AMDD_NAME  "radeonsi.amdd"
 #define RADV_AMDD_NAME      "radv.amdd"
-
-void amdgpu_compat_log(const char *fmt, ...);
+#include <drm-aros/drm_aros_diag.h>
 int amdgpu_aros_wait_vblank(int card, unsigned int crtc_id);
 const char *amdgpu_aros_card_busid(int card);
 
@@ -120,7 +119,7 @@ static void amdd_host_fill(void)
     amdd_host.size          = sizeof(amdd_host);
     amdd_host.version       = AMDD_INTERFACE_VERSION;
     amdd_host.drm           = HIDDAmdgpuDrmEntry();
-    amdd_host.log           = amdgpu_compat_log;
+    amdd_host.log           = drm_compat_log;
     amdd_host.bitmap_buffer = amdd_bitmap_buffer;
     amdd_host.bitmap_lock   = amdd_bitmap_lock;
     amdd_host.wait_vblank   = amdd_wait_vblank;
