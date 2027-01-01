@@ -1,0 +1,9 @@
+# Markdown content recognition requires its native checker.
+Name=MD4A
+Version=$VER: MD4A 1.0 (10.12.2026)
+BaseName=md4a
+Pattern=~(#?)
+GroupID=text
+ID=mdwn
+Flags=DTF_ASCII
+Priority=0

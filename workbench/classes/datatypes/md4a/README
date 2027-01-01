@@ -1,0 +1,41 @@
+MD4A is a native read-only Markdown document datatype derived from
+DATATYPESCLASS. It uses md4c for parsing, a private document model, pixel-based
+reflow with content-sized table columns, and AROS font and graphics services
+for presentation. It does not modify or depend on text.datatype or html.datatype.
+
+This implementation displays headings, emphasis, links as styled text, lists,
+task boxes, code, quotations, tables, rules and footnote references. The
+current display supports the native Latin-1 subset; other Unicode scalars
+are replaced with a visible fallback. Uncompressed, opaque 24-bit BMP images with bounded relative paths are decoded
+by AROS picture datatypes and displayed on high-colour screens. Images fit the
+available line width without enlargement; their aspect ratio is preserved to
+the nearest pixel (at least one pixel per dimension). Original pixels and at
+most one scaled copy are retained. The alternative text remains visible.
+Relative paths allow up to eight ordinary components and literal spaces,
+but not assigns, traversal, hidden names, URI escapes or remote URLs.
+Masked images, images in tables and nested images are not loaded; missing or
+unsupported images keep their alternative text. Up to eight eligible
+references, 1024 pixels per dimension, one million original pixels and 3 MiB
+per input file are supported. On indexed screens the picture area has an outline and caption.
+Use the viewer's Mark command to select a rectangular area, and Copy to
+copy the marked text or the entire document to clipboard unit 0 as FTXT.
+Changing the layout width clears a mark. Marking is limited to the native
+signed 16-bit selection coordinate range. Clipboard text uses the same
+Latin-1 subset as the display. Click a footnote reference or a link to a unique ASCII heading in the
+same document to navigate. Heading identifiers use lowercase words joined
+by hyphens, retaining existing hyphens and underscores; punctuation is
+ignored. Headings with non-ASCII display bytes and duplicate identifiers are not
+actionable. Navigation is disabled when the anchor limit is reached (256).
+Print sends the complete semantic text (not the marked area) to the
+viewer-supplied printer request. The printer handles pagination and text
+output; graphical formatting and pictures are not printed. Captions,
+list markers and table separators are retained. External links and
+non-file sources are not implemented. Input is limited to 4 MiB, with bounded
+layout storage and viewport size.
+
+The parser and entity table in md4c/ are unmodified from:
+https://github.com/mity/md4c/commit/f9e5eb232b95b737373ae706648cb75bd259ed1a
+They retain their original MIT licence. The AROS adapter uses the AROS
+Public License.
+
+The descriptor uses the native non-m68k AddDataTypes recognition sidecar.

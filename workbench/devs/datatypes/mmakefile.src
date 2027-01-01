@@ -100,6 +100,14 @@ DTSTORAGEFILES	:= $(foreach f, $(STORAGEFILES), $(DTSTORAGEDIR)/$(f))
 
 #MM- workbench-devs-complete : workbench-devs-datatypes
 #MM workbench-devs-datatypes : workbench-devs-datatypes-setup
+#MM workbench-devs-datatypes : workbench-devs-datatypes-md4a
+#MM workbench-devs-datatypes-md4a : workbench-devs-datatypes-setup workbench-datatypes-md4a-checker
+
+ifneq ($(AROS_TARGET_CPU),m68k)
+workbench-devs-datatypes-md4a : $(DTDIR)/MD4A
+else
+workbench-devs-datatypes-md4a :
+endif
 
 #MM
 workbench-devs-datatypes : $(DTFILES) $(DTSTORAGEFILES)
