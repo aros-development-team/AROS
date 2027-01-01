@@ -3695,8 +3695,8 @@ endif
 
 
 #------------------------------------------------------------------------------
-# Generate a cargo config file with a [patch.crates-io] table (and nothing
-# else), as the crate stores do. Cargo merges the tables of all the files
+# Generate a cargo config file with a [patch.crates-io] table, and an [env]
+# table if asked, as the crate stores do. Cargo merges the tables of all the files
 # given with --config, so a program's cargo run takes the stores' files and
 # its own.
 #
@@ -3707,9 +3707,11 @@ endif
 #     - patches     = the entries, "name=path" or "alias:package=path"
 #                     (the second form for a renamed dependency, as in
 #                     "getrandom03:getrandom=...")
+#     - env         = entries "NAME=value" for an [env] table, which cargo
+#                     sets for rustc and build scripts
 #     - deps        = extra prerequisites of the file
 #
-%define rust_patches_config mmake=/A file=/A patches= deps=
+%define rust_patches_config mmake=/A file=/A patches= env= deps=
 
 #MM
 %(mmake) : %(file)
@@ -3727,6 +3729,11 @@ endif
 	            *) $(ECHO) "$$n = { path = \"$$d\" }" ;; \
 	        esac ; \
 	    fi ; done ; \
+	    if [ -n "%(env)" ] ; then \
+	        $(ECHO) '' ; \
+	        $(ECHO) '[env]' ; \
+	        for e in %(env) ; do $(ECHO) "$${e%%=*} = \"$${e#*=}\"" ; done ; \
+	    fi ; \
 	) > $@
 %end
 #------------------------------------------------------------------------------
