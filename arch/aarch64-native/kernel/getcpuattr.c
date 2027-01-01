@@ -15,6 +15,7 @@
 
 #include "kernel_intern.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 
 #include <proto/kernel.h>
 
@@ -27,7 +28,8 @@ AROS_LH2(intptr_t, KrnGetCPUAttr,
 {
     AROS_LIBFUNC_INIT
 
-    if (cpu >= KrnGetCPUCount())
+    /* Any running CPU, also one above a hole in the numbering */
+    if ((cpu >= aarch64_CPUCount) || !krnCPUInMask(cpu, __arm_arosintern.ARMI_AffinityMask))
         return -1;
 
     switch (id)
