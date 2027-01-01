@@ -8,6 +8,7 @@
 
 #include <exec/types.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <proto/dos.h>
 
 #include <aros/libcall.h>
@@ -261,9 +262,9 @@ static APTR __exec_prepare_pretend_child(char *filename2, char *const argv[], ch
 
     if (!udata->exec_id)
     {
-        D(bug("[__exec_prepare_pretend_child] Continue child immediately on error\n"));
-        SETPARENTSTATE(PARENT_STATE_EXEC_DO_FINISHED);
-        Signal(udata->child, 1 << udata->child_signal);
+        D(bug("[__exec_prepare_pretend_child] exec failed, going on as the child\n"));
+        /* The child waits for another exec or for the exit */
+        udata->child_executed = 0;
 
         return NULL;
     }
@@ -409,7 +410,9 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
 
     me = (struct Process *)FindTask(NULL);
 
-    if (envp && envp != environ)
+    /* Also when envp is the program's own environ: a program may have
+       changed that array itself, without setenv() or putenv(). */
+    if (envp)
     {
         struct MinList tempenv;
         struct LocalVar *lv, *lv2;
@@ -560,6 +563,33 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
     struct StdCBase *savedstdc = PosixCBase->PosixCBase.StdCBase;
     struct StdCIOBase *savedstdcio = PosixCBase->PosixCBase.StdCIOBase;
 
+    /*
+     * RunCommand() puts the argument line into the buffer of Input(), freeing
+     * and allocating that buffer as it does so. Standard input is normally
+     * the very file handle the parent and every other program it started
+     * have, and they may be doing the same at this moment. Run the program
+     * with a file handle structure of its own that refers to the same open
+     * file: reads still go to that file, the buffer belongs to this process.
+     */
+    BPTR realin = Input(), aliasin = BNULL;
+
+    if (realin)
+    {
+        struct FileHandle *rfh = BADDR(realin);
+        struct FileHandle *afh = AllocDosObject(DOS_FILEHANDLE, NULL);
+
+        if (afh)
+        {
+            afh->fh_Interactive = rfh->fh_Interactive;
+            afh->fh_Type        = rfh->fh_Type;
+            afh->fh_Func3       = rfh->fh_Func3;
+            afh->fh_Args        = rfh->fh_Args;
+            afh->fh_Arg2        = rfh->fh_Arg2;
+            aliasin = MKBADDR(afh);
+            SelectInput(aliasin);
+        }
+    }
+
     D(bug("[__exec_do_regular] Running program, PosixCBase=%x\n", PosixCBase));
     returncode = RunCommand(
         PosixCBase->exec_seglist,
@@ -577,6 +607,17 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
     Flush(Output());
     if (me->pr_CES)
         Flush(me->pr_CES);
+
+    if (aliasin)
+    {
+        /* The structure is only freed, never closed: the file stays open.
+           A program that replaced its input stream is left with it. */
+        if (Input() == aliasin)
+        {
+            SelectInput(realin);
+            FreeDosObject(DOS_FILEHANDLE, BADDR(aliasin));
+        }
+    }
 
     if(inchanged)
         SelectInput(oldin);

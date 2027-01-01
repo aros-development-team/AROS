@@ -579,7 +579,7 @@ static void test_special_cases_and_linef()
 
     CodeBuf c(ctx, ENTRY_ADDR);
     c.w16(0x702A);                      /* moveq #42,d0 */
-    c.w16(0x4E7A); c.w16(0x0003);       /* movec tc,d0 -> skipped, sets d0=0 */
+    c.w16(0x4E7A); c.w16(0x0808);       /* MOVEC $808,D0: unsupported, skips and clears D0 */
     c.w16(0xF418);                      /* cinva nc -> emulated by emulate040 */
     c.w16(0x4E71);                      /* nop */
     ULONG pc_linef = c.here();
@@ -1705,6 +1705,44 @@ static void test_fpu_arithmetic_trap(ULONG vector, ULONG format, FpuTrapCase sce
               "format 3 trap: one byte short is rejected before any frame write");
 }
 
+static void test_removed_during_trap_entry()
+{
+    struct TrapCPU : AROSMoira
+    {
+        using AROSMoira::AROSMoira;
+
+        void didJumpToVector(int vector, u32 addr) override
+        {
+            if (vector == 4)
+                ts->running = FALSE;
+            AROSMoira::didJumpToVector(vector, addr);
+        }
+    };
+
+    TestEnv env;
+    auto *ctx = env.ctx;
+    if (!ctx)
+        return;
+    env.init_vectors();
+    m68k_ts_main(ctx);
+    m68k_write32(ctx, ctx->m68k_proc + M68K_TC_TRAPCODE, HANDLER_ADDR | 1);
+    ctx->running = TRUE;
+    m68k_write32(ctx, 0, USER_STACK_TOP);
+    m68k_write32(ctx, 4, ENTRY_ADDR);
+    m68k_write16(ctx, ENTRY_ADDR, 0x4AFC);   /* ILLEGAL */
+    m68k_gil_obtain(ctx);
+    TrapCPU cpu(ctx);
+    cpu.ts->exec_task = TRUE;
+    cpu.setModel(Model::M68LC040);
+    cpu.reset();
+    cpu.setSR(0x2000);
+    cpu.engFallback();
+    check(cpu.taskRemoved() && ctx->running && !ctx->faulted && cpu.getA(7) == USER_STACK_TOP - 8 &&
+          cpu.runGuestInstructions(false) == 0,
+          "a removed runner finishes exception entry without reporting an invalid trap handler");
+    m68k_gil_release(ctx);
+}
+
 } // namespace
 
 int main()
@@ -1724,6 +1762,7 @@ int main()
     test_fpu_arithmetic_trap(49, 0, FpuTrapCase::RETURN);
     test_fpu_arithmetic_trap(54, 0, FpuTrapCase::DEFAULT_STUB);
     test_fpu_arithmetic_trap(52, 3, FpuTrapCase::SHORT_STACK);
+    test_removed_during_trap_entry();
     std::printf("TOTAL: %u checks, %u failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

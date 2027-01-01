@@ -4,7 +4,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-FILES := main misc aboutclass vars locale
+FILES := main window object misc aboutclass vars locale
 
 EXEDIR := $(AROSDIR)/Utilities
 

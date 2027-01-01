@@ -92,16 +92,27 @@ _DevBeginIO(struct AHIRequest *ioreq,
 
     ioreq->ahir_Std.io_Message.mn_Node.ln_Type = NT_MESSAGE;
 
+    // An AHI_NO_UNIT request has no unit to perform I/O on
+    if(ioreq->ahir_Std.io_Unit == NULL &&
+            ioreq->ahir_Std.io_Command != NSCMD_DEVICEQUERY) {
+        ioreq->ahir_Std.io_Error = IOERR_NOCMD;
+        if(!(ioreq->ahir_Std.io_Flags & IOF_QUICK)) {
+            ReplyMsg(&ioreq->ahir_Std.io_Message);
+        }
+        return;
+    }
+
     switch(ioreq->ahir_Std.io_Command) {
 
 // Immediate commands
     case NSCMD_DEVICEQUERY:
     case CMD_STOP:
-    case CMD_FLUSH:
         PerformIO(ioreq, AHIBase);
         break;
 
-// Queued commands
+// Queued commands. CMD_FLUSH runs in the unit process, after the requests
+// sent before it have been taken from the unit's port.
+    case CMD_FLUSH:
     case CMD_RESET:
     case CMD_READ:
     case CMD_WRITE:
@@ -159,6 +170,90 @@ AbortQueuedIO(struct AHIRequest *ioreq, struct AHIDevUnit *iounit)
     return found;
 }
 
+static void
+CollectQueuedSuccessors(const struct AHIRequest *pred,
+                        const struct AHIDevUnit *iounit,
+                        struct MinList          *abortlist)
+{
+    struct AHIRequest *io;
+    struct AHIRequest *next;
+
+    // Held writes still link to their predecessors, so aborting a request
+    // must follow held requests whose ahir_Link points to it.
+    for(io = (struct AHIRequest *) iounit->RequestQueue.mlh_Head;
+            io->ahir_Std.io_Message.mn_Node.ln_Succ != NULL;
+            io = next) {
+        next = (struct AHIRequest *) io->ahir_Std.io_Message.mn_Node.ln_Succ;
+        if(io->ahir_Link == pred) {
+            Remove((struct Node *) io);
+            AddTail((struct List *) abortlist, (struct Node *) io);
+        }
+    }
+}
+
+static void
+AbortQueuedList(struct MinList          *abortlist,
+                const struct AHIDevUnit *iounit,
+                struct AHIBase          *AHIBase)
+{
+    struct AHIRequest *cur;
+
+    while((cur = (struct AHIRequest *) RemHead((struct List *) abortlist))) {
+        CollectQueuedSuccessors(cur, iounit, abortlist);
+        cur->ahir_Link = NULL;
+        cur->ahir_Std.io_Actual = 0;
+        cur->ahir_Std.io_Error = IOERR_ABORTED;
+        TermIO(cur, AHIBase);
+    }
+}
+
+// Makes the voice of a channel forget a request that was attached to it
+// through ahir_Link and is being aborted. The request playing on the voice
+// plays to its end and finishes normally. The lists must be locked.
+
+static void
+DetachLinked(struct AHIRequest *ioreq,
+             int channel,
+             struct AHIDevUnit *iounit,
+             struct AHIBase *AHIBase)
+{
+    struct Voice *v = &iounit->Voices[channel];
+    struct Library *AHIsubBase = NULL;
+
+    if(iounit->AudioCtrl != NULL) {
+        AHIsubBase = ((struct AHIPrivAudioCtrl *) iounit->AudioCtrl)->ahiac_SubLib;
+        AHIsub_Disable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
+    }
+
+    if(v->NextRequest == ioreq) {
+        // Not on the channel yet: SoundFunc() would have queued it
+        v->NextRequest = NULL;
+        v->NextOffset  = PLAY;
+    } else if(v->QueuedRequest == ioreq) {
+        // Queued on the channel after the playing sound
+        v->QueuedRequest = NULL;
+        v->NextOffset    = PLAY;
+        if(iounit->AudioCtrl != NULL) {
+            AHI_SetSound(channel, AHI_NOSOUND, 0, 0, iounit->AudioCtrl, AHISF_NONE);
+        }
+    } else if(v->PlayingRequest == ioreq) {
+        // Already playing, but not yet moved to the playing list
+        v->PlayingRequest = NULL;
+        v->QueuedRequest  = NULL;
+        v->NextRequest    = NULL;
+        if(iounit->AudioCtrl != NULL) {
+            v->NextOffset = MUTE;
+            AHI_SetSound(channel, AHI_NOSOUND, 0, 0, iounit->AudioCtrl, AHISF_IMM);
+        } else {
+            v->NextOffset = FREE;
+        }
+    }
+
+    if(AHIsubBase != NULL) {
+        AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
+    }
+}
+
 // This function is called by the system each time exec.library/AbortIO()
 // is called.
 
@@ -174,6 +269,11 @@ _DevAbortIO(struct AHIRequest *ioreq,
     }
 
     iounit = (struct AHIDevUnit *) ioreq->ahir_Std.io_Unit;
+
+    // An AHI_NO_UNIT request is never in progress
+    if(iounit == NULL) {
+        return IOERR_NOCMD;
+    }
 
     AHIObtainSemaphore(&iounit->Lock);
 
@@ -191,13 +291,28 @@ _DevAbortIO(struct AHIRequest *ioreq,
 
         case CMD_WRITE:
         case AHICMD_WRITTEN:
+            if(FindNode((struct List *) &iounit->RequestQueue, (struct Node *) ioreq)) {
+                struct MinList abortlist;
+
+                NewList((struct List *) &abortlist);
+                Remove((struct Node *) ioreq);
+                AddTail((struct List *) &abortlist, (struct Node *) ioreq);
+                AbortQueuedList(&abortlist, iounit, AHIBase);
+                break;
+            }
+
             if(FindNode((struct List *) &iounit->PlayingList, (struct Node *) ioreq)
                     || FindNode((struct List *) &iounit->SilentList, (struct Node *) ioreq)
                     || FindNode((struct List *) &iounit->WaitingList, (struct Node *) ioreq)) {
+                struct MinList queuedlist;
                 struct AHIRequest *nextreq;
                 struct AHIRequest *io;
 
+                NewList((struct List *) &queuedlist);
+
                 while(ioreq) {
+                    struct AHIRequest *pred = NULL;
+
                     Remove((struct Node *) ioreq);
 
                     // Now check if any other request ahir_Link to us. If so,
@@ -210,6 +325,7 @@ _DevAbortIO(struct AHIRequest *ioreq,
                             io = (struct AHIRequest *) io->ahir_Std.io_Message.mn_Node.ln_Succ) {
                         if(io->ahir_Link == ioreq) {
                             io->ahir_Link = NULL;
+                            pred = io;
                             goto cleared;
                         }
                     }
@@ -219,6 +335,7 @@ _DevAbortIO(struct AHIRequest *ioreq,
                             io = (struct AHIRequest *) io->ahir_Std.io_Message.mn_Node.ln_Succ) {
                         if(io->ahir_Link == ioreq) {
                             io->ahir_Link = NULL;
+                            pred = io;
                             goto cleared;
                         }
                     }
@@ -228,10 +345,20 @@ _DevAbortIO(struct AHIRequest *ioreq,
                             io = (struct AHIRequest *) io->ahir_Std.io_Message.mn_Node.ln_Succ) {
                         if(io->ahir_Link == ioreq) {
                             io->ahir_Link = NULL;
+                            pred = io;
                             goto cleared;
                         }
                     }
 cleared:
+
+                    // A request linked to one with a channel is attached to
+                    // that channel's voice before it has a channel of its own.
+                    if(pred != NULL && pred->ahir_Extras &&
+                            GetExtras(pred)->Channel != NOCHANNEL &&
+                            ioreq->ahir_Extras &&
+                            GetExtras(ioreq)->Channel == NOCHANNEL) {
+                        DetachLinked(ioreq, GetExtras(pred)->Channel, iounit, AHIBase);
+                    }
 
                     if(ioreq->ahir_Extras && (GetExtras(ioreq)->Channel != NOCHANNEL)) {
                         struct Library *AHIsubBase = NULL;
@@ -262,12 +389,16 @@ cleared:
                         }
                     }
 
+                    CollectQueuedSuccessors(ioreq, iounit, &queuedlist);
+
                     ioreq->ahir_Std.io_Command = CMD_WRITE;
                     ioreq->ahir_Std.io_Error   = IOERR_ABORTED;
                     nextreq = ioreq->ahir_Link;
                     TermIO(ioreq, AHIBase);
                     ioreq = nextreq;
                 }
+
+                AbortQueuedList(&queuedlist, iounit, AHIBase);
             }
             break;
 
@@ -501,7 +632,8 @@ Devicequery(struct AHIRequest *ioreq,
         stop device processing (like ^S) (V4)
 
 *       Stops all CMD_WRITE processing. All writes will be queued, and
-*       are not processed until CMD_START. This is useful for synchronizing
+*       are not processed until CMD_START. AbortIO() can cancel a queued
+*       write while the unit is stopped. This is useful for synchronizing
 *       two or more CMD_WRITE's.
 *
 *   INPUTS
@@ -603,38 +735,49 @@ StopCmd(struct AHIRequest *ioreq,
 *
 */
 
+// Aborts every request of the unit. Returns the number of requests aborted.
+
+static ULONG
+FlushUnit(struct AHIDevUnit *iounit,
+          struct AHIBase *AHIBase)
+{
+    struct MinList *lists[] = {
+        &iounit->ReadList,
+        &iounit->RequestQueue,
+        &iounit->PlayingList,
+        &iounit->SilentList,
+        &iounit->WaitingList
+    };
+    ULONG count = 0;
+    unsigned int i;
+
+    for(i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
+        while(lists[i]->mlh_Head->mln_Succ != NULL) {
+            struct MinNode *head = lists[i]->mlh_Head;
+
+            _DevAbortIO((struct AHIRequest *) head, AHIBase);
+            count++;
+
+            // Never loop on a request that AbortIO() did not take off the list
+            if(lists[i]->mlh_Head == head) {
+                Remove((struct Node *) head);
+            }
+        }
+    }
+
+    return count;
+}
+
 static void
 FlushCmd(struct AHIRequest *ioreq,
          struct AHIBase *AHIBase)
 {
-    struct AHIDevUnit *iounit;
-    struct AHIRequest *ior;
-
     if(AHIBase->ahib_DebugLevel >= AHI_DEBUG_HIGH) {
         KPrintF("CMD_FLUSH\n");
     }
 
-    iounit = (struct AHIDevUnit *) ioreq->ahir_Std.io_Unit;
-
-    ioreq->ahir_Std.io_Actual = 0;
-
-    // Abort all current IO-requests
-    while((ior = (struct AHIRequest *) iounit->ReadList.mlh_Head)) {
-        _DevAbortIO(ior, AHIBase);
-        ioreq->ahir_Std.io_Actual++;
-    }
-    while((ior = (struct AHIRequest *) iounit->PlayingList.mlh_Head)) {
-        _DevAbortIO(ior, AHIBase);
-        ioreq->ahir_Std.io_Actual++;
-    }
-    while((ior = (struct AHIRequest *) iounit->SilentList.mlh_Head)) {
-        _DevAbortIO(ior, AHIBase);
-        ioreq->ahir_Std.io_Actual++;
-    }
-    while((ior = (struct AHIRequest *) iounit->WaitingList.mlh_Head)) {
-        _DevAbortIO(ior, AHIBase);
-        ioreq->ahir_Std.io_Actual++;
-    }
+    ioreq->ahir_Std.io_Actual =
+        FlushUnit((struct AHIDevUnit *) ioreq->ahir_Std.io_Unit, AHIBase);
     TermIO(ioreq, AHIBase);
 }
 
@@ -701,13 +844,19 @@ ResetCmd(struct AHIRequest *ioreq,
 
     iounit = (struct AHIDevUnit *) ioreq->ahir_Std.io_Unit;
 
-    // Remove all requests (beware, invalid IORequest to FlushCmd!)
-    FlushCmd(ioreq, AHIBase);
+    // Remove all requests
+    ioreq->ahir_Std.io_Actual = FlushUnit(iounit, AHIBase);
 
-    // Reset the hardware
-    ReadConfig(iounit, AHIBase);
+    AHIObtainSemaphore(&iounit->Lock);
+
+    // Stop the hardware before the configuration, and with it the number
+    // of channels, changes
     FreeHardware(iounit, AHIBase);
+    ResizeUnit(iounit, AHIBase);
     AllocHardware(iounit, AHIBase);
+
+    AHIReleaseSemaphore(&iounit->Lock);
+
     TermIO(ioreq, AHIBase);
 }
 
@@ -953,8 +1102,8 @@ WriteCmd(struct AHIRequest *ioreq,
 *   FUNCTION
         start device processing (like ^Q) (V4)
 
-*       All CMD_WRITE's that has been sent to the device since CMD_STOP
-*       will be started at once, synchronized.
+*       Writes still queued by CMD_STOP will be started at once,
+*       synchronized.
 *
 *   INPUTS
 *       io_Device       Preset by the call to OpenDevice().
@@ -1171,6 +1320,113 @@ FillReadBuffer(struct AHIRequest *ioreq,
 ** NewWriter ******************************************************************
 ******************************************************************************/
 
+// Attaches a request to a voice, to be played after the request that plays
+// or is queued there. Called with the sound interrupt disabled.
+
+static void
+AttachToVoice(struct AHIRequest *ioreq,
+              int channel,
+              struct AHIDevUnit *iounit,
+              struct AHIBase *AHIBase)
+{
+    struct Voice *v = &iounit->Voices[channel];
+
+    if(v->Flags & VF_STARTED) {
+        // There is a sound already playing. Attach this sound
+        // after the current.
+
+        v->QueuedRequest = ioreq;
+        v->NextOffset    = PLAY;
+        v->NextRequest   = NULL;
+
+        AHI_Play(iounit->AudioCtrl,
+                 AHIP_BeginChannel,  channel,
+                 AHIP_LoopFreq,      ioreq->ahir_Frequency,
+                 AHIP_LoopVol, (IPTR)(((long long) ioreq->ahir_Volume *
+                                       GetExtras(ioreq)->VolumeScale) >> 16),
+                 AHIP_LoopPan,       ioreq->ahir_Position,
+                 AHIP_LoopSound,     GetExtras(ioreq)->Sound,
+                 AHIP_LoopOffset,    ioreq->ahir_Std.io_Actual,
+                 AHIP_LoopLength,    ioreq->ahir_Std.io_Length -
+                 ioreq->ahir_Std.io_Actual,
+                 AHIP_EndChannel,    0,
+                 TAG_DONE);
+    } else {
+        // The current sound has not yet been started, and the loop
+        // part is not set either. Let the SoundFunc() handle the
+        // attaching.
+
+        v->NextSound     = GetExtras(ioreq)->Sound;
+        v->NextVolume    = ioreq->ahir_Volume;
+        v->NextPan       = ioreq->ahir_Position;
+        v->NextFrequency = ioreq->ahir_Frequency;
+        v->NextOffset    = ioreq->ahir_Std.io_Actual;
+        v->NextLength    = ioreq->ahir_Std.io_Length -
+                           ioreq->ahir_Std.io_Actual;
+        v->NextRequest   = ioreq;
+    }
+}
+
+
+// A linked request has just been given its predecessor's channel. Make sure
+// it plays there, and that the request linked to it follows. The lists must
+// be locked.
+
+static void
+ContinueChain(struct AHIRequest *ioreq,
+              struct AHIDevUnit *iounit,
+              struct AHIBase *AHIBase)
+{
+    int channel = GetExtras(ioreq)->Channel;
+    struct Voice *v;
+    struct Library *AHIsubBase;
+    BOOL onvoice;
+
+    if(channel == NOCHANNEL || iounit->AudioCtrl == NULL) {
+        return;
+    }
+
+    v = &iounit->Voices[channel];
+    AHIsubBase = ((struct AHIPrivAudioCtrl *) iounit->AudioCtrl)->ahiac_SubLib;
+
+    AHIsub_Disable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
+
+    if(ioreq->ahir_Std.io_Command == AHICMD_WRITTEN) {
+        // Already played. RemPlayers() moves its successor up next.
+        AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
+        return;
+    }
+
+    onvoice = (v->PlayingRequest == ioreq || v->QueuedRequest == ioreq ||
+               v->NextRequest == ioreq);
+
+    if(onvoice) {
+        // Its predecessor is done, so SoundFunc() has started it: queue the
+        // request linked to it, which NewWriter() could not attach.
+        if(ioreq->ahir_Link != NULL && v->PlayingRequest == ioreq &&
+                v->QueuedRequest == NULL && v->NextRequest == NULL) {
+            AttachToVoice(ioreq->ahir_Link, channel, iounit, AHIBase);
+        }
+        AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
+    } else {
+        BOOL idle = (v->PlayingRequest == NULL && v->QueuedRequest == NULL &&
+                     v->NextRequest == NULL &&
+                     (v->NextOffset == (ULONG) FREE || v->NextOffset == (ULONG) MUTE));
+
+        AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
+
+        if(idle) {
+            // Its predecessor ended before it could be attached
+            PlayRequest(channel, ioreq, iounit, AHIBase);
+        } else {
+            // The channel has been given to another request
+            Remove((struct Node *) ioreq);
+            AddWriter(ioreq, iounit, AHIBase);
+        }
+    }
+}
+
+
 // This function is called by WriteCmd when a new write request comes.
 
 static void
@@ -1244,6 +1500,7 @@ NewWriter(struct AHIRequest *ioreq,
                     // Make SURE the current sound isn't already finished!
 
                     if(otherioreq->ahir_Std.io_Command == AHICMD_WRITTEN) {
+                        otherioreq->ahir_Link = NULL;
                         AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
 
                         // OOPS! It's finished! Undo...
@@ -1252,41 +1509,7 @@ NewWriter(struct AHIRequest *ioreq,
                         // Start sound as if it wasn't delayed (see below);
                         AddWriter(ioreq, iounit, AHIBase);
                     } else {
-                        if(iounit->Voices[channel].Flags & VF_STARTED) {
-                            // There is a sound already playing. Attach this sound
-                            // after the current.
-
-                            iounit->Voices[channel].QueuedRequest = ioreq;
-                            iounit->Voices[channel].NextOffset    = PLAY;
-                            iounit->Voices[channel].NextRequest   = NULL;
-
-                            AHI_Play(iounit->AudioCtrl,
-                                     AHIP_BeginChannel,  channel,
-                                     AHIP_LoopFreq,      ioreq->ahir_Frequency,
-                                     AHIP_LoopVol, (IPTR)(((long long) ioreq->ahir_Volume *
-                                                           GetExtras(ioreq)->VolumeScale) >> 16),
-                                     AHIP_LoopPan,       ioreq->ahir_Position,
-                                     AHIP_LoopSound,     GetExtras(ioreq)->Sound,
-                                     AHIP_LoopOffset,    ioreq->ahir_Std.io_Actual,
-                                     AHIP_LoopLength,    ioreq->ahir_Std.io_Length -
-                                     ioreq->ahir_Std.io_Actual,
-                                     AHIP_EndChannel,    0,
-                                     TAG_DONE);
-                        } else {
-                            // The current sound has not yet been started, and the loop
-                            // part is not set either. Let the SoundFunc() handle the
-                            // attaching.
-
-                            iounit->Voices[channel].NextSound     = GetExtras(ioreq)->Sound;
-                            iounit->Voices[channel].NextVolume    = ioreq->ahir_Volume;
-                            iounit->Voices[channel].NextPan       = ioreq->ahir_Position;
-                            iounit->Voices[channel].NextFrequency = ioreq->ahir_Frequency;
-                            iounit->Voices[channel].NextOffset    = ioreq->ahir_Std.io_Actual;
-                            iounit->Voices[channel].NextLength    = ioreq->ahir_Std.io_Length -
-                                                                    ioreq->ahir_Std.io_Actual;
-                            iounit->Voices[channel].NextRequest   = ioreq;
-                        }
-
+                        AttachToVoice(ioreq, channel, iounit, AHIBase);
                         AHIsub_Enable((struct AHIAudioCtrlDrv *) iounit->AudioCtrl);
                     }
                 }
@@ -1526,6 +1749,7 @@ RemPlayers(struct List *list,
 
                 GetExtras(ioreq->ahir_Link)->Channel = GetExtras(ioreq)->Channel;
                 Enqueue(list, (struct Node *) ioreq->ahir_Link);
+                ContinueChain(ioreq->ahir_Link, iounit, AHIBase);
                 // We have to go through the whole procedure again, in case
                 // the child is finished, too.
                 node = (struct AHIRequest *) list->lh_Head;

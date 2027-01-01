@@ -40,14 +40,14 @@
  * The driver object does the same with the host bridges, asking for
  * PCIPC_ACPINODE_HOST.
  */
-void PCIPC_DeclareFirmwareNodes(OOP_Class *cl, OOP_Object *o, UBYTE bus, UBYTE dev, UBYTE sub)
+void PCIPC_DeclareFirmwareNodes(OOP_Class *cl, OOP_Object *o, UWORD segment, UBYTE bus, UBYTE dev, UBYTE sub)
 {
     struct PCIPCACPINode *an;
 
     ForeachNode(&PSD(cl)->pcipc_acpiNodes, an)
     {
-        if ((an->dev == dev) && ((dev == PCIPC_ACPINODE_HOST) ||
-            ((an->bus == bus) && ((an->sub == sub) || (an->sub == 0xff)))))
+        if ((an->segment == segment) && (an->bus == bus) && (an->dev == dev) &&
+            ((dev == PCIPC_ACPINODE_HOST) || (an->sub == sub) || (an->sub == 0xff)))
         {
             char path[5 + 128] = "acpi/";
             ACPI_BUFFER buffer = { sizeof(path) - 5, &path[5] };
@@ -95,39 +95,16 @@ OOP_Object *PCIPCDev__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *
         pcidevTags[2].ti_Data = (IPTR)msg->attrList;
     }
  
-    if(PSD(cl)->pcipc_acpiMcfgTbl) {
-        ACPI_MCFG_ALLOCATION *mcfg_alloc;
-        int i, nsegs = 0;
-        ULONG offset;
-
-        offset = sizeof(ACPI_TABLE_MCFG);
-        mcfg_alloc = ACPI_ADD_PTR(ACPI_MCFG_ALLOCATION, PSD(cl)->pcipc_acpiMcfgTbl, offset);
-
-        D(bug("[PCIPC:Device] %s: Parsing MCFG Table allocations...\n", __func__);)
-        for (i = 0; offset + sizeof(ACPI_MCFG_ALLOCATION) <= PSD(cl)->pcipc_acpiMcfgTbl->Header.Length; i++)
+    mmconfig = PCIPC_ECAMAddress(PSD(cl), ddata->segment, deviceBus, deviceDev, deviceSub);
+    if (mmconfig)
+    {
+        D(bug("[PCIPC:Device] %s: %04x:%02x:%02x.%x MMIO @ 0x%p\n", __func__,
+            ddata->segment, deviceBus, deviceDev, deviceSub, mmconfig);)
+        if (ddata->ecam)
         {
-            D(bug("[PCIPC:Device] %s:     #%u %p - segment %d, bus %d-%d, address 0x%p\n",
-                    __func__, i, mcfg_alloc, mcfg_alloc->PciSegment, mcfg_alloc->StartBusNumber, mcfg_alloc->EndBusNumber,
-                    mcfg_alloc->Address);
-            )
-            nsegs++;
-            if ((deviceBus <= mcfg_alloc->EndBusNumber) && (deviceBus >= mcfg_alloc->StartBusNumber))
-            {
-                D(bug("[PCIPC:Device] %s:       * bus %d, dev %d, sub %d\n", __func__, deviceBus, deviceDev, deviceSub);)
-
-                mmconfig = ((IPTR)mcfg_alloc->Address) | (((deviceBus - mcfg_alloc->StartBusNumber) & 255)<<20) | ((deviceDev & 31) << 15) | ((deviceSub & 7) << 12);
-                D(bug("[PCIPC:Device] %s:             MMIO @ 0x%p\n", __func__, mmconfig);)
-                if (ddata->ecam)
-                {
-                    D(bug("[PCIPC:Device] %s:             ECAM Access\n", __func__);)
-                    pcidevTags[1].ti_Data = mmconfig;
-                }
-                break;
-            }
-            offset += sizeof(ACPI_MCFG_ALLOCATION);
-            mcfg_alloc = ACPI_ADD_PTR(ACPI_MCFG_ALLOCATION, PSD(cl)->pcipc_acpiMcfgTbl, offset);
+            D(bug("[PCIPC:Device] %s:             ECAM Access\n", __func__);)
+            pcidevTags[1].ti_Data = mmconfig;
         }
-        D(bug("[PCIPC:Device] %s: checked %u segment allocation(s)\n", __func__, nsegs);)
     }
 
     deviceObj = (OOP_Object *)OOP_DoSuperMethod(cl, o, &pcidevNew.mID);
@@ -168,7 +145,7 @@ OOP_Object *PCIPCDev__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *
     }
 
     if (deviceObj)
-        PCIPC_DeclareFirmwareNodes(cl, deviceObj, deviceBus, deviceDev, deviceSub);
+        PCIPC_DeclareFirmwareNodes(cl, deviceObj, ddata->segment, deviceBus, deviceDev, deviceSub);
 
     return deviceObj;
 }
@@ -626,6 +603,35 @@ BOOL PCIPCDev__Hidd_PCIDevice__SetVectorAttribs(
     return FALSE;
 }
 
+#define PCICMF_INTXDISABLE  (1 << 10)
+
+/*
+ * Lets the device assert its INTx pin, or stops it. A device on message
+ * interrupts must not also drive its pin: the pin's interrupt may be
+ * enabled for whatever else shares it, and nothing serves the device's
+ * level there.
+ */
+static void PCIPCDev_SetINTx(OOP_Class *cl, OOP_Object *o, BOOL enable)
+{
+    union {
+        struct pHidd_PCIDevice_ReadConfigWord rcw;
+        struct pHidd_PCIDevice_WriteConfigWord wcw;
+    } cmeth;
+    UWORD cmd, want;
+
+    cmeth.rcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_ReadConfigWord;
+    cmeth.rcw.reg = PCICS_COMMAND;
+    cmd = (UWORD)OOP_DoMethod(o, &cmeth.rcw.mID);
+
+    want = enable ? (cmd & ~PCICMF_INTXDISABLE) : (cmd | PCICMF_INTXDISABLE);
+    if (want != cmd) {
+        cmeth.wcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_WriteConfigWord;
+        cmeth.wcw.reg = PCICS_COMMAND;
+        cmeth.wcw.val = want;
+        OOP_DoMethod(o, &cmeth.wcw.mID);
+    }
+}
+
 BOOL PCIPCDev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
                                              struct pHidd_PCIDevice_ObtainVectors *msg)
 {
@@ -736,6 +742,8 @@ BOOL PCIPCDev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
                 cmeth.wcw.val = new_ctl;
                 OOP_DoMethod(o, &cmeth.wcw.mID);
 
+                PCIPCDev_SetINTx(cl, o, FALSE);
+
                 DMSI(bug("[PCIPC:Device] %s: Enabled MSI-X %u vecs @ base IRQ %u (IDT vec %u)\n",
                          __func__, vectcnt, apicIRQBase, (apicIRQBase + HW_IRQ_BASE));)
                 return TRUE;
@@ -812,6 +820,7 @@ BOOL PCIPCDev__Hidd_PCIDevice__ObtainVectors(OOP_Class *cl, OOP_Object *o,
             cmeth.wcw.reg = capmsi + PCIMSI_FLAGS;
             msiflags = (UWORD)OOP_DoMethod(o, &cmeth.wcw.mID);
             if (msiflags & PCIMSIF_ENABLE) {
+                PCIPCDev_SetINTx(cl, o, FALSE);
                 return TRUE;
             }
         }
@@ -883,22 +892,8 @@ VOID PCIPCDev__Hidd_PCIDevice__ReleaseVectors(
         }
     }
 
-    /* Re-enable INTx for legacy fallback after MSI off */
-    {
-        union { struct pHidd_PCIDevice_WriteConfigWord wcw; } cmeth;
-        UWORD cmd;
-
-        cmeth.wcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_ReadConfigWord;
-        cmeth.wcw.reg = PCICS_COMMAND;
-        cmd = (UWORD)OOP_DoMethod(o, &cmeth.wcw.mID);
-
-        cmd &= ~(1 << 10);                                                          /* clear Interrupt Disable bit */
-
-        cmeth.wcw.mID = HiddPCIDeviceBase + moHidd_PCIDevice_WriteConfigWord;
-        cmeth.wcw.reg = PCICS_COMMAND;
-        cmeth.wcw.val = cmd;
-        OOP_DoMethod(o, &cmeth.wcw.mID);
-    }
+    /* The pin carries the device's interrupts again */
+    PCIPCDev_SetINTx(cl, o, TRUE);
 
     D(bug("[PCIPC:Device] %s: MSI/MSI-X vectors released for %02x:%02x.%x\n",
         __func__, data->bus, data->dev, data->func));

@@ -1,0 +1,12 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM- test : test-workbench-clitoolargs
+#MM- test-quick : test-workbench-clitoolargs-quick
+
+#MM test-workbench-clitoolargs : includes linklibs
+%build_progs mmake=test-workbench-clitoolargs \
+    files=clitoolargs targetdir=$(AROS_TESTS)/workbench/clitoolargs
+
+%common

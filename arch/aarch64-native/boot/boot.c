@@ -1,0 +1,603 @@
+/*
+    Copyright (C) 2013-2026, The AROS Development Team. All rights reserved.
+
+    Desc: boot.c - AArch64 bootstrap, the platform-independent part
+*/
+
+#include <exec/types.h>
+#include <aros/macros.h>
+#include <inttypes.h>
+#include <utility/tagitem.h>
+#include <aros/macros.h>
+#include <aros/kernel.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdint.h>
+
+#include "boot.h"
+#include "bootmem.h"
+#include "serialdebug.h"
+#include "mmu.h"
+#include "elf.h"
+#include "devicetree.h"
+#include "io.h"
+
+/* Set to 'x' to enable verbose boot tracing */
+#define DBOOT(x)
+
+extern uintptr_t __uart_base;
+
+void boot_exception_handler(uint64_t esr, uint64_t elr, uint64_t far) __attribute__((used));
+void boot_exception_handler(uint64_t esr, uint64_t elr, uint64_t far)
+{
+    kprintf("\n[BOOT] *** EXCEPTION ***\n");
+    kprintf("[BOOT] ESR_EL1: 0x%016lx (EC=0x%lx)\n", esr, (esr >> 26) & 0x3F);
+    kprintf("[BOOT] ELR_EL1: 0x%016lx (fault PC)\n", elr);
+    kprintf("[BOOT] FAR_EL1: 0x%016lx (fault addr)\n", far);
+
+    while (1)
+        asm volatile("wfe");
+}
+
+struct bootmem __bootmem __attribute__((aligned(4096)));
+
+// The bootstrap tmp stack is re-used by the reset handler so we store it at this fixed location
+static __used void * tmp_stack_ptr __attribute__((used, section(".aros.startup" TARGET_SECTION_COMMENT))) = (void *)__bootmem.bm_padding2;
+static struct TagItem *boottag;
+static unsigned long *mem_upper;
+static void *pkg_image = NULL;
+static uint32_t pkg_size = 0;
+
+struct tag;
+
+static const char bootstrapName[] = "Bootstrap/AArch64 ARMv8-A";
+
+/* The first /memory range, the one the kernel goes in */
+static uint64_t first_mem_size;
+
+void boot_tag(IPTR tag, IPTR data)
+{
+    boottag->ti_Tag = tag;
+    boottag->ti_Data = data;
+    boottag++;
+}
+
+/*
+ * Raise lower above any no-map reservation covering it (the Pi 5 keeps BL31
+ * in the first 512KB). Re-scan: children are in tree order, not address order.
+ */
+static uint64_t reserved_skip(uint64_t lower, uint64_t upper)
+{
+    of_node_t *rm = dt_find_node("/reserved-memory");
+    of_property_t *acp, *scp;
+    uint32_t ac, sc;
+    int moved = 1;
+
+    if (!rm)
+        return lower;
+
+    acp = dt_find_property(rm, "#address-cells");
+    scp = dt_find_property(rm, "#size-cells");
+    ac = acp ? AROS_BE2LONG(*(uint32_t *)acp->op_value) : 1;
+    sc = scp ? AROS_BE2LONG(*(uint32_t *)scp->op_value) : 1;
+
+    while (moved)
+    {
+        of_node_t *res;
+
+        moved = 0;
+        ForeachNode(&rm->on_children, res)
+        {
+            of_property_t *p = dt_find_property(res, "reg");
+            volatile uint32_t *cell;
+            uint32_t cells, used = 0;
+
+            if (!p || !dt_find_property(res, "no-map"))
+                continue;
+
+            cell = p->op_value;
+            cells = p->op_length / 4;
+
+            while (used + ac + sc <= cells)
+            {
+                uint64_t base = 0, size = 0;
+                uint32_t i;
+
+                for (i = 0; i < ac; i++)
+                    base = (base << 32) | AROS_BE2LONG(*cell++);
+                for (i = 0; i < sc; i++)
+                    size = (size << 32) | AROS_BE2LONG(*cell++);
+                used += ac + sc;
+
+                if (size && (lower >= base) && (lower < base + size) &&
+                    (base + size < upper))
+                {
+                    kprintf("[BOOT] %s reserves %p-%p, memory starts above it\n",
+                            res->on_name, base, base + size - 1);
+                    lower = base + size;
+                    moved = 1;
+                }
+            }
+        }
+    }
+
+    return lower;
+}
+
+void query_memory()
+{
+    of_node_t *mem = dt_find_node("/memory");
+
+    kprintf("[BOOT] Query system memory\n");
+    if (mem)
+    {
+        of_property_t *p = dt_find_property(mem, "reg");
+
+        if (p != NULL && p->op_length)
+        {
+            /* The number of 32-bit cells making up an address and a size is
+               taken from the root node. The Pi 4 (BCM2711) uses 2 address
+               cells (addresses exceed 32 bits), unlike the Pi 2/3. */
+            of_node_t *rootn = dt_find_node("/");
+            of_property_t *acp = dt_find_property(rootn, "#address-cells");
+            of_property_t *scp = dt_find_property(rootn, "#size-cells");
+            uint32_t ac = acp ? AROS_BE2LONG(*(uint32_t *)acp->op_value) : 1;
+            uint32_t sc = scp ? AROS_BE2LONG(*(uint32_t *)scp->op_value) : 1;
+            volatile uint32_t *addr = p->op_value;
+            uint32_t cells = p->op_length / 4;
+            uint32_t used = 0;
+            int ranges = 0;
+
+            /*
+             * "reg" holds a list of (address, size) tuples, not just one: the
+             * Pi 4 firmware describes anything past the first GB as a separate
+             * entry, so a board with more than 1GB loses everything above it if
+             * only the first tuple is read. Emit a tag pair per range - the
+             * kernel builds one memory header from each.
+             */
+            while (used + ac + sc <= cells)
+            {
+                uint64_t base = 0, size = 0;
+                uint32_t i;
+
+                for (i = 0; i < ac; i++)
+                    base = (base << 32) | AROS_BE2LONG(*addr++);
+                for (i = 0; i < sc; i++)
+                    size = (size << 32) | AROS_BE2LONG(*addr++);
+                used += ac + sc;
+
+                if (size == 0)
+                    continue;
+
+                uint64_t lower = base;
+                uint64_t upper = base + size;
+
+                kprintf("[BOOT] System memory range %d: %p-%p\n", ranges, lower, upper - 1);
+
+                if (ranges == 0)
+                    first_mem_size = upper - lower;
+
+                /* Only the allocatable floor moves; the range is mapped in full. */
+                uint64_t usable = reserved_skip(lower, upper);
+
+                boottag->ti_Tag = KRN_MEMLower;
+                if ((boottag->ti_Data = usable) < sizeof(struct bootmem))
+                    boottag->ti_Data = sizeof(struct bootmem);
+
+                boottag++;
+                boottag->ti_Tag = KRN_MEMUpper;
+                boottag->ti_Data = upper;
+
+                /* The kernel is loaded at the top of the first range, and the
+                   loader lowers that tag in place as it does so. */
+                if (ranges == 0)
+                    mem_upper = &boottag->ti_Data;
+
+                boottag++;
+                ranges++;
+
+                mmu_map_section(lower, lower, upper - lower, 1, 1, 3, 1);
+            }
+        }
+    }
+}
+
+void boot(uintptr_t dtb_addr, uintptr_t arch, uintptr_t dummy2, uintptr_t dummy3)
+{
+    void (*entry)(struct TagItem *) = NULL;
+    of_node_t *e;
+
+    boottag = tmp_stack_ptr - BOOT_STACK_SIZE - BOOT_TAGS_SIZE;
+
+    /*
+     * At this point we are running at EL1.
+     * Caches and branch prediction are already configured.
+     * MMU is off (firmware starts kernel with MMU disabled in aarch64 mode).
+     */
+
+    /* Prepare MMU tables but do not load them yet */
+    mmu_init();
+
+    /* Initialize simplistic local memory allocator */
+    mem_init();
+
+    int dt_mem_usage = mem_avail();
+
+    /* Parse device tree */
+    dt_parse((void *)(uintptr_t)dtb_addr);
+
+    dt_mem_usage -= mem_avail();
+
+    /* Map the MMIO, the boot UART's included */
+    platform_early((void *)(uintptr_t)dtb_addr);
+
+    serInit();
+
+    boottag->ti_Tag = KRN_DebugUartBase;
+    boottag->ti_Data = __uart_base;   /* the address serInit() actually used */
+    boottag++;
+
+    kprintf("\n\n[BOOT] AROS %s\n", bootstrapName);
+    {
+        of_node_t *root = dt_find_node("/");
+        of_property_t *model = root ? dt_find_property(root, "model") : NULL;
+        kprintf("[BOOT] Booted on %s\n", model ? (const char *)model->op_value : "unknown");
+    }
+
+    platform_init();
+
+    kprintf("[BOOT] DT memory usage: %d\n", dt_mem_usage);
+
+    boottag->ti_Tag = KRN_BootLoader;
+    boottag->ti_Data = (IPTR)bootstrapName;
+    boottag++;
+
+    DBOOT({
+        uint64_t tmp;
+
+        asm volatile ("mrs %0, SCTLR_EL1" : "=r"(tmp));
+        kprintf("[BOOT] SCTLR_EL1: %016lx\n", tmp);
+
+        asm volatile ("mrs %0, MIDR_EL1" : "=r"(tmp));
+        kprintf("[BOOT] MIDR_EL1 (main id register): %08x\n", (uint32_t)tmp);
+    })
+
+    query_memory();
+    platform_late(first_mem_size);
+
+    kprintf("[BOOT] DTB @ %p, size %d\n", (void *)dtb_addr, dt_total_size());
+    kprintf("[BOOT] Bootstrap @ %p-%p\n", &__bootstrap_start, &__bootstrap_end);
+
+    boottag->ti_Tag = KRN_ProtAreaStart;
+    boottag->ti_Data = (IPTR)&__bootstrap_start;
+    boottag++;
+
+    boottag->ti_Tag = KRN_ProtAreaEnd;
+    boottag->ti_Data = (IPTR)&__bootstrap_end;
+    boottag++;
+
+    kprintf("[BOOT] Topmost address for kernel: %p\n", *mem_upper);
+
+    e = dt_find_node("/chosen");
+    if (e)
+    {
+        /* linux,initrd-start/-end are sized like the root address cells: a
+           single 32-bit cell on the Pi 2/3, but 64-bit on the Pi 4. Read the
+           width the property actually carries. */
+        /* DT property values are only 32-bit aligned. A 64-bit cell must be
+           read as two big-endian words: the MMU is still off here, so memory
+           is Device-typed and a 64-bit load on a 4-byte boundary faults. The
+           volatile pointer stops the compiler folding the pair into one. */
+        uintptr_t initrd_start = 0, initrd_end = 0;
+        of_property_t *p = dt_find_property(e, "linux,initrd-start");
+        if (p)
+        {
+            volatile uint32_t *v = p->op_value;
+            initrd_start = (p->op_length >= 8)
+                ? (((uintptr_t)AROS_BE2LONG(v[0]) << 32) | AROS_BE2LONG(v[1]))
+                : (uintptr_t)AROS_BE2LONG(v[0]);
+        }
+        pkg_image = (void *)initrd_start;
+
+        p = dt_find_property(e, "linux,initrd-end");
+        if (p)
+        {
+            volatile uint32_t *v = p->op_value;
+            initrd_end = (p->op_length >= 8)
+                ? (((uintptr_t)AROS_BE2LONG(v[0]) << 32) | AROS_BE2LONG(v[1]))
+                : (uintptr_t)AROS_BE2LONG(v[0]);
+        }
+        pkg_size = initrd_end - initrd_start;
+    }
+
+    kprintf("[BOOT] BSP image: %p-%p\n", pkg_image, (void *)((uintptr_t)pkg_image + pkg_size - 1));
+
+    kprintf("[BOOT] mem_avail=%d\n", mem_avail());
+
+    unsigned long total_size_ro = 0, total_size_rw = 0;
+    void *fdt = NULL;
+
+    if (mem_upper)
+    {
+        *mem_upper = *mem_upper & ~4095;
+
+        unsigned long kernel_phys = *mem_upper;
+        unsigned long kernel_virt = kernel_phys;
+
+        uint32_t size_ro, size_rw;
+
+        /* Calculate total size of kernel and modules */
+        kprintf("[BOOT] Calculating core ELF size...\n");
+        getElfSize(&_binary_core_bin_start, &size_rw, &size_ro);
+        kprintf("[BOOT] Core: ro=%d rw=%d\n", size_ro, size_rw);
+
+        total_size_ro = size_ro = (size_ro + 4095) & ~4095;
+        total_size_rw = size_rw = (size_rw + 4095) & ~4095;
+
+        kprintf("[BOOT] Scanning BSP package at %p (size %d)...\n", pkg_image, pkg_size);
+        if (pkg_image && pkg_size)
+        {
+            uint8_t *base = pkg_image;
+
+            kprintf("[BOOT] BSP magic: %02x %02x %02x %02x\n", base[0], base[1], base[2], base[3]);
+            if (base[0] == 0x7f && base[1] == 'E' && base[2] == 'L' && base[3] == 'F')
+            {
+                getElfSize(base, &size_rw, &size_ro);
+
+                total_size_ro += (size_ro + 4095) & ~4095;
+                total_size_rw += (size_rw + 4095) & ~4095;
+            }
+            else if (base[0] == 'P' && base[1] == 'K' && base[2] == 'G' && base[3] == 0x01)
+            {
+                uint8_t *file = base+4;
+                uint32_t total_length = AROS_BE2LONG(*(uint32_t*)file);
+                const uint8_t *file_end = base+total_length;
+                uint32_t len, cnt = 0;
+
+                kprintf("[BOOT] PKG total_length=%d, base=%p, file_end=%p\n", total_length, base, file_end);
+
+                file = base + 8;
+
+                while(file < file_end)
+                {
+                    /* get text length */
+                    len = AROS_BE2LONG(*(uint32_t*)file);
+                    DBOOT(kprintf("[BOOT] PKG[%d] name_len=%d name='%s'\n", cnt, len, file+4));
+
+                    file += len + 5;
+
+                    len = AROS_BE2LONG(*(uint32_t *)file);
+                    DBOOT(kprintf("[BOOT] PKG[%d] elf_len=%d elf@%p\n", cnt, len, file+4));
+                    file += 4;
+
+                    DBOOT(kprintf("[BOOT] ELF hdr: %02x %02x %02x %02x\n",
+                        file[0], file[1], file[2], file[3]));
+
+                    /* load it */
+                    getElfSize(file, &size_rw, &size_ro);
+                    DBOOT(kprintf("[BOOT] getElfSize returned ro=%d rw=%d\n", size_ro, size_rw));
+
+                    total_size_ro += (size_ro + 4095) & ~4095;
+                    total_size_rw += (size_rw + 4095) & ~4095;
+
+                    /* go to the next file */
+                    file += len;
+                    cnt++;
+                    if (cnt <= 3 || cnt % 50 == 0)
+                        kprintf("[BOOT] PKG module %d: elf_ro=%d elf_rw=%d file=%p\n", cnt, size_ro, size_rw, file);
+                }
+                kprintf("[BOOT] PKG scan done: %d modules\n", cnt);
+            }
+        }
+
+        /* Reserve space for flattened device tree */
+        total_size_ro += (dt_total_size() + 31) & ~31;
+
+        /* Reserve space for unpacked device tree */
+        total_size_ro += (dt_mem_usage + 31) & ~31;
+
+        /* Align space to 2MB boundary - it will save some space in MMU tables */
+        total_size_ro = (total_size_ro + 2*1024*1024-1) & ~(2*1024*1024UL-1);
+        total_size_rw = (total_size_rw + 2*1024*1024-1) & ~(2*1024*1024UL-1);
+
+        kprintf("[BOOT] Total sizes: ro=%ld rw=%ld\n", total_size_ro, total_size_rw);
+
+        /* mem_upper follows the VideoCore split and is no 2MB multiple on
+         * every board; mmu_map_section() maps the 2MB block phys sits in,
+         * so an unaligned kernel_phys maps the kernel off its own image. */
+        kernel_phys = (*mem_upper - total_size_ro - total_size_rw)
+                          & ~(2*1024*1024UL - 1);
+        kernel_virt = KERNEL_VIRT_ADDRESS;
+
+        /*
+         * The firmware may have placed the live DTB inside the region we
+         * are about to claim and bzero (real Pi firmware puts it near the
+         * top of ARM memory; QEMU puts it low). All parsed device-tree
+         * data still points into the original blob, and the copy into the
+         * kernel area happens after the bzero -- so move the kernel area
+         * below the DTB instead of wiping it.
+         */
+        if (dt_total_size() > 0)
+        {
+            uintptr_t dtb_start = (uintptr_t)dtb_addr;
+            uintptr_t dtb_end = dtb_start + dt_total_size();
+
+            if (dtb_end > kernel_phys && dtb_start < (uintptr_t)*mem_upper)
+            {
+                kernel_phys = (dtb_start & ~(2*1024*1024UL - 1)) - total_size_ro - total_size_rw;
+                kprintf("[BOOT] DTB overlaps kernel area, kernel moved down to %p\n", kernel_phys);
+            }
+        }
+
+        kprintf("[BOOT] Zeroing kernel memory at %p (%ld bytes)...\n", kernel_phys, total_size_ro + total_size_rw);
+        bzero((void*)kernel_phys, total_size_ro + total_size_rw);
+
+        kprintf("[BOOT] Physical address of kernel: %p\n", kernel_phys);
+        kprintf("[BOOT] Virtual address of kernel: %p\n", kernel_virt);
+
+        if (dt_total_size() > 0)
+        {
+            long dt_size = (dt_total_size() + 31) & ~31;
+            /* Copy device tree to the end of kernel RO area */
+            memcpy((void*)(kernel_phys + total_size_ro - dt_size), (void *)(uintptr_t)dtb_addr, dt_size);
+            fdt = (void*)(kernel_virt + total_size_ro - dt_size);
+
+            /* Store device tree */
+            boottag->ti_Tag = KRN_FlattenedDeviceTree;
+            boottag->ti_Data = (IPTR)kernel_virt + total_size_ro - dt_size;
+            boottag++;
+
+            kprintf("[BOOT] Device tree (size: %d) moved to %p, phys %p\n", dt_total_size(), boottag[-1].ti_Data, kernel_phys + total_size_ro - dt_size);
+        }
+
+        *mem_upper = kernel_phys;
+
+        DBOOT(kprintf("[BOOT] Topmost memory address: %p\n", *mem_upper));
+
+        /* Unmap memory at physical location of kernel. In future this has to be eventually changed */
+        mmu_unmap_section(kernel_phys, total_size_ro + total_size_rw);
+
+        /* map kernel memory - RW during boot (kernel will set RO later) */
+        mmu_map_section(kernel_phys, kernel_virt, total_size_ro, 1, 1, 3, 1);
+        mmu_map_section(kernel_phys + total_size_ro, kernel_virt + total_size_ro, total_size_rw, 1, 1, 3, 1);
+
+        entry = (void (*)(struct TagItem *))kernel_virt;
+
+        initAllocator(kernel_phys, kernel_phys  + total_size_ro, kernel_virt - kernel_phys);
+
+        boottag->ti_Tag = KRN_KernelLowest;
+        boottag->ti_Data = kernel_virt;
+        boottag++;
+
+        boottag->ti_Tag = KRN_KernelHighest;
+        boottag->ti_Data = kernel_virt + ((total_size_ro + 4095) & ~4095) + ((total_size_rw + 4095) & ~4095);
+        boottag++;
+
+        boottag->ti_Tag = KRN_KernelPhysLowest;
+        boottag->ti_Data = kernel_phys;
+        boottag++;
+
+        kprintf("[BOOT] Loading core ELF...\n");
+        loadElf(&_binary_core_bin_start);
+        kprintf("[BOOT] Core loaded. Loading BSP modules...\n");
+
+        if (pkg_image && pkg_size)
+        {
+            uint8_t *base = pkg_image;
+
+            if (base[0] == 0x7f && base[1] == 'E' && base[2] == 'L' && base[3] == 'F')
+            {
+                kprintf("[BOOT] Kernel image is ELF file\n");
+
+                loadElf(base);
+            }
+            else if (base[0] == 'P' && base[1] == 'K' && base[2] == 'G' && base[3] == 0x01)
+            {
+                kprintf("[BOOT] Kernel image is a package:\n");
+
+                uint8_t *file = base+4;
+                uint32_t total_length = AROS_BE2LONG(*(uint32_t*)file);
+                const uint8_t *file_end = base+total_length;
+                uint32_t len, cnt = 0;
+
+                kprintf("[BOOT] Package size: %dKB", total_length >> 10);
+
+                file = base + 8;
+
+                while(file < file_end)
+                {
+                    const char *filename = remove_path(file+4);
+
+                    /* get text length */
+                    len = AROS_BE2LONG(*(uint32_t*)file);
+                    /* display the file name with its RO load address
+                     * (bring-up diagnostic: lets a trap PC be mapped
+                     * back to the owning module) */
+                    kprintf("\n[BOOT]    %p %s", elf_get_ro_virt(), filename);
+
+                    file += len + 5;
+
+                    len = AROS_BE2LONG(*(uint32_t *)file);
+                    file += 4;
+
+                    /* load it */
+                    loadElf(file);
+                    DBOOT(kprintf("[BOOT] ELF loaded OK (cnt=%d)\n", cnt));
+
+                    /* go to the next file */
+                    file += len;
+                    cnt++;
+                    DBOOT(kprintf("[BOOT] next file=%p file_end=%p\n", file, file_end));
+                }
+                kprintf("\n[BOOT] All %d BSP modules loaded\n", cnt);
+            }
+        }
+
+        kprintf("[BOOT] Flushing cache...\n");
+        aarch64_flush_cache(kernel_phys, total_size_ro + total_size_rw);
+        aarch64_icache_invalidate(kernel_phys, total_size_ro + total_size_rw);
+        kprintf("[BOOT] Cache flushed\n");
+
+        boottag->ti_Tag = KRN_KernelBss;
+        boottag->ti_Data = (IPTR)tracker;
+        boottag++;
+    }
+
+    kprintf("[BOOT] Loading MMU tables...\n");
+    mmu_load();
+    kprintf("[BOOT] MMU loaded\n");
+
+    int memory_used = mem_used();
+
+    /* If device tree is in high kernel memory then parse it again */
+    if (dt_total_size() > 0)
+    {
+        void * dt_location = (void *)(KERNEL_VIRT_ADDRESS + total_size_ro - ((dt_total_size() + 31) & ~31) - ((dt_mem_usage + 31) & ~31));
+        kprintf("[BOOT] Creating device tree in kernel area at %p\n", dt_location);
+
+        explicit_mem_init(dt_location, (dt_mem_usage + 31) & ~31);
+        dt_parse(fdt);
+
+        boottag->ti_Tag = KRN_OpenFirmwareTree;
+        boottag->ti_Data = (IPTR)dt_location;
+        boottag++;
+
+        e = dt_find_node("/chosen");
+        if (e)
+        {
+            of_property_t *p = dt_find_property(e, "bootargs");
+            if (p)
+            {
+                boottag->ti_Tag = KRN_CmdLine;
+                boottag->ti_Data = (IPTR)p->op_value;
+                boottag++;
+
+                kprintf("[BOOT] Kernel parameters @ %p: %s\n", p->op_value, p->op_value);
+            }
+        }
+    }
+
+    boottag->ti_Tag = TAG_DONE;
+    boottag->ti_Data = 0;
+
+    kprintf("[BOOT] Kernel taglist contains %d entries\n", ((intptr_t)boottag - (intptr_t)(tmp_stack_ptr - BOOT_STACK_SIZE - BOOT_TAGS_SIZE))/sizeof(struct TagItem));
+    kprintf("[BOOT] Bootstrap wasted %d bytes of memory for kernels use\n", memory_used);
+
+    /* entry is only assigned when /memory was found and the kernel was
+     * loaded; jumping through an uninitialized pointer turns a bad DTB
+     * into a silent wild branch */
+    if (!entry)
+    {
+        kprintf("[BOOT] FATAL: no kernel entry point (missing /memory node or kernel image?)\n");
+        while (1)
+            asm volatile("wfe");
+    }
+
+    kprintf("[BOOT] Heading over to AROS kernel @ %p\n", entry);
+
+    entry((struct TagItem *)(tmp_stack_ptr - BOOT_STACK_SIZE - BOOT_TAGS_SIZE));
+
+    kprintf("[BOOT] Back? Something wrong happened...\n");
+
+    while(1) asm volatile("wfe");
+}

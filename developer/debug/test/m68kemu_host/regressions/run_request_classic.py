@@ -91,7 +91,8 @@ def prepare(root, output):
         functions.extend(static_function(source, name) for name in (
             'translate_intuitext', 'free_intuitext_chain', 'image_from_m68k', 'image_free',
             'border_from_m68k', 'border_free', 'gadget_native', 'gadget_m68k', 'gadget_render_from_m68k',
-            'gadget_free_one', 'gadget_unmap', 'gadgets_from_m68k'))
+            'gadget_free_one', 'gadget_unmap', 'gadget_index', 'gadget_first',
+            'gadget_units', 'gadgets_from_m68k'))
         start = source.index('/* Classic m68k Requester:')
         end = source.index('/* Copy the state intuition changes', start)
         functions.append(source[start:end])

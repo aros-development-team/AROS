@@ -12,7 +12,66 @@ itself, for every driver.
 Programs link libvulkan.a (uselibs="vulkan", or -lvulkan), which holds the
 stubs for the functions in the vector table and opens the library.
 
-2. Vector table
+2. Using Vulkan on AROS
+
+An application uses Vulkan in one of two ways, and says which when it
+creates its instance. The difference is in who decides the device.
+
+2.1 Drawing to a window
+
+The application does not choose a driver or a device. Where it draws
+decides both: the driver is the one of the display its window's screen
+is on. The order of the calls follows from that:
+
+    open the window (on the screen, and so the display, of its choice)
+    vkCreateInstance, with VK_KHR_surface and VK_AROS_surface enabled
+    vkCreateAROSSurfaceAROS (or vkACreateSurface) for the window
+    vkEnumeratePhysicalDevices
+    take a physical device and queue family for which
+        vkGetPhysicalDeviceSurfaceSupportKHR is true
+    vkCreateDevice with VK_KHR_swapchain, vkCreateSwapchainKHR, ...
+
+An instance created with VK_KHR_surface has no physical device until it
+has a surface: vkEnumeratePhysicalDevices returns none. Once a surface
+exists it returns the physical devices of that surface's driver, and
+vkGetPhysicalDeviceSurfaceSupportKHR is true for those only. An
+application that enumerates before it has created its surface finds
+nothing to use; that order cannot work, because the device is not known
+until the surface is.
+
+When the display has no Vulkan driver the surface is given the software
+driver, if one is installed, and the application proceeds in the same
+way.
+
+An application with windows on displays of different drivers has, in the
+one instance, the devices of each of its surfaces; each surface is
+supported by its own.
+
+2.2 Computing
+
+An application that draws to no window creates its instance without
+VK_KHR_surface. vkEnumeratePhysicalDevices then returns the physical
+devices of every compute device in the system, and the application
+chooses among them, as on any other platform. These devices present to
+no surface. With no compute device that has a Vulkan driver, the
+software driver is the one offered, if it is installed.
+
+An application that renders off screen and copies the result into a
+window by itself (WritePixelArray) is computing in this sense.
+
+2.3 Environment variables
+
+    VK_DRIVER=software   the software driver only, for surfaces too
+    VK_DRIVER=all        the software driver is offered for computing
+                         as well as the compute devices
+    VK_PRESENT=readback  swapchains are not presented by scan-out
+    VK_DEBUG (any value) the library says on the debug output how each
+                         swapchain is presented, and why
+
+They are for testing. The drivers are looked for once, on the first use
+of the library, so VK_DRIVER has to be set before that.
+
+3. Vector table
 
 The exact placement of each function is in vulkan.conf, which is generated
 from the Vulkan registry by vulkan_gen.py and is committed:
@@ -28,14 +87,14 @@ vkGetDeviceProcAddr, as on every other platform.
 
 All functions use the stack calling convention.
 
-3. Library base
+4. Library base
 
 The library base is NOT passed to the library's functions: the pointers
 vkGetInstanceProcAddr and vkGetDeviceProcAddr return are called as plain C
 function pointers, and the functions in the vector table are the same
 functions.
 
-4. Function pointers
+5. Function pointers
 
 vkGetInstanceProcAddr returns the library's own entry point for a command;
 it works with any instance, device or driver. vkGetDeviceProcAddr returns
@@ -43,12 +102,38 @@ the driver's function itself (or the library's, for the few commands it
 implements or has to see), which is only valid for that device and its
 queues and command buffers - the usual contract, and the fastest path.
 
-5. Drivers
+6. Drivers
 
 A driver is a subclass of hidd.vulkan (<hidd/vulkan_hidd.h>) that answers
 moHidd_Vulkan_GetInstanceProcAddr like an ICD's vk_icdGetInstanceProcAddr:
 asked for "vkGetInstanceProcAddr" with a NULL instance it returns that
 entry point itself. The library calls no other method.
+
+The library never looks for a driver by a module or class name. A
+driver object is handed out by the driver of the hardware it runs on, in
+one of two ways, matching the two uses in section 2:
+
+  - for drawing, by the display: moHidd_Display_CreateObject, asked for
+    the hidd.vulkan class, returns the Vulkan driver object of the
+    display's hardware, or NULL when it has none. The library asks the
+    display of a surface's window when the surface is created;
+  - for computing, by a compute device: the driver of a device that can
+    compute registers an object of a subclass of hidd.compute with the
+    compute subsystem (<hidd/compute.h>) when its device is set up.
+    moHidd_Compute_GetObjectClasses tells, without loading anything,
+    which classes of object the device makes;
+    moHidd_Compute_CreateObject, asked for the hidd.vulkan class, returns
+    the device's Vulkan driver object. The library asks every compute
+    device that lists hidd.vulkan.
+
+In both cases the driver's code may be loaded only when the object is
+first asked for. A graphics driver normally provides both: the two
+objects are separate, and the one made for computing presents to no
+surface.
+
+The software driver (lavapipe.hidd, class hidd.vulkan.lavapipe) is the
+fallback of both: for a surface on a display without a Vulkan driver,
+and for computing when no compute device has one.
 
 The first pointer-sized member of every dispatchable object a driver
 creates (instance, physical device, device, queue, command buffer) belongs
@@ -59,15 +144,22 @@ A driver's own window system extensions (anything with "surface",
 "display", "swapchain" or "present" in its name) are neither listed to the
 application nor enabled in the driver.
 
-6. Surfaces
+7. Surfaces
 
 A surface is the inner area of an Intuition window, or a rectangle of it.
 It is made with vkCreateAROSSurfaceAROS (instance extension
 VK_AROS_surface, <vulkan/vulkan_aros.h>) or with the tag based
-vkACreateSurface. The surface must be destroyed before its window is
-closed.
+vkACreateSurface. Creating it finds the surface's driver (section 2.1).
 
-7. Presentation
+The surface must be destroyed before its window is closed. A window
+closed with a surface still on it leaves the surface lost
+(VK_ERROR_SURFACE_LOST_KHR); destroying the surface first is still the
+rule.
+
+VK_AROS_surface is not registered with Khronos yet: its extension number
+and structure type value are provisional. Use the names from the header.
+
+8. Presentation
 
 A swapchain is presented in one of two ways, chosen when it is created:
 
@@ -82,14 +174,4 @@ A swapchain is presented in one of two ways, chosen when it is created:
   - by read-back otherwise: the image is copied into a host visible buffer
     and written into the window's RastPort.
 
-vkAGetSurfaceAttr(VKSA_PresentPath) tells which. The environment variable
-VK_PRESENT=readback forces the second; VK_DEBUG (any value) makes the
-library say on the debug output why a swapchain is not shown by scan-out.
-VK_DRIVER=software or =all selects the software driver, or both.
-
-A window closed with a surface still on it leaves the surface lost
-(VK_ERROR_SURFACE_LOST_KHR); destroying the surface first is still the
-rule.
-
-VK_AROS_surface is not registered with Khronos yet: its extension number
-and structure type value are provisional. Use the names from the header.
+vkAGetSurfaceAttr(VKSA_PresentPath) tells which.

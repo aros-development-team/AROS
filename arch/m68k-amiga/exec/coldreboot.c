@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: ColdReboot() - Reboot the computer.
 */
@@ -9,7 +9,9 @@
 #include "exec_intern.h"
 #include "exec_util.h"
 
-extern void Exec_MagicResetCode(void);
+/* Switches the MMU and caches off, clears VBR, then Exec_MagicResetCode */
+extern void Exec_ColdRebootCode(void);
+
     /* Reset everything but the CPU, then restart
      * at the ROM exception vector
      */
@@ -38,7 +40,7 @@ AROS_LH0(void, ColdReboot,
      */
     Exec_DoResetCallbacks((struct IntExecBase *)SysBase, SD_ACTION_WARMREBOOT);
 
-    Supervisor((ULONG_FUNC)Exec_MagicResetCode);
+    Supervisor((ULONG_FUNC)Exec_ColdRebootCode);
 
     AROS_LIBFUNC_EXIT
 } /* ColdReboot() */

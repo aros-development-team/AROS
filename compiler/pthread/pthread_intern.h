@@ -139,6 +139,8 @@ extern ThreadInfo *GetThreadInfo(pthread_t thread);
 extern pthread_t GetThreadId(struct Task *task);
 extern ThreadInfo *GetSelfInfo(void);
 extern pthread_t GetForeignThreadId(void);
+extern void PrepareSelfSlot(void);
+extern void SetSelfSlot(pthread_t thread);
 extern void **GetTLSValues(BOOL create);
 
 /* .c */

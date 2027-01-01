@@ -153,7 +153,7 @@ static int load_config(void)
 }
 
 static int ready;
-#define NEED_IF() do { if (!ready) { CU_PASS("no two interfaces or no configuration - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no two interfaces or no configuration"); return; } } while (0)
 
 /* Joins up to MAX_MEMBERSHIPS groups on STAY; how many it could. */
 static int fill4(int s, struct in_addr on)

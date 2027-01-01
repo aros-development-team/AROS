@@ -27,9 +27,7 @@ typedef int       BOOL;
 #define TRUE  1
 #define FALSE 0
 
-#define GENERIC_KIND 0
 #define BUTTON_KIND  1
-#define STRING_KIND  12
 
 #define GTYP_GTYPEMASK 0x0007
 #define GTYP_STRGADGET 0x0004
@@ -103,6 +101,7 @@ struct M68KEmuContext {
     struct { ULONG m68k_addr; APTR native_ptr; UWORD type; } shadow_map[1];
     UWORD num_shadows;
     GADMAP_DECL
+    struct GTLabels *gt_labels;
     ULONG  num_gadmap, num_menumap;
 };
 
@@ -169,6 +168,8 @@ static ULONG host_to_m68k(struct M68KEmuContext *ctx, APTR p)
 { return (ULONG)((UBYTE *)p - ctx->mem); }
 static APTR gfx_own(struct M68KEmuContext *ctx, ULONG bytes)
 { (void)ctx; (void)bytes; abort(); }
+static void m68k_gfx_disown(struct M68KEmuContext *ctx, APTR p)
+{ (void)ctx; (void)p; abort(); }
 static void bug(const char *fmt, ...) { (void)fmt; }
 static void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...) { (void)ctx; (void)fmt; }
 static struct TextFont *OpenFont(struct TextAttr *ta) { (void)ta; return NULL; }
@@ -359,6 +360,29 @@ static void FreeGadgets(struct Gadget *g)
     }
 }
 
+/* No slider display function in this fixture. */
+struct GTDisplay { ULONG mirror; };
+static struct GTDisplay *gt_disp_begin(struct M68KEmuContext *ctx, const struct NewGadget *ng,
+                                      ULONG entry, struct TagItem *ti)
+{
+    (void)ctx;
+    (void)ng;
+    (void)entry;
+    (void)ti;
+    abort();
+}
+static void gt_disp_finish(struct GTDisplay *d, const struct Gadget *g)
+{
+    (void)d;
+    (void)g;
+    abort();
+}
+static void gt_disp_drop(struct M68KEmuContext *ctx, const struct Gadget *g)
+{
+    (void)ctx;
+    (void)g;
+}
+
 #include "definitions.inc"
 
 static int g_checks = 0;
@@ -490,7 +514,7 @@ int main(void)
 
     /* Root context gadget (as CreateContext() makes) */
     struct NativeGTGadget *root = calloc(1, sizeof(*root));
-    ULONG mroot = gt_mirror(&ctx, &root->g, 0, GENERIC_KIND);
+    ULONG mroot = gt_mirror(&ctx, &root->g, 0, GENERIC_KIND, 0);
     CHECK(mroot != 0, "CreateContext root mirror created");
 
     /* INTEGER_KIND with a number in the guest address range. */
@@ -668,7 +692,7 @@ int main(void)
     /* A custom integer capacity includes space for the terminator. */
     init_ctx(&ctx);
     struct NativeGTGadget *root2 = calloc(1, sizeof(*root2));
-    ULONG mroot2 = gt_mirror(&ctx, &root2->g, 0, GENERIC_KIND);
+    ULONG mroot2 = gt_mirror(&ctx, &root2->g, 0, GENERIC_KIND, 0);
     m68k_write32(&ctx, mtags + 0, GTIN_MaxChars); m68k_write32(&ctx, mtags + 4, 4);
     m68k_write32(&ctx, mtags + 8, TAG_DONE);      m68k_write32(&ctx, mtags + 12, 0);
     cpu.d[0] = INTEGER_KIND; cpu.a[0] = mroot2; cpu.a[1] = mng; cpu.a[2] = mtags;

@@ -1,6 +1,6 @@
 
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: Common startup code
@@ -30,6 +30,8 @@ struct DosLibrary       *DOSBase __attribute__((weak));
 
 APTR                    _TaskResBase;
 
+/* where the return code comes from, detach.o changes it */
+LONG                    *__startup_result;
 
 THIS_PROGRAM_HANDLES_SYMBOLSET(PROGRAM_ENTRIES)
 
@@ -107,15 +109,16 @@ static SIPTR __attribute__((noinline)) __startup_entry_body(STRPTR argstr, ULONG
     __argstr  = (char *)argstr;
     __argsize = argsize;
     __startup_error = RETURN_FAIL;
+    __startup_result = &__startup_error;
 
     __startup_entries_init();
     ___startup_entries_next(sysBase);
 
     CloseLibrary((struct Library *)DOSBase);
 
-    D(bug("%s: returning %d\n", __func__, __startup_error));
+    D(bug("%s: returning %d\n", __func__, *__startup_result));
 
-    return __startup_error;
+    return *__startup_result;
 }
 
 static int __startup_latehook_dispatcher(struct Hook *_latehook)

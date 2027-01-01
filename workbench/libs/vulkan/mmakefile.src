@@ -5,7 +5,7 @@
 include $(SRCDIR)/config/aros.cfg
 
 #MM- workbench-libs-complete : workbench-libs-vulkan
-#MM workbench-libs-vulkan : includes hidd-vulkan workbench-libs-vulkan-includes-copy linklibs-surfacetrack
+#MM workbench-libs-vulkan : includes hidd-vulkan workbench-libs-vulkan-includes-copy linklibs-surfacetrack workbench-hidds-compute-includes
 #MM workbench-libs-vulkan-includes : workbench-libs-vulkan-includes-copy
 #MM- includes-copy : workbench-libs-vulkan-includes-copy
 #MM- core-linklibs : workbench-libs-vulkan-linklib

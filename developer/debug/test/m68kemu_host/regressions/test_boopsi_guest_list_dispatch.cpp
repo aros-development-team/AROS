@@ -25,6 +25,8 @@ using IPTR = uintptr_t;
 using BOOL = int;
 using APTR = void *;
 using CONST_STRPTR = const char *;
+using WORD = int16_t;
+#include "previous.inc"
 
 #define TRUE        1
 #define FALSE       0
@@ -93,7 +95,10 @@ struct M68KEmuContext
     struct { void *native; ULONG m68k; } tagorigin[8];
     UWORD num_tagorigin;
     char program_name[32];
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[64];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only;
+    } shadow_map[64];
     UWORD num_shadows;
     IPTR *handles;
     ULONG num_handles;
@@ -196,6 +201,7 @@ static void sync_gadget(M68KEmuContext *, ULONG, Object *) {}
 static void forget_object(M68KEmuContext *, ULONG mo) { remove_shadow(mo); }
 /* This fixture supplies no projected bitmaps. */
 static void native_bitmap_tags(M68KEmuContext *, TagItem *) {}
+static void native_hook_tags(M68KEmuContext *, TagItem *, BOOL) {}
 static TagItem *tags_in(M68KEmuContext *c, ULONG mtags, ULONG)
 {
     auto *t = static_cast<TagItem *>(std::calloc(1, sizeof(TagItem)));
@@ -252,6 +258,9 @@ static Object *NewObjectA(Class *cl, unsigned char *, TagItem *t)
 #undef NULL
 #define NULL nullptr
 #include "intern.inc"
+/* This fixture sends no drawing methods or GadgetInfo. */
+static BOOL method_out(M68KEmuContext *, ULONG, Msg, struct MethodShadows *) { return TRUE; }
+static void method_done(M68KEmuContext *, const struct MethodShadows *) {}
 #include "boopsi.inc"
 
 static unsigned checks = 0;

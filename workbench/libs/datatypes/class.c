@@ -33,26 +33,19 @@
 
 #include "dt_inlines.h"
 
-/****** datatypes.library/DrawBox *********************************************
-*
-*   NAME
-*       DrawBox - draw a box for area marking
-*
-*   SYNOPSIS
-*
-*   FUNCTION
-*
-*   INPUTS
-*
-*   RETURNS
-*
-*   EXAMPLE
-*
-*   SEE ALSO
-*
-******************************************************************************
-*
-*/
+/*
+ * Draw the outline of a selection rectangle.
+ *
+ * Draws horizontal edges if x1 differs from x2 and vertical edges if y1
+ * differs from y2. Sets FRST_DOT and initializes linpatcnt to 15, draws
+ * with write mask 0x03, and sets the write mask to 0xff before returning.
+ * Does not restore the previous RastPort state.
+ *
+ * DataTypesBase: Library base.
+ * rp: RastPort configured by the caller.
+ * x1, y1: First corner.
+ * x2, y2: Opposite corner.
+ */
 
 static void DrawBox(struct Library *DataTypesBase, struct RastPort *rp,
              LONG x1, LONG y1, LONG x2, LONG y2)
@@ -83,26 +76,26 @@ static void DrawBox(struct Library *DataTypesBase, struct RastPort *rp,
     SetWriteMask(rp, 0xff);
 }
 
-/****** datatypes.library/SetAttributes ***************************************
-*
-*   NAME
-*       SetAttributes - set a DTObject's attributes given an opSet structure
-*
-*   SYNOPSIS
-*
-*   FUNCTION
-*
-*   INPUTS
-*
-*   RETURNS
-*
-*   EXAMPLE
-*
-*   SEE ALSO
-*
-******************************************************************************
-*
-*/
+/*
+ * Apply the attributes in msg->ops_AttrList to the object.
+ *
+ * Updates scroll positions, extents, units, process pointers, metadata,
+ * object ID, user data, selection domain, and nominal dimensions. Limits
+ * the top scroll positions using the visible and total extents. Frees the
+ * previous metadata string before allocating and copying its replacement.
+ * A NULL string clears the attribute. Allocation failure leaves the
+ * corresponding string NULL. Copies the IBox supplied with
+ * DTA_SelectDomain.
+ *
+ * DataTypesBase: Library base.
+ * CLASS: Owning class.
+ * object: Initialized datatypes object.
+ * msg: Attribute-setting message.
+ *
+ * Returns TRUE if any of the six top, visible, or total scroll attributes
+ * changes; FALSE otherwise. FALSE does not indicate that other attributes
+ * remain unchanged.
+ */
 
 static IPTR SetAttributes(struct Library *DataTypesBase, Class *CLASS, Object *object,
                     struct opSet *msg)
@@ -294,26 +287,24 @@ static IPTR SetAttributes(struct Library *DataTypesBase, Class *CLASS, Object *o
 }
 
 
-/****** datatypes.library/GetAttributes ***************************************
-*
-*   NAME
-*       GetAttribute - get a DTObject's attribute
-*
-*   SYNOPSIS
-*
-*   FUNCTION
-*
-*   INPUTS
-*
-*   RETURNS
-*
-*   EXAMPLE
-*
-*   SEE ALSO
-*
-******************************************************************************
-*
-*/
+/*
+ * Store an attribute value in msg->opg_Storage.
+ *
+ * Handles scroll attributes, process pointers, source information,
+ * metadata, object ID, user data, frame information, selection domain,
+ * printable and nominal dimensions, and DTA_Data. Passes unrecognized
+ * attributes to the superclass. DTA_SelectDomain stores NULL unless
+ * DTSIF_HIGHLIGHT is set. Pointer-valued results do not transfer ownership
+ * or allocate copies.
+ *
+ * DataTypesBase: Library base.
+ * CLASS: Owning class.
+ * object: Initialized datatypes object.
+ * msg: Attribute query with writable result storage.
+ *
+ * Returns 1 for a handled attribute; otherwise returns the superclass
+ * result.
+ */
 
 static IPTR GetAttribute(struct Library *DataTypesBase, Class *CLASS, Object *object,
                     struct opGet *msg)
@@ -376,26 +367,50 @@ static IPTR GetAttribute(struct Library *DataTypesBase, Class *CLASS, Object *ob
     return retval;
 }
 
-/****** datatypes.library/Dispatcher ******************************************
-*
-*   NAME
-*       Dispatcher - datatypesclass dispatcher code
-*
-*   SYNOPSIS
-*
-*   FUNCTION
-*
-*   INPUTS
-*
-*   RETURNS
-*
-*   EXAMPLE
-*
-*   SEE ALSO
-*
-******************************************************************************
-*
-*/
+/*
+ * Dispatch methods for the base datatypes class.
+ *
+ * CLASS: Owning class; cl_UserData contains the library base.
+ * object: Object or superclass creation target.
+ * msg: Method message appropriate to MethodID.
+ *
+ * OM_NEW: Creates the superclass object, initializes special information
+ * and its semaphore, and establishes the source name and handle. Requires
+ * DTA_Name. Defaults to DTST_FILE. For file sources with a datatype, opens
+ * an IFF or ordinary stream, or retains the supplied lock for DTF_MISC.
+ * Retains supplied RAM and clipboard handles when a datatype is present.
+ * Disposes of the new object if initialization fails. Returns the object
+ * or zero.
+ * OM_SET, OM_UPDATE: Adds the superclass result to the SetAttributes()
+ * result.
+ * OM_GET: Returns GetAttribute().
+ * GM_HITTEST: Returns GMR_GADGETHIT.
+ * GM_GOACTIVE: Calculates printable dimensions and continues through
+ * GM_HANDLEINPUT.
+ * GM_HANDLEINPUT: Processes mouse and timer events using a shared
+ * semaphore and a gadget RastPort. Returns GMR_NOREUSE if layout is
+ * active, the semaphore cannot be obtained, or activation has no input
+ * event. Left-button release returns GMR_VERIFY | GMR_NOREUSE. Right-
+ * button press restores the saved scroll positions and returns
+ * GMR_NOREUSE.
+ * GM_GOINACTIVE: Removes the selection outline when a RastPort is
+ * available, normalizes the selection and calls DTM_SELECT if the gadget
+ * remains selected and drag selection is enabled. Sends DTA_Busy and
+ * DTA_Sync notifications as applicable when a RastPort is available.
+ * Clears dragging and gadget selection flags.
+ * GM_LAYOUT, DTM_PROCLAYOUT: Calculates the domain and printable
+ * dimensions, returns TRUE, and continues through DTM_FRAMEBOX.
+ * DTM_PROCLAYOUT runs in process context; GM_LAYOUT does not.
+ * DTM_FRAMEBOX: Closes and releases an open clipboard IFF handle and
+ * clears dto_Handle.
+ * DTM_ABORTPRINT: Signals the printer process with SIGBREAKF_CTRL_C if
+ * present.
+ * OM_DISPOSE: Frees names and metadata. Releases file or clipboard handles
+ * only if both a datatype and a handle are present; does not release RAM
+ * handles. Maps ERROR_OBJECT_NOT_FOUND to DTERROR_COULDNT_OPEN in IoErr()
+ * before delegating to the superclass.
+ * Other methods: Returns the superclass result.
+ */
 
 AROS_UFH3(IPTR, Dispatcher,
           AROS_UFHA(Class *, CLASS, A0),

@@ -2,6 +2,50 @@
     Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
+/****** ScreenGrabber
+    NAME
+        ScreenGrabber -- Capture a public screen as a PNG image.
+
+    SYNOPSIS
+        ScreenGrabber [FILE [SCREEN] [DELAY <seconds>]]
+
+    LOCATION
+        SYS:Tools
+
+    FUNCTION
+        Start from Workbench or without arguments to open the capture window.
+        Refresh the list of public screens and select a screen to view its
+        dimensions, depth and titles. Set a delay from 0 to 30 seconds.
+        Optionally hide the capture window during capture. Capture the screen,
+        then select a filename and save the image. The graphical interface
+        asks before overwriting an existing file or its associated icon.
+
+        Specify FILE to capture directly without opening the window.
+        An existing output file is overwritten without confirmation.
+
+    INPUTS
+        FILE - Output filename.
+        SCREEN - Public screen name (default: default public screen).
+        DELAY - Delay in seconds (default: 0). In direct capture mode,
+            nonpositive values cause no delay.
+
+    RESULT
+        Direct capture returns RETURN_OK (0) if the write reports no DOS
+        error, or RETURN_FAIL (20) on detected failure. Invalid arguments
+        also return RETURN_FAIL. Graphical capture errors are not reflected
+        reliably in the program's exit status.
+
+    NOTES
+        SCREEN and DELAY require FILE. The screen must exist when direct
+        capture starts and remains locked during the delay.
+        Output is PNG regardless of filename suffix. The PNG datatype is
+        required.
+
+    EXAMPLE
+        ScreenGrabber RAM:shot.png
+        ScreenGrabber RAM:shot.png Workbench DELAY 5
+*******/
+
 //#define DEBUG 1
 
 #include <aros/debug.h>
@@ -29,9 +73,21 @@
 #include "locale.h"
 
 #define APPNAME "ScreenGrabber"
-#define VERSION "ScreenGrabber 0.4 (29.06.2006)"
+#define VERSION "ScreenGrabber 0.5 (26.12.2026)"
 
-static const char version[] __attribute__((used)) = "$VER: " VERSION " \xA9 2006 AROS Dev Team";
+#define DEFAULT_FILENAME "RAM:Screengrabber.png"
+
+#define ARG_TEMPLATE "FILE,SCREEN,DELAY/N"
+
+enum
+{
+    ARG_FILE,
+    ARG_SCREEN,
+    ARG_DELAY,
+    ARG_COUNT
+};
+
+static const char version[] __attribute__((used)) = "$VER: " VERSION " \xA9 2026 AROS Dev Team";
 
 static Object *app, *MainWindow, *ScreenList, *FilenameString, *SaveButton, *RefreshButton, *GrabButton;
 static Object *Size, *Title, *DefTitle, *Pause, *Hide, *Progress;
@@ -45,19 +101,17 @@ static struct Hook select_hook;
 static struct Hook grab_hook;
 static struct Hook save_hook;
 
-static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename)
+/* Save a public screen (NULL = default public screen) as PNG after waiting
+   for the given number of seconds. */
+static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename,
+    LONG delay)
 {
     struct Screen *screen;
     Object *image = NULL;
     APTR row = NULL;
-    UBYTE *rgb = NULL;
     BPTR fh = BNULL;
     LONG result = RETURN_FAIL;
-    BOOL ppm;
 
-    ppm = strlen((const char *)filename) > 4 &&
-        strcasecmp((const char *)filename + strlen((const char *)filename) - 4,
-            ".ppm") == 0;
     screen = LockPubScreen(screenname);
     if (!screen)
     {
@@ -73,53 +127,8 @@ static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename)
         goto out;
     }
 
-    if (ppm)
-    {
-        ULONG y;
-
-        rgb = AllocVec(3 * screen->Width, MEMF_ANY);
-        if (!rgb)
-        {
-            fprintf(stderr, "%s: unable to allocate PPM row\n", APPNAME);
-            goto out;
-        }
-
-        fh = Open(filename, MODE_NEWFILE);
-        if (!fh)
-        {
-            fprintf(stderr, "%s: unable to open %s (IoErr=%ld)\n",
-                APPNAME, filename, IoErr());
-            goto out;
-        }
-
-        FPrintf(fh, "P6\n%ld %ld\n255\n",
-            (LONG)screen->Width, (LONG)screen->Height);
-        for (y = 0; y < screen->Height; y++)
-        {
-            ULONG x;
-            UBYTE *argb = row;
-
-            ReadPixelArray(row, 0, 0, 4 * screen->Width,
-                &screen->RastPort, 0, y, screen->Width, 1,
-                RECTFMT_ARGB);
-            for (x = 0; x < screen->Width; x++)
-            {
-                rgb[x * 3] = argb[x * 4 + 1];
-                rgb[x * 3 + 1] = argb[x * 4 + 2];
-                rgb[x * 3 + 2] = argb[x * 4 + 3];
-            }
-            if (Write(fh, rgb, 3 * screen->Width) != 3 * screen->Width)
-            {
-                fprintf(stderr, "%s: failed while writing %s (IoErr=%ld)\n",
-                    APPNAME, filename, IoErr());
-                goto out;
-            }
-        }
-        printf("%s: captured %ux%u public screen to %s\n",
-            APPNAME, screen->Width, screen->Height, filename);
-        result = RETURN_OK;
-        goto out;
-    }
+    if (delay > 0)
+        Delay(delay * TICKS_PER_SECOND);
 
     image = NewDTObject((APTR)NULL,
         DTA_SourceType, DTST_RAM,
@@ -199,7 +208,6 @@ static LONG CaptureScreenToFile(CONST_STRPTR screenname, CONST_STRPTR filename)
 out:
     if (fh) Close(fh);
     if (image) DisposeDTObject(image);
-    if (rgb) FreeVec(rgb);
     if (row) FreeVec(row);
     UnlockPubScreen(NULL, screen);
     return result;
@@ -471,7 +479,7 @@ BOOL GUIInit()
     app = ApplicationObject,
             MUIA_Application_Title, (IPTR)APPNAME,
             MUIA_Application_Version, (IPTR)VERSION,
-            MUIA_Application_Copyright, (IPTR)"\xA9 2004-2006, The AROS Development Team",
+            MUIA_Application_Copyright, (IPTR)"\xA9 2004-2026, The AROS Development Team",
             MUIA_Application_Author, (IPTR)"Michal Schulz",
             MUIA_Application_Description, _(MSG_WINDOW_TITLE),
         disko ? MUIA_Application_DiskObject : TAG_IGNORE, (IPTR)disko,
@@ -540,6 +548,13 @@ BOOL GUIInit()
                                     Child, Hide = MUI_MakeObject(MUIO_Checkmark, "aaaa"),
                                 End,
                             End,
+                            Child, GrabButton = MUI_MakeObject(MUIO_Button, _(MSG_SCREENSHOT)),
+                            Child, Progress = GaugeObject,
+                                GaugeFrame,
+                                MUIA_Gauge_Horiz, TRUE,
+                                MUIA_FixHeight, 8,
+                                MUIA_Gauge_Current, 0,
+                            End,
                             Child, VGroup, GroupFrameT(_(MSG_SAVE_OPTIONS)),
                                 Child, PopaslObject,
                                     ASLFR_DoSaveMode, TRUE,
@@ -548,15 +563,7 @@ BOOL GUIInit()
                                 End,
                                 Child, SaveButton = MUI_MakeObject(MUIO_Button, _(MSG_SAVE_FILE)),
                             End,
-                            Child, Progress = GaugeObject,
-                                GaugeFrame,
-                                MUIA_Gauge_Horiz, TRUE,
-                                MUIA_FixHeight, 8,
-                                MUIA_Gauge_Current, 0,
-                            End,
                         End,
-                    
-                        Child, GrabButton = MUI_MakeObject(MUIO_Button, _(MSG_SCREENSHOT)),
                     End,
                 End, // WindowContents
             End, // WindowObject
@@ -567,6 +574,7 @@ BOOL GUIInit()
         D(bug("app=%p\n",app));
         set(SaveButton, MUIA_Disabled, TRUE);
         set(GrabButton, MUIA_Disabled, TRUE);
+        set(FilenameString, MUIA_String_Contents, DEFAULT_FILENAME);
 
         DoMethod(RefreshButton, MUIM_Notify, MUIA_Pressed, FALSE,
             (IPTR)app, 2, MUIM_CallHook, (IPTR)&refresh_hook);
@@ -595,15 +603,36 @@ int main(int argc, char **argv)
     static struct WBArg *wb_arg;
     static STRPTR cxname;
     int result = RETURN_OK;
-    if (argc > 1)
-    {
-        CONST_STRPTR screenname = argc > 2 ? argv[2] : NULL;
-
-        return CaptureScreenToFile(screenname, argv[1]);
-    }
 
     if (argc)
     {
+        IPTR args[ARG_COUNT] = { 0 };
+        struct RDArgs *rda = ReadArgs(ARG_TEMPLATE, args, NULL);
+
+        if (!rda)
+        {
+            PrintFault(IoErr(), APPNAME);
+            return RETURN_FAIL;
+        }
+
+        if (args[ARG_FILE])
+        {
+            result = CaptureScreenToFile((CONST_STRPTR)args[ARG_SCREEN],
+                (CONST_STRPTR)args[ARG_FILE],
+                args[ARG_DELAY] ? *(LONG *)args[ARG_DELAY] : 0);
+            FreeArgs(rda);
+            return result;
+        }
+
+        if (args[ARG_SCREEN] || args[ARG_DELAY])
+        {
+            /* Capturing without the GUI needs a file name */
+            FreeArgs(rda);
+            PrintFault(ERROR_REQUIRED_ARG_MISSING, APPNAME);
+            return RETURN_FAIL;
+        }
+        FreeArgs(rda);
+
         cxname=argv[0];
     }
     else
@@ -635,7 +664,7 @@ int main(int argc, char **argv)
     else
     {
         MUI_Request(NULL, NULL, 0, _(MSG_ERROR_TITLE), _(MSG_GAD_OK), _(MSG_ERR_APP), NULL);
-    result = RETURN_FAIL;
+        result = RETURN_FAIL;
     }
     if (disko) FreeDiskObject(disko);
     return result;

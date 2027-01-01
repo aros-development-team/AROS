@@ -154,7 +154,7 @@ static int pending_error(int s, int secs)
     return Errno();
 }
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no interface with a link-local address - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no interface with a link-local address"); return; } } while (0)
 
 /* ----------------------------------------------------------------- tests */
 

@@ -62,6 +62,7 @@ TASKS = ('m68kemu_tasks.c', [('define', 'LN_TYPE'), ('define', 'SS_NESTCOUNT'), 
                              ('function', 'sem_at_boopsi'), ('function', 'sem_native'), ('function', 'm68k_sem_init'),
                              ('function', 'm68k_sem_obtain'), ('function', 'm68k_sem_release'), ('function', 'm68k_sem_list'),
                              ('function', 'list_addtail'), ('function', 'list_remhead')])
+TASKS[1].insert(TASKS[1].index(('function', 'sem_wait')), ('function', 'sem_withdraw'))
 # Older source revisions omit these definitions and reach the regression assertions.
 OPTIONAL = {'SIGB_M68KEMU', 'SIGF_M68KEMU', 'SEM_SHADOW_BOBJ', 'SEM_SHADOW_BCLASS', 'sem_at_boopsi'}
 

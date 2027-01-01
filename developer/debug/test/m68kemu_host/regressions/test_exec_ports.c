@@ -137,6 +137,27 @@ static struct Task *FindTask(CONST_STRPTR name) { (void)name; return (struct Tas
 static ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *t) { (void)ctx; return t == (struct Task *)native_task ? own_task_m68k : 0; }
 static void M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu) { (void)ctx; (void)cpu; stops++; }
 
+static ULONG add_task_args[3];
+static ULONG exec_task_addr;
+static unsigned remote_removals;
+static IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entry, ULONG final)
+{
+    (void)ctx;
+    add_task_args[0] = task;
+    add_task_args[1] = entry;
+    add_task_args[2] = final;
+    return task;
+}
+static BOOL m68k_exec_RemTask(struct M68KEmuContext *ctx, void *cpu, ULONG addr)
+{
+    (void)ctx;
+    (void)cpu;
+    if (!addr || addr != exec_task_addr)
+        return FALSE;
+    remote_removals++;
+    return TRUE;
+}
+
 #include "thunks.inc"
 
 static unsigned checks, failures;
@@ -162,6 +183,8 @@ static void reset(struct M68KEmuContext *ctx)
     ctx->low_guard = TRUE;
     heap_next = 0x8000;
     logs = low_traps = stops = native_findport = native_deleteio = native_newminlist = shadows_made = shadows_destroyed = 0;
+    exec_task_addr = 0;
+    remote_removals = 0;
     last_free_addr = last_free_size = last_destroy_addr = 0;
     last_deleteio_arg = NULL;
     last_destroy_layout = NULL;
@@ -493,7 +516,13 @@ static void tasks(struct M68KEmuContext *ctx)
     reset(ctx);
     cpu.a[1] = 0x1000;
     cpu.a[2] = 0x2000;
-    check(thunk_exec_AddTask_m(ctx, &cpu) == 0 && logs == 1 && stops == 0, "AddTask: NULL and a line in the log");
+    cpu.a[1] = 0x1234;
+    cpu.a[2] = 0x2346;
+    cpu.a[3] = 0x3458;
+    check(thunk_exec_AddTask_m(ctx, &cpu) == 0x1234 && !logs && !stops &&
+          add_task_args[0] == 0x1234 && add_task_args[1] == 0x2346 && add_task_args[2] == 0x3458,
+          "AddTask: A1 through A3 reach the task runner and its result is returned");
+    logs = 0;
     cpu.a[1] = 0;
     thunk_exec_RemTask_m(ctx, &cpu);
     check(stops == 1, "RemTask(NULL) ends the calling task");
@@ -502,7 +531,12 @@ static void tasks(struct M68KEmuContext *ctx)
     check(stops == 2, "RemTask of the calling task ends it");
     cpu.a[1] = 0x1234;
     thunk_exec_RemTask_m(ctx, &cpu);
-    check(stops == 2 && logs == 2, "RemTask of another task: not removed, a line in the log");
+    check(stops == 2 && logs == 1, "RemTask of another task: not removed, a line in the log");
+    exec_task_addr = 0x1234;
+    thunk_exec_RemTask_m(ctx, &cpu);
+    check(stops == 2 && logs == 1 && remote_removals == 1,
+          "RemTask of another live AddTask task goes to the runner removal path");
+    exec_task_addr = 0;
 }
 
 static void copies(struct M68KEmuContext *ctx)

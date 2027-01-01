@@ -511,7 +511,7 @@ static void testDEMAND_FILTER_AS_BEFORE(void)
         memset(&st, 0, sizeof(st));
         if (IoctlSocket(s, SIOCGETFS, (char *)&st) == 0 && (st.enabled || st.rule_count != 0)) {
             /* somebody's firewall: not to be stopped by a test */
-            printf("\n    the filter is in use here: only asked, not stopped");
+            ST_SKIP_PART("the filter is in use here: only asked, not stopped");
             CloseSocket(s);
             return;
         }

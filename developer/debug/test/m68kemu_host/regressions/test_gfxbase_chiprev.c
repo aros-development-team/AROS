@@ -18,7 +18,10 @@ struct M68KEmuContext {
     UBYTE *mem;
     UWORD num_libs, num_shadows;
     struct M68KFakeLibBase libs[M68KEMU_MAX_LIBS];
-    struct { void *native_ptr; UWORD type; ULONG m68k_addr; } shadow_map[1];
+    struct {
+        void *native_ptr; UWORD type;
+        UBYTE saved_addr_only; ULONG m68k_addr;
+    } shadow_map[1];
 };
 struct Library { UWORD lib_Version, lib_Revision; };
 struct GfxBase { struct Library lib; UBYTE ChipRevBits0, MemType; };

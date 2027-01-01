@@ -76,6 +76,13 @@ struct PosixCIntBase {
        for descriptor lookups; it is self for an ordinary Process/CLI child.
        Resolved through __fd_owner() / FD_ARRAY() / FD_SLOTS() / FD_POOL(). */
     struct PosixCIntBase *fd_owner;
+    /* While a Task that called vfork() runs as the child (see __vfork.c),
+       that Task alone uses the child's descriptor table, fd_pretend_owner.
+       The other Tasks of the program share this base and keep using
+       fd_owner: a thread that reads meanwhile must not find its descriptor
+       missing from the child's table. */
+    struct Task *fd_pretend_task;
+    struct PosixCIntBase *fd_pretend_owner;
     int fd_slots;
     struct _fdesc **fd_array;
     /* Serialises fd_array/fd_slots access. The descriptor table is shared
@@ -151,8 +158,14 @@ struct PosixCIntBase {
    process until execve() is called. */
 #define PRETEND_CHILD 0x00000004
 
+/* Set by __exit_fd() while it closes the descriptors of a base that is
+   going away. */
+#define EXIT_FD 0x00000008
+
 /* __threadhook.c: picks the malloc pool of the stdc bases this task opens */
 void __posixc_inherit_mempool(struct StdCBase *StdCBase, int inherit);
+struct PosixCIntBase *__posixc_thread_base(void);
+int __posixc_thread_opening(void);
 
 /* __upath.c: frees the path buffers of other Tasks (upath_others) */
 void __upath_free_others(struct PosixCIntBase *PosixCBase);

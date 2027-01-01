@@ -306,6 +306,7 @@ static const ULONG m68kemu_math_libs_count = 1;
     static const M68KThunkEntry *const name = nullptr; \
     static const ULONG name##_count = 0
 EMPTY_THUNK_TABLE(m68kemu_thunks_intuition_manual);
+EMPTY_THUNK_TABLE(m68kemu_thunks_layers_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_graphics_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_gadtools_manual);
 EMPTY_THUNK_TABLE(m68kemu_thunks_diskfont_manual);

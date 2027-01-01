@@ -9,24 +9,15 @@
 #include <libraries/mui.h>
 
 #define MUIC_QRCode "QRCode.mcc"
-
-/* The class-local attribute base is subject to upstream namespace review. */
 #define MUIB_QRCode (MUIB_AROS | 0x00000B00)
 
-/* [IS.] CONST_STRPTR; UTF-8 NUL-terminated, copied on set. */
-#define MUIA_QRCode_Text   (MUIB_QRCode | 0x01)
-/* [IS.] const struct MUI_QRCodePayload *; copied on set. */
-#define MUIA_QRCode_Data   (MUIB_QRCode | 0x02)
-/* [ISG] ULONG; exact encoded level, one of MUIV_QRCode_ECC_*. */
-#define MUIA_QRCode_ECC    (MUIB_QRCode | 0x03)
-/* [..G] ULONG; one of MUIV_QRCode_Status_*. */
-#define MUIA_QRCode_Status (MUIB_QRCode | 0x04)
-/* [ISG] const struct MUI_PenSpec *; copied on set, NULL resets to MPEN_TEXT. */
-#define MUIA_QRCode_ForegroundPenSpec (MUIB_QRCode | 0x05)
-/* [ISG] const struct MUI_PenSpec *; copied on set, NULL resets to MPEN_BACKGROUND. */
-#define MUIA_QRCode_BackgroundPenSpec (MUIB_QRCode | 0x06)
-/* [ISG] BOOL; TRUE draws the Zune background behind the matrix. */
-#define MUIA_QRCode_Transparent     (MUIB_QRCode | 0x07)
+#define MUIA_QRCode_Text                (MUIB_QRCode | 0x01) /* IS-  CONST_STRPTR;                      */
+#define MUIA_QRCode_Data                (MUIB_QRCode | 0x02) /* IS-  const struct MUI_QRCodePayload *   */
+#define MUIA_QRCode_ECC                 (MUIB_QRCode | 0x03) /* ISG  ULONG                              */
+#define MUIA_QRCode_Status              (MUIB_QRCode | 0x04) /* --G  ULONG                              */
+#define MUIA_QRCode_ForegroundPenSpec   (MUIB_QRCode | 0x05) /* ISG  const struct MUI_PenSpec *         */
+#define MUIA_QRCode_BackgroundPenSpec   (MUIB_QRCode | 0x06) /* ISG  const struct MUI_PenSpec *         */
+#define MUIA_QRCode_Transparent         (MUIB_QRCode | 0x07) /* ISG  BOOL                               */
 
 #define MUIV_QRCode_ECC_L 0
 #define MUIV_QRCode_ECC_M 1

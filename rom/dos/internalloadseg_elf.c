@@ -30,7 +30,8 @@
 
 #define DATTR(x)
 
-#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || \
+    (defined(__riscv) && (__riscv_xlen == 64))
 #define ELF_MODULE_ARENA 1
 #endif
 
@@ -1289,6 +1290,15 @@ static int relocate
             {
                 SIPTR off = s + rel->addend - (IPTR)p;
 
+                if (off < -((SIPTR)1 << 12) || off >= ((SIPTR)1 << 12) || (off & 1))
+                {
+                    D(bug("[ELF Loader] R_RISCV_BRANCH out of range @ 0x%p\n", p));
+                    if (reloc_out_of_range)
+                        *reloc_out_of_range = TRUE;
+                    SetIoErr(ERROR_BAD_HUNK);
+                    return 0;
+                }
+
                 *(ULONG *)p = (*(ULONG *)p & 0x01FFF07F) |
                               ((off & 0x1000) << 19) | ((off & 0x07E0) << 20) |
                               ((off & 0x001E) << 7)  | ((off & 0x0800) >> 4);
@@ -1298,6 +1308,15 @@ static int relocate
             case R_RISCV_JAL:
             {
                 SIPTR off = s + rel->addend - (IPTR)p;
+
+                if (off < -((SIPTR)1 << 20) || off >= ((SIPTR)1 << 20) || (off & 1))
+                {
+                    D(bug("[ELF Loader] R_RISCV_JAL out of range @ 0x%p\n", p));
+                    if (reloc_out_of_range)
+                        *reloc_out_of_range = TRUE;
+                    SetIoErr(ERROR_BAD_HUNK);
+                    return 0;
+                }
 
                 *(ULONG *)p = (*(ULONG *)p & 0x00000FFF) |
                               ((off & 0x100000) << 11) | ((off & 0x0007FE) << 20) |
@@ -1309,6 +1328,19 @@ static int relocate
             case R_RISCV_CALL_PLT:
             {
                 SIPTR off = s + rel->addend - (IPTR)p;
+
+#if defined(__riscv_xlen) && (__riscv_xlen == 64)
+                if (sym->shindex != SHN_UNDEF &&
+                    (off < -(SIPTR)0x80000800LL || off >= (SIPTR)0x7FFFF800LL))
+                {
+                    D(bug("[ELF Loader] R_RISCV_CALL out of range @ 0x%p\n", p));
+                    if (reloc_out_of_range)
+                        *reloc_out_of_range = TRUE;
+                    SetIoErr(ERROR_BAD_HUNK);
+                    return 0;
+                }
+#endif
+
                 ULONG hi  = (off + 0x800) & 0xFFFFF000;
                 ULONG lo  = (off - hi) & 0xFFF;
 
@@ -1413,6 +1445,15 @@ static int relocate
             {
                 SIPTR off = s + rel->addend - (IPTR)p;
 
+                if (off < -((SIPTR)1 << 8) || off >= ((SIPTR)1 << 8) || (off & 1))
+                {
+                    D(bug("[ELF Loader] R_RISCV_RVC_BRANCH out of range @ 0x%p\n", p));
+                    if (reloc_out_of_range)
+                        *reloc_out_of_range = TRUE;
+                    SetIoErr(ERROR_BAD_HUNK);
+                    return 0;
+                }
+
                 *(UWORD *)p = (*(UWORD *)p & 0xE383) |
                               ((off & 0x100) << 4) | ((off & 0x018) << 7) |
                               ((off & 0x0C0) >> 1) | ((off & 0x006) << 2) |
@@ -1423,6 +1464,15 @@ static int relocate
             case R_RISCV_RVC_JUMP:
             {
                 SIPTR off = s + rel->addend - (IPTR)p;
+
+                if (off < -((SIPTR)1 << 11) || off >= ((SIPTR)1 << 11) || (off & 1))
+                {
+                    D(bug("[ELF Loader] R_RISCV_RVC_JUMP out of range @ 0x%p\n", p));
+                    if (reloc_out_of_range)
+                        *reloc_out_of_range = TRUE;
+                    SetIoErr(ERROR_BAD_HUNK);
+                    return 0;
+                }
 
                 *(UWORD *)p = (*(UWORD *)p & 0xE003) |
                               ((off & 0x800) << 1) | ((off & 0x010) << 7) |

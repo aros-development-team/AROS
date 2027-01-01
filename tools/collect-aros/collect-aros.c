@@ -267,6 +267,37 @@ static void docommand_ld(char *command, char *argv[])
     free(responsearg);
 }
 
+/*
+ * Not every linker that can be used here knows --force-group-allocation
+ * (GNU ld does from 2.29 on, LLD from 17 on), and one that does not rejects
+ * the whole command line, so the linker is asked. The native linker is the
+ * GNU ld this program is installed with.
+ */
+static int ld_has_force_group_allocation(const char *ld)
+{
+#ifdef _NATIVE_
+    return 1;
+#else
+    static int known = -1;
+
+    if (known < 0)
+    {
+        char *cmd = xmalloc(strlen(ld) + 64);
+
+        set_compiler_path();
+#ifdef _WIN32
+        sprintf(cmd, "\"%s\" --force-group-allocation --version >NUL 2>&1", ld);
+#else
+        sprintf(cmd, "\"%s\" --force-group-allocation --version >/dev/null 2>&1", ld);
+#endif
+        known = (system(cmd) == 0);
+        free(cmd);
+    }
+
+    return known;
+#endif
+}
+
 int main(int argc, char *argv[])
 {
     argv = expand_response_files(&argc, argv);
@@ -856,7 +887,7 @@ int main(int argc, char *argv[])
 #ifdef OBJECT_FORMAT_EXTRA_FINAL
     if (incremental == 0)
     {
-        argallocs += 12;
+        argallocs += 13;
         cmdargv = xmalloc(sizeof(char *) * (argallocs + 1));
         cmdargv[0] = ld_name;
         cmdargv[1] = OBJECT_FORMAT;
@@ -878,6 +909,10 @@ int main(int argc, char *argv[])
         /* The program is complete: allocate its common symbols in .bss, as
            the AROS loaders and elf2hunk cannot. */
         cmdargv[9 + cnt] = "-d";
+        /* ... and place the members of its section groups like any other
+           section, so that the script merges them. */
+        if (ld_has_force_group_allocation(ld_name))
+            cmdargv[10 + cnt++] = "--force-group-allocation";
         cmdargv[10 + cnt] = do_verbose;
         cmdargv[11 + cnt] = NULL;
 
@@ -886,7 +921,7 @@ int main(int argc, char *argv[])
     else
 #endif
     {
-        argallocs += 11;
+        argallocs += 12;
         cmdargv = xmalloc(sizeof(char *) * (argallocs + 1));
         cmdargv[0] = ld_name;
         cmdargv[1] = OBJECT_FORMAT;
@@ -914,7 +949,17 @@ int main(int argc, char *argv[])
            the AROS loaders and elf2hunk cannot. -Ur output is linked again,
            so it keeps them common. */
         if (incremental == 0)
+        {
             cmdargv[8 + cnt++] = "-d";
+            /* A relocatable link keeps every member of a section group
+               (the per-function sections of C++ inline functions and
+               templates) as a section of its own, which the loader then
+               has to treat as a separate hunk. In a complete program they
+               are placed like any other section, so the script merges
+               them. */
+            if (ld_has_force_group_allocation(ld_name))
+                cmdargv[8 + cnt++] = "--force-group-allocation";
+        }
         cmdargv[8 + cnt] = do_verbose;
         cmdargv[9 + cnt] = NULL;
 

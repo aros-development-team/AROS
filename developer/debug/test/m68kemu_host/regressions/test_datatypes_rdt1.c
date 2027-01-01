@@ -71,6 +71,7 @@ typedef uintptr_t IPTR; typedef int BOOL; typedef void *APTR; typedef intptr_t B
 #define DTM_PROCLAYOUT 0x602UL
 
 #include "rdt1_palette.inc"
+#include "previous.inc"
 
 struct TagItem { ULONG ti_Tag; IPTR ti_Data; };
 struct Hook { APTR h_MinNode[2]; APTR h_Entry; APTR h_SubEntry; APTR h_Data; };
@@ -95,7 +96,9 @@ struct Window { int dummy; };
 struct Requester { int dummy; };
 struct Screen { int dummy; };
 struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; };
-struct ShadowEntry { ULONG m68k_addr; void *native_ptr; UWORD type; };
+struct ShadowEntry {
+    ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE saved_addr_only;
+};
 struct M68KEmuContext {
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
     struct ShadowEntry shadow_map[64]; UWORD num_shadows;
@@ -993,6 +996,14 @@ int main(void)
 
     /* a failed NewDTObjectA; objects that are no stand-in take the old path */
     reset();
+    {
+        const ULONG bad[] = { GA_Previous, MEM_SIZE - 2 };
+
+        regs_d[0] = 0x1000;
+        regs_a[0] = tags(0x1100, bad, 1);
+        CHECK(!thunk_dt_NewDTObjectA(&ctx, NULL) && !new_calls,
+              "NewDTObjectA refuses a truncated head before forwarding to NewObjectA");
+    }
     strcpy((char *)memory + 0x1000, "missing");
     regs_d[0] = 0x1000; regs_a[0] = 0;
     CHECK(thunk_dt_NewDTObjectA(&ctx, NULL) == 0 && ctx.num_shadows == 0, "a failed NewDTObjectA returns 0 and makes no stand-in");

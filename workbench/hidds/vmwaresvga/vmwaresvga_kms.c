@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: The hidd's view of the vmwgfx DRM driver: KMS calls through the
           in-process libdrm shim.
@@ -21,7 +21,7 @@
 #include "vmwaresvga_kms.h"
 #include <uapi/drm/drm_fourcc.h>
 
-/* drm-aros/drm_drv.c */
+/* drm-aros/vmwgfx_aros_init.c */
 struct pci_dev *vmwgfx_init_findcard(void);
 int vmwgfx_init(void);
 void vmwgfx_aros_reset(void);
@@ -577,7 +577,7 @@ BOOL VMWareSVGA_KMS_Init(struct VMWareSVGA_KMS *kms)
         return FALSE;
     }
 
-    kms->fd = drmOpen(NULL, NULL);
+    kms->fd = drmOpen("vmwgfx", NULL);
     if (kms->fd < 0)
     {
         bug("[VMWareSVGA:KMS] %s: drmOpen failed (%d)\n", __func__, kms->fd);

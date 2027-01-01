@@ -30,6 +30,7 @@
 #include <sys/socketvar.h>
 #include <sys/protosw.h>	/* for protocol timeouts */
 #include <net/if.h>		/* for if timeout */
+#include <sys/mbuf.h>		/* m_reclaim_pending() */
 #include <sys/kernel.h>		/* hz, tick */
 #include <net/netmodule.h>	/* netperiodic_add() */
 
@@ -114,6 +115,7 @@ static void
 proto_slowtimo(void)
 {
     net_slowticks++;
+    m_reclaim_pending();        /* a drain a cluster shortage asked for */
     pfslowtimo();
     /* a change signal the stack task could not send yet (api_sendchange()):
      * here, whichever families are loaded */

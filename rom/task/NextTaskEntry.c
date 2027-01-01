@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2015-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 2015-2026, The AROS Development Team. All rights reserved.
 */
 
 #define DEBUG 0
@@ -58,11 +58,7 @@
     struct TaskListPrivate *taskList = (struct TaskListPrivate *)tlist;
     struct Task *retVal = NULL;
 #ifdef TASKRES_ENABLE
-    ULONG matchFlags = taskList->tlp_Flags & ~LTF_WRITE;
     ULONG matchState = 0;
-
-    if (flags)
-        matchFlags &= flags;
 #endif /* TASKRES_ENABLE */
 
     D(bug("[TaskRes] NextTaskEntry: tlist @ 0x%p, flags = $%lx\n", tlist, flags));
@@ -70,6 +66,10 @@
 #ifdef TASKRES_ENABLE
     if (taskList)
     {
+        ULONG matchFlags = taskList->tlp_Flags & ~LTF_WRITE;
+        if (flags)
+            matchFlags &= flags;
+
         if (matchFlags & LTF_RUNNING)
             matchState |= TS_RUN;
 

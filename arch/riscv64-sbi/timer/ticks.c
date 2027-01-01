@@ -5,8 +5,8 @@
 
     The time CSR counts at the timebase frequency and is the EClock. The
     S-mode timer is one-shot and belongs to kernel.resource, which keeps
-    its tick on it; timer.device places the next MICROHZ expiry in the
-    shared descriptor and re-arms the hardware for the earlier of the two.
+    its tick on it; timer.device places the next MICROHZ or EClock expiry
+    in the shared descriptor and re-arms for the earlier of the two.
 */
 
 #include <aros/debug.h>
@@ -54,14 +54,14 @@ void EClockUpdate(struct TimerBase *TimerBase)
 
 void EClockSet(struct TimerBase *TimerBase)
 {
+    /* Keep tb_LastTime from the EClockUpdate() just before the set. */
     TimerBase->tb_ticks_sec   = (ULONG)usec2tick(TimerBase, TimerBase->tb_CurrentTime.tv_micro);
     TimerBase->tb_ticks_total = TimerBase->tb_ticks_sec +
                                 (UQUAD)TimerBase->tb_CurrentTime.tv_secs * TimerBase->tb_eclock_rate;
-    TimerBase->tb_Platform.tb_LastTime = KrnPlatformTimerRead();
 }
 
 /*
- * Arm the hardware for the first MICROHZ request. Called with
+ * Arm the hardware for the first MICROHZ or EClock request. Called with
  * interrupts disabled, from BeginIO and from the timer interrupt.
  */
 void Timer0Setup(struct TimerBase *TimerBase)
@@ -71,43 +71,59 @@ void Timer0Setup(struct TimerBase *TimerBase)
 #endif
     struct KrnPlatformTimer *kpt = TimerBase->tb_Platform.tb_KPT;
     struct timerequest *tr;
-    UQUAD deadline = 0, last;
+    UQUAD deadline = 0;
 
     if (!kpt)
         return;
 
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase)
-        ObtainLock(TimerBase->tb_ListLock, SPINLOCK_MODE_READ, 0);
+        ObtainLock(TimerBase->tb_ListLock, SPINLOCK_MODE_WRITE, 0);
 #endif
-    if ((tr = (struct timerequest *)GetHead(&TimerBase->tb_Lists[TL_MICROHZ])) != NULL)
+    tr = (struct timerequest *)GetHead(&TimerBase->tb_Lists[TL_MICROHZ]);
+    if (tr || TimerEClockPending(TimerBase))
     {
-        struct timeval time;
-
-        time.tv_micro = tr->tr_time.tv_micro;
-        time.tv_secs  = tr->tr_time.tv_secs;
+        struct timeval elapsed;
+        UQUAD last, now, delay;
 
         TimerClockLock(TimerBase);
         EClockUpdate(TimerBase);
-        SUBTIME(&time, &TimerBase->tb_Elapsed);
+        elapsed = TimerBase->tb_Elapsed;
         last = TimerBase->tb_Platform.tb_LastTime;
+        now = TimerBase->tb_ticks_total;
         TimerClockUnlock(TimerBase);
 
-        if ((LONG)time.tv_secs < 0)
-            deadline = last + 1;
-        else
-            deadline = last +
-                       usec2tick(TimerBase, (UQUAD)time.tv_secs * 1000000ULL + time.tv_micro);
+        /* The kernel compares deadlines by signed tick differences. */
+        delay = ~(UQUAD)0 >> 1;
+        if (tr)
+        {
+            struct timeval time = tr->tr_time;
 
-        /* 0 means "nothing pending" to the kernel */
-        if (!deadline)
-            deadline = 1;
+            if (CMPTIME(&elapsed, &time) <= 0)
+                delay = 0;
+            else
+            {
+                UQUAD ticks;
+
+                SUBTIME(&time, &elapsed);
+                ticks = (UQUAD)time.tv_secs * TimerBase->tb_eclock_rate +
+                        usec2tick(TimerBase, time.tv_micro);
+                if (ticks < delay)
+                    delay = ticks;
+            }
+        }
+        delay = TimerEClockDelay(TimerBase, now, delay);
+
+        /* Wake on the next tick if due. Zero means no kernel deadline. */
+        if (!delay)
+            delay = 1;
+        deadline = (delay > ~(UQUAD)0 - last) ? ~(UQUAD)0 : last + delay;
     }
+
+    kpt->kpt_Deadline = deadline;
+    KrnPlatformTimerArm(kpt);
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase)
         ReleaseLock(TimerBase->tb_ListLock, 0);
 #endif
-
-    kpt->kpt_Deadline = deadline;
-    KrnPlatformTimerArm(kpt);
 }

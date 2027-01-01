@@ -2,7 +2,7 @@
     Copyright 2026, The AROS Development Team. All rights reserved.
 
     Desc: The POSIX calls of the statically linked Mesa and libdrm code,
-          on exec, dos and timer.device, so that radeonsi.amdd needs no
+          on exec, dos and timer.device, so that the .amdd libraries need no
           per-task C runtime (posixc) and any task may open and call it.
           A process may read files (libdrm's DEVS:amdgpu.ids); writing
           files and starting processes are not offered, and the paths that
@@ -38,6 +38,7 @@ struct Device *TimerBase;
 
 static struct timerequest amdd_timereq;
 static struct SignalSemaphore amdd_env_lock;
+static struct SignalSemaphore amdd_time_lock;
 
 struct amdd_env
 {
@@ -99,6 +100,19 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
 }
 
 /* ---- process ---- */
+
+/* stdc's localtime() fills one struct of its own */
+struct tm *localtime_r(const time_t *tt, struct tm *tm)
+{
+    struct tm *lt;
+
+    ObtainSemaphore(&amdd_time_lock);
+    lt = localtime(tt);
+    if (lt)
+        *tm = *lt;
+    ReleaseSemaphore(&amdd_time_lock);
+    return lt ? tm : NULL;
+}
 
 pid_t getpid(void)
 {
@@ -502,12 +516,15 @@ int mkdir(const char *path, mode_t mode)                 { errno = EROFS; return
 int mkstemp(char *tmpl)                                  { errno = EROFS; return -1; }
 int unlink(const char *path)                             { errno = ENOENT; return -1; }
 ssize_t readlink(const char *path, char *buf, size_t n)  { errno = ENOENT; return -1; }
+void *opendir(const char *path)                          { errno = ENOENT; return NULL; }
+int closedir(void *dir)                                  { errno = EBADF; return -1; }
 
 /* ---- init ---- */
 
 static int amdd_posix_init(void)
 {
     InitSemaphore(&amdd_env_lock);
+    InitSemaphore(&amdd_time_lock);
     if (OpenDevice("timer.device", UNIT_MICROHZ, (struct IORequest *)&amdd_timereq, 0) == 0)
         TimerBase = amdd_timereq.tr_node.io_Device;
     return TRUE;

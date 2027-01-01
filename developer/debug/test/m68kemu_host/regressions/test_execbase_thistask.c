@@ -47,6 +47,7 @@ struct M68KEmuContext
     BOOL eng_active, eng_yield_needed, faulted;
     LONG forbid, disable;
     struct Task *emu_task, *this_task, *eng_caller;
+    BOOL main_task_reused;
     struct M68KEngWaiter *eng_waiters;
 #ifdef FIXTURE_GIL_QUEUE
     struct M68KGil gil;
@@ -56,7 +57,10 @@ struct M68KEmuContext
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
     char program_name[32];
     UWORD num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only, exec_task;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 
 static UBYTE arena[0x4000];
@@ -108,9 +112,16 @@ static void ReleaseSemaphore(struct SignalSemaphore *sem)
 { assert(sem->ss_Owner == current); sem->ss_Owner = NULL; }
 #endif
 
+static unsigned task_slot(const struct M68KEmuContext *ctx, struct Task *task)
+{
+    if (task == &worker.pr_Task)
+        return 1;
+    return (ctx->main_task_reused) ? 2 : 0;
+}
+
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
 {
-    struct M68KTaskState *ts = &ctx->tasks[task == &worker.pr_Task];
+    struct M68KTaskState *ts = &ctx->tasks[task_slot(ctx, task)];
 
     return ts->task == task ? ts : NULL;
 }
@@ -120,7 +131,7 @@ static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
     struct M68KTaskState *ts = m68k_ts_find(ctx, current);
     if (!ts)
     {
-        ts = &ctx->tasks[current == &worker.pr_Task];
+        ts = &ctx->tasks[task_slot(ctx, current)];
         memset(ts, 0, sizeof(*ts));
         ts->task = current;
         ts->semsig = -1;
@@ -166,7 +177,7 @@ static const struct M68KStructLayout *shadow_find_layout(const char *name)
 
 static void m68k_log(struct M68KEmuContext *ctx, const char *format, ...)
 { (void)ctx; (void)format; abort(); }
-static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG bytes, ULONG flags)
+static ULONG M68KEmu_HeapAlloc(const struct M68KEmuContext *ctx, ULONG bytes, ULONG flags)
 {
     ULONG addr = heap_next;
     (void)flags;
@@ -191,9 +202,25 @@ void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG addr, struct Proce
 { (void)ctx; (void)addr; (void)proc; }
 static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG addr, struct Task *task)
 { (void)ctx; (void)addr; (void)task; }
+static void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
+                                  struct MsgPort *proc_port)
+{ (void)ctx; (void)task; (void)proc_port; }
 
 #define m68k_write32 record_write32
 #include "nesting.inc"
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
+static void m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL bridge)
+{
+    (void)ctx;
+    (void)task;
+    (void)bridge;
+}
+
 #include "gil.inc"
 /* The guest pr_MsgPort bytes are checked by the process port regression. */
 static __attribute__((unused)) void m68k_process_port(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task)
@@ -238,6 +265,31 @@ static void callback_wait(struct M68KEmuContext *ctx, ULONG worker_shadow)
     check(this_task_writes == writes + 2, "one write on worker-to-main handoff");
     check(ctx->mem[SYSBASE + M68K_EXECBASE_TDNESTCNT] == 0, "main nesting returns with the lock");
     guest_check_task(ctx, MAIN_SHADOW, "resumed callback reads the main shadow");
+}
+
+static void check_first_task_handoff(struct M68KEmuContext *ctx)
+{
+    current = &main_process.pr_Task;
+    m68k_gil_obtain(ctx);
+    m68k_ts_drop(ctx);
+    m68k_gil_release(ctx);
+
+    current = &worker.pr_Task;
+    m68k_gil_obtain(ctx);
+    /* Stand in for the creation step that would provide the reused address. */
+    m68k_process_forget(ctx, &main_process.pr_Task);
+    m68k_gil_release(ctx);
+
+    current = &main_process.pr_Task;
+    m68k_gil_obtain(ctx);
+    check(guest_this_task(ctx) == 0, "the replacement acquires the GIL with no published shadow");
+    ULONG replacement = (ULONG)thunk_exec_FindTask(ctx, NULL);
+    check(replacement && replacement != MAIN_SHADOW && guest_this_task(ctx) == replacement &&
+          shadow_lookup(ctx, MAIN_SHADOW) == &main_process.pr_Task &&
+          shadow_lookup(ctx, MAIN_SHADOW + M68K_PR_MSGPORT) == &main_process.pr_MsgPort,
+          "the replacement's ThisTask is fresh and the saved first pair still translates");
+    m68k_ts_drop(ctx);
+    m68k_gil_release(ctx);
 }
 
 int main(void)
@@ -345,6 +397,7 @@ int main(void)
     m68k_ts_drop(ctx);
     m68k_gil_release(ctx);
 
+    check_first_task_handoff(ctx);
     printf("execbase thistask: %u checks, %u failed\n", checks, failures);
     return failures != 0;
 }

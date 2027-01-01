@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/asmcall.h>
@@ -129,6 +129,10 @@ static int PatchDOS(struct DosLibrary *dosbase)
 
     asmmem = asmcall = AllocMem(PATCHMEM_SIZE, MEMF_PUBLIC);
 
+    /* The private NoReqLoadSeg() slot gets its function first, so that the
+     * loop below gives it the BCPL entry code like the other functions */
+    __AROS_SETVECADDR(dosbase, 28, NoReqLoadSeg);
+
     for (i = lowfunc; i <= highfunc; i++)
     {
         if (i == 24 || i == 25)
@@ -146,9 +150,6 @@ static int PatchDOS(struct DosLibrary *dosbase)
         *asmcall++ = 0x2200; // MOVE.L D0,D1
         *asmcall++ = 0x4e75; // RTS
     }
-
-    /* NoReqLoadSeg() patch */
-    SetFunction((struct Library *)dosbase, 28, NoReqLoadSeg);
 
     /* LoadSeg() patch */
     func = (IPTR)__AROS_GETJUMPVEC(dosbase, 25)->vec;

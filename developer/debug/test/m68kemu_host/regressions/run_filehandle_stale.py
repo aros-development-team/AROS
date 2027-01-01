@@ -31,7 +31,7 @@ def run(args, output):
     file_ports = 'struct MsgPort *m68k_port_in(' in runtime_text
 
     constants = (
-        (header, ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
+        (header, ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES', 'M68KEMU_MAX_SHADOWS',
                   'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED',
                   'M68KEMU_HEAP_BASE')),
         (tasks, ('LN_TYPE', 'MP_FLAGS', 'MP_SIGBIT', 'MP_SIGTASK', 'MP_LIST')),
@@ -51,7 +51,7 @@ def run(args, output):
                          'ERROR_OBJECT_IN_USE')),
         (dos / 'dosextens.h', ('ACTION_READ', 'ACTION_WRITE', 'ACTION_SEEK',
                                'ACTION_SET_FILE_SIZE', 'ACTION_END')),
-        (offsets, ('M68K_SIZEOF_MSGPORT', 'M68K_SIZEOF_MESSAGE',
+        (offsets, ('M68K_SIZEOF_MSGPORT', 'M68K_SIZEOF_MESSAGE', 'M68K_SIZEOF_PROCESS',
                    'M68K_SIZEOF_DOSPACKET', 'M68K_SIZEOF_FILEHANDLE',
                    'M68K_FH_PORT', 'M68K_FH_TYPE', 'M68K_FH_ARG1',
                    'M68K_DP_LINK', 'M68K_DP_PORT', 'M68K_DP_TYPE',
@@ -128,9 +128,10 @@ def run(args, output):
     carrier += ''.join(extract_struct(task_source, n, tasks.name)
                        for n in ('M68KCarrier', 'M68KWBCarrier', 'M68KChild'))
     task_functions = ('list_addtail', 'list_remhead', 'm68k_port_is_68k',
-                      'm68k_port_getmsg', 'm68k_port_wait', 'm68k_deliver',
+                      'm68k_port_getmsg', 'm68k_port_wait', 'deliver_carrier', 'm68k_deliver',
                       'fh_reply_port_valid', 'm68k_fh_putmsg',
-                      'm68k_msg_from_native', 'proc_name', 'create_proc',
+                      'm68k_msg_from_native', 'proc_name', 'm68k_native_process_forget',
+                      'create_proc',
                       'm68k_dos_CreateNewProc')
     (output / 'tasks.inc').write_text(
         carrier + function(bridge / 'm68kemu_devices.c', 'm68k_port_has_twin') +

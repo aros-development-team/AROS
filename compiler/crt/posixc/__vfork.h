@@ -25,6 +25,7 @@ struct vfork_data
     struct Task *parent;
     int *parent_olderrorptr;
     jmp_buf parent_oldexitjmp;
+    struct Task *parent_oldexitjmp_owner;
     jmp_buf parent_newexitjmp;
     BYTE parent_signal;
     BYTE parent_state;
@@ -38,6 +39,7 @@ struct vfork_data
     int parent_numslots;
     fdesc **parent_fd_array;
     struct PosixCIntBase *parent_fd_owner;
+    struct Task *parent_fd_task;
     int parent_flags;
     char *parent_upathbuf;
     size_t parent_upath_size;

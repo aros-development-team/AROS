@@ -590,7 +590,10 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
         ws = write_in;
         es = except_in;
         mask = signals;
-        m68k_gil_release(ctx);
+        if (sliced)
+            m68k_gil_release_wait(ctx);
+        else
+            m68k_gil_release(ctx);
         r = WaitSelect(nfds > SOCK_FD_NATIVE ? SOCK_FD_NATIVE : nfds,
                        mr ? &rs : NULL, mw ? &ws : NULL, me ? &es : NULL,
                        mt || sliced ? &tv : NULL, mm ? &mask : NULL);
@@ -598,8 +601,10 @@ static IPTR thunk_socket_WaitSelect(struct M68KEmuContext *ctx, void *cpu)
         if (r != 0 || mask || !sliced)
             break;
 
+        if (m68k_task_removed(ctx))
+            return 0;
         M68KEmu_ServiceWaitIRQs(ctx, cpu);
-        if (ctx->faulted)
+        if (ctx->faulted || m68k_task_removed(ctx))
             return 0;
         if (ts->sock_generation != generation)
             return sock_fail(ctx, ts, EBADF);

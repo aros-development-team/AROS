@@ -50,8 +50,6 @@ struct HJStats
     unsigned long enters;        /* calls from C into translated code */
     unsigned long exits[HJ_EXIT_COUNT];
     unsigned long slow_accesses; /* guest accesses through the C slow path */
-    unsigned long flushes;       /* local and shared-arena cache invalidations */
-    unsigned long revalidated;   /* blocks kept after a flush, code unchanged */
     unsigned long resets;        /* code memory emptied */
     unsigned long max_depth;     /* deepest nesting of execute() */
 };
@@ -72,10 +70,11 @@ struct HJBackend
     unsigned nblocks, max_blocks;
     UBYTE *guest_bytes;
     size_t guest_used, guest_cap;
-    uint32_t epoch;
     uint8_t *scratch;
     void *trans;                /* the code generator's, hjb_trans_bytes() */
     struct HJStats stats;
+    struct HJCpu *cpus;
+    uint32_t marks[];           /* see mark_code() */
 };
 
 /* The translator state of a CPU: its registers and page flags, which
@@ -86,7 +85,7 @@ struct HJCpu
     size_t st_bytes;
     struct M68KEngCPU *owner;
     struct HJBackend *b;
-    uint32_t pages_generation;
+    struct HJCpu *next;
     int declined;               /* a divisor probe found a host read */
 };
 
@@ -753,13 +752,27 @@ static void decode_backend(const struct M68KEngDomain *dom, uint32_t pc,
 
 
 /* Which flags each instruction must compute: those a later instruction of
-   the block reads before another sets them. Everything is live at the end. */
+   the block reads before another sets them. Architectural CCR must be
+   complete at every exit, including a store to code or MMIO. For stores
+   covered by insn_stub_flags(), the stub supplies deferred flags on
+   yield, so need only carries flags read later in the block and only flags
+   the store preserves or reads stay live before it. */
 static void flag_liveness(struct HJInsn *in, unsigned n)
 {
     uint8_t live = HJF_ALL;
 
     while (n--)
     {
+        if (insn_writes_mem(&in[n]))
+        {
+            if (insn_stub_flags(&in[n]) != HJ_YF_NONE)
+            {
+                in[n].need = in[n].def & live;
+                live = (uint8_t)(((live | HJF_ALL) & ~in[n].def) | in[n].use);
+                continue;
+            }
+            live = HJF_ALL;
+        }
         in[n].need = in[n].def & live;
         live = (uint8_t)((live & ~in[n].def) | in[n].use);
     }
@@ -845,9 +858,76 @@ static void code_free(void *code, size_t bytes)
     m68kjit_plat_code_free(code, bytes);
 }
 
+/* Zero is reserved for stale stamps. Even on wrap a store may be in
+   the middle of a block, so do not recycle any code here. */
+void mj_tr_invalidate(struct M68KEngDomain *dom)
+{
+    if (++dom->epoch == 0)
+    {
+        struct HJBackend *b = dom->code;
+        unsigned i;
+
+        for (i = 0; i < b->nblocks; i++)
+            b->blocks[i].epoch = 0;
+        dom->epoch = 1;
+    }
+}
+
+/* One bit per aligned program word. Reserve space in the same store as
+   the saved bytes, after the first block so offset zero is never used.
+   Only positive signed offsets allow a store in the stub. A page with
+   any host writes needs exact routing in C, which still uses its bitmap.
+   Pad for a two-byte probe at the last byte and keep the next block aligned.
+   Marks of unlinked blocks can only cause extra checks until reset. */
+#define HJ_MARK_HOST 0x80000000u
+#define HJ_MARK_BYTES (1u << (M68KJIT_PAGE_SHIFT - 4))
+#define HJ_MARK_SPACE (HJ_MARK_BYTES + 4u)
+_Static_assert((HJ_GUEST_BYTES_START << HJ_GROW_STEPS) < HJ_MARK_HOST, "bitmap offset");
+
+static void mark_code(struct HJBackend *b, uint32_t pc, uint32_t end)
+{
+    uint32_t word;
+
+    for (word = pc >> 1; word <= ((end - 1) >> 1); word++)
+    {
+        uint32_t page = word >> (M68KJIT_PAGE_SHIFT - 1);
+        uint32_t offset = b->marks[page] & ~HJ_MARK_HOST;
+
+        if (!offset)
+        {
+            struct HJCpu *c;
+
+            b->marks[page] = offset = (uint32_t)b->guest_used;
+            if (b->dom->pages[page] & M68KJIT_PAGE_WRITE_HOST)
+                b->marks[page] |= HJ_MARK_HOST;
+            memset(b->guest_bytes + offset, 0, HJ_MARK_SPACE);
+            b->guest_used += HJ_MARK_SPACE;
+            for (c = b->cpus; c; c = c->next)
+                c->st->pages[page] |= M68KJIT_PAGE_WRITE_HOST;
+        }
+        b->guest_bytes[offset + ((word >> 3) & (HJ_MARK_BYTES - 1))] |= 1u << (word & 7);
+    }
+}
+
+static int code_at(const struct HJBackend *b, uint32_t addr)
+{
+    uint32_t offset = b->marks[addr >> M68KJIT_PAGE_SHIFT] & ~HJ_MARK_HOST;
+
+    return offset && (b->guest_bytes[offset + ((addr >> 4) & (HJ_MARK_BYTES - 1))] &
+                      (1u << ((addr >> 1) & 7)));
+}
+
 /* Empties the code memory of the domain. */
 static void reset_code(struct HJBackend *b)
 {
+    struct HJCpu *c;
+
+    memset(b->marks, 0, b->dom->npages * sizeof(*b->marks));
+    for (c = b->cpus; c; c = c->next)
+    {
+        c->st->saved = b->guest_bytes;  /* grow_code() may have replaced it */
+        memcpy(c->st->pages, b->dom->pages, b->dom->npages);
+    }
     b->code_used = b->glue_bytes;
     memset(b->buckets, 0, sizeof(b->buckets));
     b->nblocks = 0;
@@ -961,6 +1041,8 @@ static uint32_t mj_read(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t
         return 0;
     if (mj_direct(dom, addr, width, M68KENG_RANGE_READ_HOST))
         return width == 1 ? dom->base[addr] : (uint32_t)(dom->base[addr] << 8 | dom->base[addr + 1]);
+    /* Either host callback can also change unrelated program memory. */
+    mj_tr_invalidate(c->owner->domain);
     if (dom->host->read(dom->host_domain, c->owner->host_cpu, addr, width, pc, &value))
     {
         c->st->abort = 1;
@@ -969,13 +1051,44 @@ static uint32_t mj_read(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t
     return width == 1 ? (value & 0xFFu) : (value & 0xFFFFu);
 }
 
+/* A range that sends both reads and writes to the host is device MMIO
+   (custom chips, CIA). A write there can raise or unmask an interrupt, so
+   the run ends at the instruction's boundary for the host to poll it. */
+static int mj_mmio_write(const struct M68KEngDomain *dom, uint32_t addr, uint32_t width)
+{
+    const ULONG mmio = M68KENG_RANGE_READ_HOST | M68KENG_RANGE_WRITE_HOST;
+    ULONG i;
+
+    for (i = 0; i < dom->num_ranges; i++)
+        if ((dom->ranges[i].flags & mmio) == mmio &&
+            addr < dom->ranges[i].hi && dom->ranges[i].lo < (uint64_t)addr + width)
+            return 1;
+    return 0;
+}
+
+/* Upper exclusive bound for the inline fast path (dom->size >= 0x1000):
+   addr >= limit routes to the slow path, matching addr > dom->size - 4.
+   With limit 0 even an access at address 0 goes through its slow stub.
+   Thus after a hit the final store always sees the pending yield. */
+static uint32_t mj_fast_limit(const struct M68KEngDomain *dom)
+{
+    return dom->size - 3u;
+}
+
+/* The stubs test for any yield. Only MMIO ends the run. One instruction
+   can write both code and MMIO, in either order. */
+#define MJ_YIELD_MMIO 1u
+#define MJ_YIELD_CODE 2u
+
 static void mj_write(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t value, uint32_t pc)
 {
-    const struct M68KEngDomain *dom = c->owner->domain;
+    struct M68KEngDomain *dom = c->owner->domain;
+    int direct;
 
     if (c->st->abort)
         return;
-    if (mj_direct(dom, addr, width, M68KENG_RANGE_WRITE_HOST))
+    direct = mj_direct(dom, addr, width, M68KENG_RANGE_WRITE_HOST);
+    if (direct)
     {
         if (width == 1)
             dom->base[addr] = (UBYTE)value;
@@ -984,14 +1097,37 @@ static void mj_write(struct HJCpu *c, uint32_t addr, uint32_t width, uint32_t va
             dom->base[addr] = (UBYTE)(value >> 8);
             dom->base[addr + 1] = (UBYTE)value;
         }
-        return;
     }
-    if (dom->host->write(dom->host_domain, c->owner->host_cpu, addr, width, value, pc))
-        c->st->abort = 1;
+    else
+    {
+        mj_tr_invalidate(dom);
+        if (dom->host->write(dom->host_domain, c->owner->host_cpu, addr, width, value, pc))
+        {
+            c->st->abort = 1;
+            return;
+        }
+        if (mj_mmio_write(dom, addr, width))
+        {
+            c->st->yield |= MJ_YIELD_MMIO;
+            c->st->limit = 0;
+        }
+    }
+    /* A write-only host range can hold code too. An odd word can touch
+       two aligned words, even on different pages. */
+    if ((addr < dom->size && code_at(c->b, addr)) ||
+        (width == 2 && (addr & 1) && addr + 1 < dom->size && code_at(c->b, addr + 1)))
+    {
+        if (direct)
+            mj_tr_invalidate(dom);
+        c->st->yield |= MJ_YIELD_CODE;
+        c->st->limit = 0;
+    }
 }
 
 /* Called from translated code. A longword is two word accesses, the word
-   at addr first, each routed by itself. */
+   at addr first, each routed by itself. Stores return the written value so
+   the out-of-line stub can compute deferred flags (NZVC, and X for
+   arithmetic stores) on yield. */
 static uint32_t slow_access(struct HJState *st, uint32_t addr, uint32_t value, uint32_t kind, uint32_t pc)
 {
     struct HJCpu *c = st->backend;
@@ -1014,12 +1150,12 @@ static uint32_t slow_access(struct HJState *st, uint32_t addr, uint32_t value, u
     case SLOW_R32:
         hi = mj_read(c, addr, 2, pc);
         return hi << 16 | mj_read(c, addr + 2, 2, pc);
-    case SLOW_W8: mj_write(c, addr, 1, value & 0xFFu, pc); return 0;
-    case SLOW_W16: mj_write(c, addr, 2, value & 0xFFFFu, pc); return 0;
+    case SLOW_W8: mj_write(c, addr, 1, value & 0xFFu, pc); return value;
+    case SLOW_W16: mj_write(c, addr, 2, value & 0xFFFFu, pc); return value;
     default:
         mj_write(c, addr, 2, value >> 16, pc);
         mj_write(c, addr + 2, 2, value & 0xFFFFu, pc);
-        return 0;
+        return value;
     }
 }
 
@@ -1038,8 +1174,9 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
 
     for (attempt = 0; attempt < 2; attempt++)
     {
+        /* Even at 40 bytes per instruction a block spans at most two pages. */
         if (b->code_bytes - b->code_used < HJ_SCRATCH_BYTES || b->nblocks >= b->max_blocks ||
-            b->guest_cap - b->guest_used < 4u * HJ_MAX_INSNS * 10u)
+            b->guest_cap - b->guest_used < 4u * HJ_MAX_INSNS * 10u + 2u * HJ_MARK_SPACE)
         {
             grow_code(b);
             reset_code(b);
@@ -1066,7 +1203,7 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
     blk = &b->blocks[b->nblocks++];
     blk->pc = pc;
     blk->end = end;
-    blk->epoch = b->epoch;
+    blk->epoch = b->dom->epoch;
     blk->bytes = (uint32_t)bytes;
     blk->code = b->code + b->code_used;
     /* the next block starts aligned for every code generator */
@@ -1080,6 +1217,7 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
     blk->starts = (const uint16_t *)(const void *)(b->guest_bytes + b->guest_used);
     blk->ninsns = (uint16_t)n;
     b->guest_used += (n * sizeof(starts[0]) + 3u) & ~3u;
+    mark_code(b, pc, end);
     blk->next = b->buckets[bucket_of(pc)];
     b->buckets[bucket_of(pc)] = blk;
 
@@ -1091,32 +1229,30 @@ static struct HJBlock *translate(struct HJBackend *b, uint32_t pc)
     return blk;
 }
 
-/* A block for pc that matches the guest code, translated if needed. A
-   block from before a flush is kept when its guest bytes are unchanged. */
+/* Compare the whole saved interval once after a possible change. */
 static struct HJBlock *get_block(struct HJCpu *c, uint32_t pc)
 {
     struct HJBackend *b = c->b;
     struct HJBlock **link = &b->buckets[bucket_of(pc)], *blk;
 
     for (blk = *link; blk; link = &blk->next, blk = blk->next)
-        if (blk->pc == pc)
-            break;
-    if (blk && blk->epoch != b->epoch)
     {
-        if (memcmp(b->dom->base + blk->pc, blk->guest, blk->end - blk->pc) == 0)
+        if (blk->pc != pc)
+            continue;
+        if (blk->epoch == b->dom->epoch)
+            return blk;
+#ifdef M68KJIT_TEST_SEAMS
+        b->dom->comparisons++;
+#endif
+        if (memcmp(b->dom->base + pc, blk->guest, blk->end - pc) == 0)
         {
-            blk->epoch = b->epoch;
-            b->stats.revalidated++;
+            blk->epoch = b->dom->epoch;
+            return blk;
         }
-        else
-        {
-            *link = blk->next;
-            blk = NULL;
-        }
+        *link = blk->next;
+        break;
     }
-    if (!blk)
-        blk = translate(b, pc);
-    return blk;
+    return translate(b, pc);
 }
 
 int mj_tr_runs(void)
@@ -1125,6 +1261,11 @@ int mj_tr_runs(void)
 }
 
 #ifdef M68KJIT_TEST_SEAMS
+unsigned long m68kjit_test_slow_accesses(const struct M68KEngDomain *dom)
+{
+    return dom->code->stats.slow_accesses;
+}
+
 const char *mj_tr_exec_memory_kind(void)
 {
     return hjb_runs() ? m68kjit_plat_code_method() : "none";
@@ -1143,7 +1284,7 @@ static void hj_free_code(struct HJBackend *b)
     mj_free(b->guest_bytes, b->guest_cap);
     mj_free(b->scratch, HJ_SCRATCH_BYTES);
     mj_free(b->trans, hjb_trans_bytes());
-    mj_free(b, sizeof(*b));
+    mj_free(b, sizeof(*b) + b->dom->npages * sizeof(*b->marks));
 }
 
 /* The code memory, block table, guest-byte store and the glue of a domain,
@@ -1155,7 +1296,7 @@ LONG mj_tr_domain_create(struct M68KEngDomain *dom)
 
     if (!hjb_runs())
         return M68KENG_ERR_NOHOST;
-    b = mj_alloc(sizeof(*b));
+    b = mj_alloc(sizeof(*b) + dom->npages * sizeof(*b->marks));
     if (!b)
         return M68KENG_ERR_NOMEM;
     b->dom = dom;
@@ -1217,13 +1358,19 @@ LONG mj_tr_cpu_create(struct M68KEngCPU *owner)
     c->owner = owner;
     c->b = dom->code;
     st->mem = dom->base;
-    st->limit = dom->size - 4;
+    st->limit = mj_fast_limit(dom);
     st->slow = (void *)(uintptr_t)slow_access;
     st->backend = c;
+    st->marks = c->b->marks;
+    st->saved = c->b->guest_bytes;
     st->slice_budget = 1;      /* one block per entry: the run loop counts */
     st->sr_high = (M68KENG_SR_AT_CREATE >> 8) & 0x27u;
     memcpy(st->pages, dom->pages, dom->npages);
-    c->pages_generation = dom->pages_generation;
+    for (ULONG p = 0; p < dom->npages; p++)
+        if (c->b->marks[p])
+            st->pages[p] |= M68KJIT_PAGE_WRITE_HOST;
+    c->next = c->b->cpus;
+    c->b->cpus = c;
     owner->tr = c;
     return M68KENG_OK;
 }
@@ -1231,9 +1378,14 @@ LONG mj_tr_cpu_create(struct M68KEngCPU *owner)
 void mj_tr_cpu_destroy(struct M68KEngCPU *owner)
 {
     struct HJCpu *c = owner->tr;
+    struct HJCpu **link;
 
     if (!c)
         return;
+    link = &c->b->cpus;
+    while (*link != c)
+        link = &(*link)->next;
+    *link = c->next;
     mj_free(c->st, c->st_bytes);
     mj_free(c, sizeof(*c));
     owner->tr = NULL;
@@ -1271,17 +1423,6 @@ LONG mj_tr_set_reg(struct M68KEngCPU *owner, ULONG reg, ULONG value)
         st->flags = swap_cv(value & 0x1Fu);
     }
     return M68KENG_OK;
-}
-
-/* A new epoch makes every block compare its guest bytes before it runs
-   again. */
-void mj_tr_invalidate(struct M68KEngDomain *dom)
-{
-    struct HJBackend *b = dom->code;
-
-    if (++b->epoch == 0)
-        reset_code(b);
-    b->stats.flushes++;
 }
 
 /* A new map generation. Every block was decoded under the old fetch rules:
@@ -4202,6 +4343,8 @@ LONG mj_tr_fpu_step_prefetched(struct M68KEngCPU *owner, struct M68KEngFPUStep *
     trap.prefetched = 1;
     trap.deliver = owner->domain->fpu_exc && tail;
     result = mj_tr_fpu_step(owner, step, &trap);
+    owner->tr->st->yield = 0;
+    owner->tr->st->limit = mj_fast_limit(owner->domain);
     if (result == MJ_FPU_EXCEPTION)
     {
         step->vector = trap.vector;
@@ -4294,6 +4437,36 @@ static void mj_classify(const struct M68KEngDomain *dom, struct M68KEngExit *x, 
     }
 }
 
+static int mj_at_aline(const struct M68KEngDomain *dom, uint32_t pc)
+{
+    return !(pc & 1) && mj_fetchable(dom, pc) && (mj_opcode(dom, pc) & 0xF000u) == 0xA000u;
+}
+
+/* A code write alone returns to lookup in this run. Restore the fast
+   path before entering another block. */
+static int mj_end_slice(const struct M68KEngDomain *dom, struct HJState *st,
+                        struct M68KEngExit *x, ULONG retired, ULONG budget)
+{
+    if (retired >= budget)
+        mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+    else if (!st->yield)
+        return 0;
+    else if (!(st->yield & MJ_YIELD_MMIO))
+    {
+        st->yield = 0;
+        st->limit = mj_fast_limit(dom);
+        return 0;
+    }
+    else if (mj_at_aline(dom, st->pc))
+    {
+        mj_exit(x, M68KENG_STOP_ALINE, st->pc, retired);
+        x->opcode = mj_opcode(dom, st->pc);
+    }
+    else
+        mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+    return 1;
+}
+
 /* One run: blocks are entered one at a time (slice budget 1), so the count
    of retired instructions is exact: a whole block when it ends through the
    lookup or the budget, the instructions before the exit PC otherwise. No
@@ -4306,12 +4479,9 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
     struct HJState *st = c->st;
     ULONG retired = 0;
 
-    if (c->pages_generation != dom->pages_generation)
-    {
-        memcpy(st->pages, dom->pages, dom->npages);
-        c->pages_generation = dom->pages_generation;
-    }
     st->abort = 0;
+    st->yield = 0;
+    st->limit = mj_fast_limit(dom);
     c->declined = 0;
     hjb_sync();
     for (;;)
@@ -4319,19 +4489,20 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
         uint32_t pc = st->pc, reason;
         ULONG opcode = 0;
         struct HJBlock *blk;
+        int whole;
 
         if (pc & 1)
         {
             mj_exit(x, M68KENG_STOP_EXCEPTION, pc, retired);
             x->vector = 3;
             mj_text(x, "odd PC");
-            return;
+            break;
         }
         if (!mj_fetchable(dom, pc))
         {
             mj_exit(x, M68KENG_STOP_PC_OUTSIDE, pc, retired);
             x->address = pc;
-            return;
+            break;
         }
         /* An FP instruction begins in C after the preceding block has
            committed its integer registers. No FP code is emitted. */
@@ -4356,7 +4527,7 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
                 {
                     mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
                     x->opcode = opcode;
-                    return;
+                    break;
                 }
                 if (!frame)
                     extension = (UWORD)mj_opcode(dom, pc + 2);
@@ -4364,11 +4535,9 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             }
             if (result == M68KENG_OK)
             {
-                if (++retired >= budget)
-                {
-                    mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
-                    return;
-                }
+                retired++;
+                if (mj_end_slice(dom, st, x, retired, budget))
+                    break;
                 continue;
             }
             if (result == MJ_FPU_EXCEPTION)
@@ -4380,20 +4549,20 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
                 x->format = trap.format;
                 x->ea = trap.ea;
                 mj_text(x, trap.vector == 7 ? "FTRAPcc" : "enabled FPU exception");
-                return;
+                break;
             }
             if (result == MJ_FPU_FPSP)
             {
                 mj_exit(x, M68KENG_STOP_UNSUPPORTED, pc, retired);
                 x->opcode = opcode;
                 mj_text(x, "68040 unimplemented FPU instruction requires FPSP");
-                return;
+                break;
             }
             if (result != M68KENG_ERR_UNSUPPORTED)
             {
                 mj_exit(x, M68KENG_STOP_HOST, pc, retired);
                 mj_text(x, "an FPU host access asked to stop");
-                return;
+                break;
             }
             if (frame)
             {
@@ -4403,41 +4572,47 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             }
             else
                 mj_classify(dom, x, pc, retired);
-            return;
+            break;
         }
         blk = get_block(c, pc);
         if (!blk)
         {
             mj_exit(x, M68KENG_STOP_FAULT, pc, retired);
             mj_text(x, "translation failed");
-            return;
+            break;
         }
         b->stats.enters++;
         reason = b->enter(st, blk->code);
         if (reason < HJ_EXIT_COUNT)
             b->stats.exits[reason]++;
-        if (reason == HJ_EXIT_BUDGET || reason == HJ_EXIT_LOOKUP)
+        /* A call has already set the target PC and retired the whole
+           block. Otherwise a code write can stop at the store's next
+           PC, even through a decoded A-line or fault there. Discard
+           that decode and look up the PC anew. An abort still wins. */
+        whole = reason == HJ_EXIT_BUDGET || reason == HJ_EXIT_LOOKUP;
+        retired += whole ? blk->ninsns : count_before(blk, st->pc);
+        if (whole || ((st->yield & MJ_YIELD_CODE) && reason != HJ_EXIT_ABORT))
         {
-            retired += blk->ninsns;
-            if (retired >= budget)
-            {
-                mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
-                return;
-            }
+            if (mj_end_slice(dom, st, x, retired, budget))
+                break;
             continue;
         }
-        retired += count_before(blk, st->pc);
+        if (reason == HJ_EXIT_YIELD)
+        {
+            mj_exit(x, M68KENG_STOP_BUDGET, st->pc, retired);
+            break;
+        }
         if (reason == HJ_EXIT_LINEA)
         {
             mj_exit(x, M68KENG_STOP_ALINE, st->pc, retired);
             x->opcode = mj_opcode(dom, st->pc);
-            return;
+            break;
         }
         if (reason == HJ_EXIT_ABORT)
         {
             mj_exit(x, M68KENG_STOP_HOST, st->pc, retired);
             mj_text(x, "a host access asked to stop");
-            return;
+            break;
         }
         if (c->declined)
         {
@@ -4447,21 +4622,23 @@ void mj_tr_run(struct M68KEngCPU *owner, ULONG budget, struct M68KEngExit *x, in
             mj_exit(x, M68KENG_STOP_UNSUPPORTED, st->pc, retired);
             x->opcode = mj_opcode(dom, st->pc);
             mj_text(x, "divisor read through the host");
-            return;
+            break;
         }
         /* A cached BASE block may still end at the old Line-F stub
            when the host fixture enables the helper on a live domain. */
         pc = st->pc;
         if (dom->fpu_enabled && mj_fpu_candidate((UWORD)mj_opcode(dom, pc)))
         {
-            if (retired >= budget)
+            if (retired >= budget || st->yield)
             {
                 mj_exit(x, M68KENG_STOP_BUDGET, pc, retired);
-                return;
+                break;
             }
             continue;
         }
         mj_classify(dom, x, pc, retired);
-        return;
+        break;
     }
+    st->yield = 0;
+    st->limit = mj_fast_limit(dom);
 }

@@ -11,16 +11,20 @@ include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 # The device is driven by a port of the Linux amdgpu kernel driver, with its
 # display (DC) and power management (pm) parts, in the way the nouveau and
 # vmwaresvga hidds are built. The DRM core, TTM, the GPU scheduler and the
-# Linux compatibility layer are the same base the vmwaresvga hidd carries, as a
-# copy of its own in this tree. The 3D part (Mesa's radeonsi) is the library
-# radeonsi.amdd (radeonsi/), opened by the hidd on demand.
+# Linux compatibility layer are drm.library (workbench/libs/drm). The 3D
+# part (Mesa's radeonsi) is the library radeonsi.amdd (radeonsi/), opened by
+# the hidd on demand.
+
+# The shared DRM headers, as drm.library installs them
+DRM_INCLUDE_DIR := $(AROS_INCLUDES)/drm
 
 #MM- workbench-hidds-amdgpu : hidd-amdgpu-mesa$(OPT_MESAGL)
 #MM- hidd-amdgpu-mesa26.3.0 : hidd-amdgpu-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)
 #MM- hidd-amdgpu-pc-x86_64 : hidd-amdgpu hidd-amdgpu-ids
-#MM hidd-amdgpu: includes kernel-acpica-sharedlib-includes kernel-acpica-sharedlib-linklib hidd-amdgpu-drmcore hidd-amdgpu-drm hidd-amdgpu-libdrm hidd-gallium mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
-#MM hidd-amdgpu-libdrm : mesa3dgl-linklibs
-#MM hidd-amdgpu-libdrm-amdgpu : includes
+#MM hidd-amdgpu: includes kernel-acpica-sharedlib-includes kernel-acpica-sharedlib-linklib workbench-libs-drm hidd-amdgpu-drm hidd-amdgpu-libdrm hidd-gallium hidd-vulkan mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib workbench-hidds-compute-includes
+#MM hidd-amdgpu-libdrm : mesa3dgl-linklibs workbench-libs-drm-includes
+#MM hidd-amdgpu-drm : workbench-libs-drm-includes
+#MM hidd-amdgpu-libdrm-amdgpu : includes workbench-libs-drm-includes
 
 MESA_INCLUDES := \
             -I$(top_srcdir)/include \
@@ -36,11 +40,24 @@ MESA_INCLUDES := \
 
 NOWARN_FLAGS := $(NOWARN_UNUSED_VALUE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_STRICT_ALIASING)
 
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/$(CURDIR)/include/% : ;
+$(SRCDIR)/$(CURDIR)/drm/% : ;
+$(SRCDIR)/$(CURDIR)/drm-compat/% : ;
+$(SRCDIR)/$(CURDIR)/drm-aros/% : ;
+$(SRCDIR)/$(CURDIR)/libdrm/% : ;
+
 ###############################################
-# libdrm shim -> libdrm_amdgpu.a
+# libdrm shim -> libamdgpu_libdrm.a
 ###############################################
 
 USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             $(MESA_INCLUDES) \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
@@ -50,14 +67,17 @@ USER_INCLUDES := \
 USER_CPPFLAGS := -DDRM_COMPAT_NAME=\"amdgpu\"
 USER_CFLAGS := $(MESA_STD) $(CFLAGS_NO_STRICT_ALIASING) $(NOWARN_FLAGS)
 
-%build_linklib mmake=hidd-amdgpu-libdrm libname=drm_amdgpu objdir=$(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/libdrm \
+%build_linklib mmake=hidd-amdgpu-libdrm libname=amdgpu_libdrm objdir=$(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/libdrm-shim \
     files="$(AROS_AMDGPU_LIBDRM_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
 
 ###############################################
-# DRM core, TTM, scheduler, linux compat -> libdrm_amdgpu_core.a
+# build settings of the Linux code
 ###############################################
 
 DRM_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
             -I$(SRCDIR)/$(CURDIR)/include/uapi/drm \
@@ -129,16 +149,9 @@ AMD_INCLUDES := \
 DRM_CPPFLAGS := -D__KERNEL__ -DCONFIG_X86 -DCONFIG_X86_64 -DCONFIG_64BIT -DDRM_COMPAT_NAME=\"amdgpu\" \
                 -DCONFIG_DRM_AMDGPU -DCONFIG_DRM_AMD_DC -DCONFIG_DRM_AMD_DC_FP \
                 -DCONFIG_DRM_AMDGPU_SI -DCONFIG_DRM_AMDGPU_CIK -DCONFIG_DRM_AMD_DC_SI \
-                -DBUILD_FEATURE_TIMING_SYNC=0 \
+                -DBUILD_FEATURE_TIMING_SYNC=0 -DDRM_COMPAT_ACPI_TABLES \
                 -include linux/kconfig.h -include linux/compiler_types.h
 DRM_NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISSING_BRACES) -Wno-override-init -Wno-incompatible-pointer-types
-
-USER_INCLUDES := $(DRM_INCLUDES) $(AMD_INCLUDES)
-USER_CPPFLAGS := $(DRM_CPPFLAGS)
-USER_CFLAGS := $(DRM_NOWARN_FLAGS) $(CFLAGS_GNU11) -fno-strict-aliasing
-
-%build_linklib mmake=hidd-amdgpu-drmcore libname=drm_amdgpu_core objdir=$(GENDIR)/$(CURDIR)/drmcore \
-    files="$(AROS_AMDGPU_DRMCORE_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
 
 ###############################################
 # amdgpu driver + AROS glue -> libdrm_amdgpu_drv.a
@@ -168,6 +181,9 @@ AROS_AMDGPU_LIBDRM_AMDGPU_SOURCES := \
 
 USER_INCLUDES := \
             -I$(SRCDIR)/$(CURDIR)/libdrm/include/drm \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             -I$(SRCDIR)/$(CURDIR)/include/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/libdrm \
@@ -190,7 +206,9 @@ FILES	:=	\
 	amdgpu_kms \
 	amdgpu_offbitmapclass \
 	amdgpu_onbitmapclass \
+	amdgpu_videobitmapclass \
 	amdgpu_amdd \
+	amdgpu_compute \
 	amdgpu_2d \
 	drm_entry \
 	amdgpu_stdio \
@@ -198,6 +216,9 @@ FILES	:=	\
 	$(SRCDIR)/workbench/libs/mesa/emul_arosc
 
 USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             $(MESA_INCLUDES) \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
@@ -211,7 +232,7 @@ USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $
 USER_LDFLAGS := \
   -L$(top_libdir) -L$(AROS_LIB) \
   -Wl,--start-group \
-  -ldrm_amdgpu -ldrm_amdgpu_drv -ldrm_amdgpu_core \
+  -lamdgpu_libdrm -ldrm_amdgpu_drv -ldrm \
   -loop -lhiddstubs -lacpica -lz -lpthread -lposixc -lstdc
 ifneq ($(TARGET_LIBATOMIC),)
 USER_LDFLAGS += $(TARGET_CXX_LIBS)

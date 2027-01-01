@@ -342,6 +342,10 @@ static LONG PartitionGPTGetPartitionAttr(struct Library *PartitionBase,
 
     switch (tag->ti_Tag)
     {
+    case PT_PARTITIONID:
+        uuid_from_le((uuid_t *)tag->ti_Data, &part->PartitionID);
+        return TRUE;
+
     case PT_POSITION:
         *((ULONG *)tag->ti_Data) = GPTH(ph)->position;
         return TRUE;
@@ -422,6 +426,7 @@ static const struct PartitionAttribute PartitionGPTPartitionAttrs[]=
     {PT_GEOMETRY,  PLAM_READ},
     {PT_DOSENVEC,  PLAM_READ|PLAM_WRITE},
     {PT_TYPE,      PLAM_READ|PLAM_WRITE},
+    {PT_PARTITIONID, PLAM_READ},
     {PT_POSITION,  PLAM_READ},
     {PT_NAME,      PLAM_READ|PLAM_WRITE},
     {PT_BOOTABLE,  PLAM_READ|PLAM_WRITE},

@@ -26,6 +26,10 @@ def prepare(bridge, output):
     for helper in ("timer_reap", "chipset_fire_due"):
         if f"static void {helper}(" in task_code:
             wait_functions.insert(wait_functions.index("m68k_ts_timers_free"), helper)
+    wait_functions.insert(wait_functions.index("wait_core"), "m68k_task_removed")
+    wait_functions.insert(wait_functions.index("m68k_delay_ticks"), "delay_native")
+    wait_functions.insert(wait_functions.index("wait_core"), "wait_cycle")
+    wait_functions.insert(wait_functions.index("wait_core"), "m68k_wait_timer")
     wait_code = "".join(extract_function(tasks, name) for name in ("m68k_ts_find", "m68k_ts"))
     wait_code += task_code[task_code.index("void m68k_ts_main("):
                            task_code.index("static BOOL cia_wait_req(")]
@@ -41,13 +45,18 @@ def prepare(bridge, output):
         + "#undef m68k_window_flags_in\n")
 
     devices = (bridge / "m68kemu_devices.c").read_text()
+    (output / "timer_layout.inc").write_text(
+        devices[devices.index("#define IO_MSGTYPE"):devices.index("/* m68k IOAudio")])
     # Keep the request helpers in source order so the console goes through
     # the real dispatch, even when it shares that dispatch with audio.device.
     device_code = devices[devices.index("#define IO_MSGTYPE"):
                           devices.index("static IPTR dev_BeginIO(")]
     device_code += devices[devices.index("IPTR m68k_OpenDevice("):
                            devices.index("void m68k_audio_cleanup(")]
-    device_code += extract_function(bridge / "m68kemu_devices.c", "m68k_CloseDevice")
+    for name in ("port_targets_other", "input_reply_may_be_linked",
+                 "io_disarm_reply_ports", "io_drain_bounded", "m68k_CloseDevice"):
+        device_code += extract_function(bridge / "m68kemu_devices.c", name)
+    device_code += extract_function(bridge / "m68kemu_devices.c", "io_do_request")
     device_code += devices[devices.index("IPTR m68k_DoIO("):]
     (output / "devices.inc").write_text(device_code)
 

@@ -816,7 +816,7 @@ static int find_source(void)
     /*
      * The timer is not a source of the PLIC, a PCI host bridge's INTx
      * lines are: 32 to 35 on QEMU's virt machine, which is what the
-     * bridge's interrupt-map says (arch/riscv64-sbi/hidd/pcidt).
+     * bridge's interrupt-map says (arch/all-native/hidd/pcidt).
      */
     static const UWORD cand[] = { 32, 33, 34, 35 };
 

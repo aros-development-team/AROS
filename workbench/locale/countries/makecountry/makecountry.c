@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2019, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Program that generates country files
 */
@@ -8,7 +8,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/*
+ * The country names are in Latin-1, as file names on AROS are. On other
+ * systems the name of a file may have to be in UTF-8.
+ */
+#if !defined(__AROS__)
+#define CONVERT_NAMES
 #include <iconv.h>
+#endif
 
 #include "country_locale.h"
 
@@ -310,9 +318,11 @@ int main(int argc, char **argv)
 {
     int i, j, skipCountry = 0;
     int do_specific;
-    char buffer[64];
     char *name;
+#if defined(CONVERT_NAMES)
+    char buffer[64];
     iconv_t cd = (iconv_t)-1;
+#endif
 
     if(argc < 3)
     {
@@ -322,6 +332,7 @@ int main(int argc, char **argv)
 
     do_specific = strcmp("--all", argv[2]);
 
+#if defined(CONVERT_NAMES)
     /* Check host OS locale. If it's UTF-8, use UTF-8 file names. Otherwise use Latin-1 names. */
     name = setlocale(LC_CTYPE, "");
     D(printf("System locale: %s\n", name));
@@ -342,11 +353,13 @@ int main(int argc, char **argv)
             return 20;
         }
     }
+#endif
 
     for(j=0; CountryArray[j].ca_Name != NULL; j++)
     {
         name = CountryArray[j].ca_Name;
 
+#if defined(CONVERT_NAMES)
         if (cd != (iconv_t)-1)
         {
             char *out = buffer;
@@ -358,6 +371,7 @@ int main(int argc, char **argv)
             iconv(cd, &name, &inbytes, &out, &outbytes);
             name = buffer;
         }
+#endif
 
         if (do_specific)
         {

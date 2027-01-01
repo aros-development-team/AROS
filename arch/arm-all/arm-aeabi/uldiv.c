@@ -1,10 +1,21 @@
 /*
-    Copyright (C) 2009-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 2009-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <inttypes.h>
 
 void __attribute__((noreturn)) __aeabi_ldiv0(uint64_t);
+
+/* The argument of __builtin_clz() must not be zero */
+static int first_bit(uint64_t v)
+{
+        uint32_t high = v >> 32;
+
+        if (high != 0)
+                return __builtin_clz(high);
+
+        return 32 + __builtin_clz((uint32_t)v);
+}
 
 uint64_t __uldiv(uint64_t a, uint64_t b)
 {
@@ -19,14 +30,8 @@ uint64_t __uldiv(uint64_t a, uint64_t b)
         }
         else
         {
-                int first_bit_a = __builtin_clz(a >> 32);
-                int first_bit_b = __builtin_clz(b >> 32);
-                
-                if (first_bit_a == 32)
-                    first_bit_a += __builtin_clz(a & 0xffffffff);
-                if (first_bit_b == 32)
-                    first_bit_b += __builtin_clz(b & 0xffffffff);
-                    
+                int first_bit_a = first_bit(a);
+                int first_bit_b = first_bit(b);
                 uint64_t mask = 0x00000001ULL << (first_bit_b-first_bit_a);
                 b <<= (first_bit_b - first_bit_a);
 

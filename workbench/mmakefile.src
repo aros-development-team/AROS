@@ -38,6 +38,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM    workbench-hidds-amdgpu     \
 #MM    workbench-hidds-radeon	  \
 #MM    devs-monitors-intelgma     \
+#MM    workbench-hidds-intelhd    \
 #MM    workbench-hidds-nvgfx
 
 WBSTARTUPDIR := $(AROSDIR)/WBStartup

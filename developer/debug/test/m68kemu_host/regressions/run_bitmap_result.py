@@ -41,6 +41,33 @@ def extract_function(path, name):
     return f'#line {line} "{path.name}"\n' + source[match.start():end] + '\n'
 
 
+def video_fields(headers, layouts, offsets):
+    text = '\n'.join(p.read_text(encoding='latin1') for p in headers)
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    parts = [re.search(r'(?m)^typedef .*\bTag;', text)[0]]
+    for name in ('TagItem', 'tPoint', 'Rectangle', 'ExtendedNode', 'ViewPort',
+                 'ViewPortExtra', 'ColorMap'):
+        parts.append(re.search(r'(?ms)^(?:typedef )?struct ' + name +
+                               r'\s*\{.*?^\}[^;\n]*;', text)[0])
+    for name in ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER',
+                 'WA_Dummy', 'WA_IDCMP', 'WA_Flags', 'SA_Dummy', 'SA_DisplayID', 'SA_Overscan',
+                 'BIDTAG_SourceID', 'BIDTAG_MonitorID', 'BIDTAG_DIPFMustHave',
+                 'BIDTAG_DIPFMustNotHave', 'ASL_TB', 'ASLSM_InitialDisplayID',
+                 'ASLSM_PropertyFlags', 'ASLSM_PropertyMask'):
+        parts.append(re.search(r'(?m)^#define[ \t]+' + name + r'\b.*', text)[0])
+    parts.extend(re.findall(r'(?m)^#define[ \t]+VTAG_\w+.*', text))
+    for field in ('ViewPort', 'MinX', 'MinY', 'MaxX', 'MaxY'):
+        offset = re.search(r'(?m)^OFF\|ViewPortExtra\|' + field + r'\|(\d+)\|', offsets)
+        parts.append(f'#define VPE_{field} {offset[1]}')
+    entries = []
+    for name in ('ColorMap', 'ViewPort', 'ViewPortExtra'):
+        parts.append(re.search(r'(?ms)^static const struct M68KFieldMap shadow_fields_' +
+                               name + r'\[\] = \{.*?^\};', layouts)[0])
+        entries.append(re.search(r'(?m)^ +\{ "' + name + r'",.*\},$', layouts)[0])
+    parts.extend(['static const struct M68KStructLayout video_layouts[] = {', *entries, '};'])
+    return '\n'.join(parts) + '\n'
+
+
 def prepare(source, output):
     assert not output.exists(), 'Use a fresh build directory'
     output.mkdir(parents=True)
@@ -59,6 +86,12 @@ def prepare(source, output):
     native = source / 'compiler/include/exec/memory.h'
     dos = source / 'compiler/include/dos/dos.h'
     graphics = source / 'compiler/include/graphics/gfx.h'
+    tags = path('m68kemu_tags.c')
+    abi = path('m68k_offsets.txt')
+    video_headers = [source / 'compiler/include' / name for name in (
+        'utility/tagitem.h', 'graphics/gfx.h', 'graphics/gfxnodes.h', 'graphics/view.h',
+        'graphics/videocontrol.h', 'graphics/modeid.h', 'intuition/intuition.h',
+        'intuition/screens.h', 'libraries/asl.h')]
     # The official headers retain Latin-1 bytes. Keep their raw source
     # unchanged; only ASCII macro lines enter the fixture.
     text = '\n'.join((header.read_text(), offsets.read_text(), shadow.read_text(),
@@ -67,9 +100,11 @@ def prepare(source, output):
                       graphics.read_text(encoding='latin1')))
     constants = []
     for name in ('M68KEMU_MAX_SHADOWS', 'M68KEMU_MAX_HANDLES',
+                 'M68KEMU_HEAP_BASE',
                  'M68KEMU_HANDLE_BASE', 'M68K_SCR_BITMAP', 'M68K_SCR_LAYERINFO',
                  'M68K_WIN_RPORT', 'M68K_WIN_WSCREEN', 'M68KEMU_FAULT_STUB',
                  'MEMB_CLEAR', 'MEMF_CLEAR', 'MEMF_ANY', 'DOS_EXALLCONTROL', 'DOS_FIB',
+                 'DOS_RDARGS',
                  'BMF_STANDARD', 'BMF_DISPLAYABLE', 'BMF_INTERLEAVED', 'BMF_SPECIALFMT'):
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
                            r'\s+([^\n]+)', text, re.M)
@@ -98,6 +133,7 @@ def prepare(source, output):
     table = thunks.read_text().split(
         'const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {', 1)[1].split('};', 1)[0]
     assert re.findall(r'\{\s*918,\s*(\w+)\s*\}', table) == ['thunk_gfx_AllocBitMap_m']
+    assert re.findall(r'\{\s*708,\s*(\w+)\s*\}', table) == ['thunk_gfx_VideoControl_m']
     # FreeBitMap, LVO -924: the manual thunk when the tree registers one,
     # else the generated thunk that the generated table registers.
     free_manual = re.findall(r'\{\s*924,\s*(\w+)\s*\}', table)
@@ -138,7 +174,14 @@ def prepare(source, output):
                             r'shadow_fields_BitMap\[\] = \{[\s\S]*?^\};', layout_source)
     assert field_table, 'missing generated bitmap field table'
     (output / 'bitmap-fields.inc').write_text(''.join(field_macros) + field_table[0] + '\n')
+    (output / 'video-fields.inc').write_text(
+        video_fields(video_headers, layout_source, abi.read_text()))
     groups = {
+        'video.inc': [(tags, n) for n in ('item_ok', 'next_item', 'm68k_next_tag')] +
+                     [(shadow, n) for n in ('m68k_to_native_taglist_typed',
+                                            'm68k_to_native_taglist')] +
+                     [(thunks, n) for n in ('video_viewport', 'video_extra', 'video_data',
+                                            'thunk_gfx_VideoControl_m')],
         'accessors.inc': [(header, n) for n in (
             'm68k_to_host', 'm68k_to_host_or_shadow', 'm68k_in_mem',
             'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
@@ -186,7 +229,7 @@ def prepare(source, output):
     record = dict(
         source_inputs={str(p): sha(p) for p in (header, offsets, thunks, shadow,
                                                  runtime, generated, layouts, bridge,
-                                                 native, dos, graphics, boopsi)},
+                                                 native, dos, boopsi, tags, abi, *video_headers)},
         functions={name: [function for _, function in items]
                    for name, items in groups.items()},
         manual_918_registered=True,

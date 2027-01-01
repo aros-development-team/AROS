@@ -6,6 +6,9 @@ GALLIUM_PATH = $(top_srcdir)/src/gallium
 
 include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 
+# The shared DRM headers, as drm.library installs them
+DRM_INCLUDE_DIR := $(AROS_INCLUDES)/drm
+
 # WARNING - THIS MMAKEFILE REFERENCES SOURCE CODE OUTSIDE OF ITS TREE
 
 # agp.hidd only exists on pc targets; elsewhere the driver runs PCIe-only
@@ -25,8 +28,10 @@ include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 #MM- hidd-nvgfx-i386 : hidd-nvgfx
 #MM- hidd-nvgfx-x86_64 : hidd-nvgfx
 #MM- hidd-nvgfx-riscv64 : hidd-nvgfx
-#MM hidd-nvgfx : kernel-hidd-telemetry-includes hidd-nvgfx-libdrm hidd-nvgfx-drm hidd-nvgfx-gallium hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU) hidd-gallium hidd-vulkan mesa3dgl-linklibs linklibs-libatomic
+#MM hidd-nvgfx : kernel-hidd-telemetry-includes workbench-libs-drm hidd-nvgfx-libdrm hidd-nvgfx-drm hidd-nvgfx-gallium hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU) hidd-gallium hidd-vulkan mesa3dgl-linklibs linklibs-libatomic workbench-hidds-compute-includes
 #MM hidd-nvgfx-gallium : mesa3dgl-linklibs
+#MM hidd-nvgfx-libdrm : workbench-libs-drm-includes
+#MM hidd-nvgfx-drm : workbench-libs-drm-includes
 # Vulkan (NVK) is the library nvk.nvdd, built where the Rust toolchain
 # builds its compiler (NAK): nvk/mmakefile.src.
 
@@ -167,6 +172,9 @@ USER_INCLUDES := \
             -iquote $(top_srcdir)/src/compiler/nir \
             -iquote $(GENDIR)/workbench/libs/mesa/src/compiler/nir \
             -I$(top_srcdir)/src/nouveau/headers \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
             -I$(SRCDIR)/$(CURDIR)/include/libdrm/nouveau \
             -I$(SRCDIR)/$(CURDIR)/libdrm \
@@ -203,11 +211,24 @@ USER_CPPFLAGS += -DPACKAGE_VERSION=\"$(MESAGLVERSION)\" -DNOUVEAU_USE_UTIL_LIST
 %build_linklib mmake=hidd-nvgfx-gallium libname=gallium_nouveau libdir=$(top_libdir) objdir=$(GENDIR)/$(CURDIR)/$(MESAGLVERSION)/gallium \
     files="$(GALLIUM_NOUVEAU_C_SOURCES)" cxxfiles="$(GALLIUM_NOUVEAU_CXX_SOURCES)"
 
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/$(CURDIR)/include/% : ;
+$(SRCDIR)/$(CURDIR)/drm/% : ;
+$(SRCDIR)/$(CURDIR)/drm-compat/% : ;
+$(SRCDIR)/$(CURDIR)/drm-aros/% : ;
+$(SRCDIR)/$(CURDIR)/libdrm/% : ;
+
 ###############################################
-# libdrm (nouveau) -> libdrm_nouveau.a
+# libdrm (nouveau) -> libnouveau_libdrm.a
 ###############################################
 
 USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
             -I$(SRCDIR)/$(CURDIR)/drm/nouveau/include \
@@ -225,14 +246,19 @@ LIBDRM_C_SOURCES := \
             $(AROS_LIBDRM_CORE_SOURCES) \
             $(AROS_LIBDRM_NVIDIA_SOURCES)
 
-%build_linklib mmake=hidd-nvgfx-libdrm libname=libdrm_nouveau \
+# (named and placed apart from the archives of the time the DRM core was
+# built in here, whose members would still be linked)
+%build_linklib mmake=hidd-nvgfx-libdrm libname=nouveau_libdrm objdir=$(GENDIR)/$(CURDIR)/libdrm-shim \
     files="$(LIBDRM_C_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
 
 ###############################################
-# drm, drm-aros, drm-compat -> libdrm_nouveau.a
+# nouveau driver, its AROS glue -> libnouveau_drm.a
 ###############################################
 
 USER_INCLUDES := \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
             -I$(SRCDIR)/$(CURDIR)/drm \
@@ -242,12 +268,12 @@ USER_INCLUDES := \
             -I$(SRCDIR)/$(CURDIR)/drm/nouveau/nvkm \
             -I$(SRCDIR)/$(CURDIR)/drm/nouveau/nvkm/subdev/gsp \
 
-USER_CPPFLAGS := -D__KERNEL__ -DCONFIG_NOUVEAU_DEBUG=5 -DCONFIG_NOUVEAU_DEBUG_DEFAULT=3 -DCONFIG_DRM_NOUVEAU_GSP_DEFAULT=1
+USER_CPPFLAGS := -D__KERNEL__ -DDRM_COMPAT_NAME=\"nouveau\" -DCONFIG_NOUVEAU_DEBUG=5 -DCONFIG_NOUVEAU_DEBUG_DEFAULT=3 -DCONFIG_DRM_NOUVEAU_GSP_DEFAULT=1
 NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISSING_BRACES)
 USER_CFLAGS := $(NOWARN_FLAGS) $(CFLAGS_GNU11) -fno-strict-aliasing
 
 NVGFX_DRM_C_SOURCES := \
-            $(AROS_DRM_CORE_SOURCES) \
+            $(AROS_DRM_GLUE_SOURCES) \
             $(AROS_DRM_NVIDIA_SOURCES)
 
 # The Linux code's x86 parts are chosen by CONFIG_X86, as on Linux.
@@ -269,7 +295,7 @@ NVGFX_DRM_C_SOURCES += \
 endif
 endif
 
-%build_linklib mmake=hidd-nvgfx-drm libname=drm_nouveau \
+%build_linklib mmake=hidd-nvgfx-drm libname=nouveau_drm objdir=$(GENDIR)/$(CURDIR)/drv \
     files="$(NVGFX_DRM_C_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
 
 #################################################
@@ -313,14 +339,17 @@ NVGFX_HIDD_C_SOURCES := \
             nvgfx_decode_av1 \
             nvgfx_av1grain \
             nvgfx_vp9prob \
-            nvgfx_i2cclass \
             nvgfx_telemetry \
+            nvgfx_compute \
             drm_entry \
             nvgfx_nvdd \
             $(addprefix $(XF86_NOUVEAU_PATH), $(XF86_NOUVEAU_SOURCES))  \
 
 USER_INCLUDES := \
             -I$(XF86_NOUVEAU_PATH) \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
             -I$(SRCDIR)/$(CURDIR)/include \
             -I$(SRCDIR)/$(CURDIR)/include/uapi \
             -I$(SRCDIR)/$(CURDIR)/include/libdrm/nouveau \
@@ -346,4 +375,4 @@ USER_LDFLAGS += \
 
 %build_module mmake=hidd-nvgfx modname=nvgfx modtype=hidd \
     files="$(NVGFX_HIDD_C_SOURCES)" alwayscxxlink=yes \
-    uselibs="oop mesautil libdrm_nouveau drm_nouveau pthread hiddstubs stdcio stdc"
+    uselibs="oop mesautil nouveau_libdrm nouveau_drm drm pthread hiddstubs stdcio stdc"

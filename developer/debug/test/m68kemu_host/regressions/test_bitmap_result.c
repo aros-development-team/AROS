@@ -14,6 +14,8 @@
 #include <assert.h>
 #include <stddef.h>
 typedef uint8_t UBYTE;
+typedef int8_t BYTE;
+typedef int16_t WORD;
 typedef uint16_t UWORD;
 typedef uint32_t ULONG;
 typedef int32_t LONG;
@@ -45,7 +47,10 @@ struct M68KStructLayout {const char *name;UWORD m68k_size,shadow_type;const stru
 struct M68KEmuContext {
     struct M68KFileHandle *files;
  UBYTE *mem;ULONG mem_size,bump;UWORD num_shadows;BOOL shadow_full_logged;
- struct {ULONG m68k_addr;void *native_ptr;UWORD type;UBYTE streams_valid;BPTR stream_native[3];ULONG stream_handle[3];} shadow_map[M68KEMU_MAX_SHADOWS];
+ struct {
+  ULONG m68k_addr; void *native_ptr; UWORD type;
+  UBYTE saved_addr_only, streams_valid; BPTR stream_native[3]; ULONG stream_handle[3];
+ } shadow_map[M68KEMU_MAX_SHADOWS];
  BPTR *handles;ULONG num_handles;UWORD num_libs;struct {ULONG m68k_addr;} libs[4];char program_name[32];
  UBYTE handle_lock[M68KEMU_MAX_HANDLES];
  struct {void *font;} fontnames[16];
@@ -76,6 +81,10 @@ static ULONG dos_freed_type;
 static struct BitMap friend_snapshot;
 static ULONG seen_width,seen_height,seen_depth,seen_flags;
 #include "bitmap-fields.inc"
+#include "video-fields.inc"
+static struct ColorMap video_cm;
+static struct ViewPort video_vp;
+static struct ViewPortExtra video_vpe;
 static struct M68KStructLayout bitmap_layout={"BitMap",BITMAP_GUEST_SIZE,BITMAP_SHADOW_TYPE,shadow_fields_BitMap};
 static void *plane_records[8];
 static unsigned num_plane_records,bad_plane_restores,planes_restored;
@@ -116,6 +125,9 @@ static const struct M68KStructLayout *shadow_find_layout(const char *name)
 {
     if (!strcmp(name, "Screen"))
         return &screen_layout;
+    for (size_t i = 0; i < sizeof(video_layouts) / sizeof(video_layouts[0]); i++)
+        if (!strcmp(name, video_layouts[i].name))
+            return &video_layouts[i];
     assert(!strcmp(name, "BitMap"));
     return missing_layout ? NULL : &bitmap_layout;
 }
@@ -125,7 +137,8 @@ static const struct M68KStructLayout *shadow_find_layout(const char *name)
 static void sync_fields(struct M68KEmuContext *ctx, const struct M68KFieldMap *f,
                         ULONG p, void *native)
 {
-    assert(p && (native == last_alloc || native == &screen));
+    assert(p && (native == last_alloc || native == &screen || native == &video_cm ||
+                 native == &video_vp || native == &video_vpe));
     ++syncs;
     actual_sync_fields(ctx, f, p, native);
 }
@@ -172,6 +185,12 @@ static void record_dos_free(ULONG type,void *object) {++dos_frees;dos_freed_type
 #define AllocDosObject(type,tags) record_dos_alloc((type),(tags))
 #define FreeDosObject(type,object) record_dos_free((type),(object))
 #define THUNK_PTR(n) m68k_to_host_or_shadow(ctx,THUNK_A(n))
+static void rda_free_object(struct M68KEmuContext *ctx, ULONG m)
+{
+    (void)ctx;
+    (void)m;
+    abort();
+}
 #include "dos-objects.inc"
 static void check(int ok,const char *label) {++checks;if(!ok){if(failures<80)printf("FAIL: %s\n",label);++failures;}}
 static void put16(struct M68KEmuContext *ctx,ULONG p,UWORD v) {ctx->mem[p]=(UBYTE)(v>>8);ctx->mem[p+1]=(UBYTE)v;}
@@ -579,6 +598,161 @@ static void test_projection(struct M68KEmuContext *ctx)
  printf("GROUP projection: %u failed\n",failures-before);
 }
 
+/* No program-defined BOOPSI objects in these lists. */
+static IPTR M68KEmu_GuestValue(struct M68KEmuContext *ctx, ULONG v, IPTR d)
+{
+    assert(v < ctx->mem_size && d == (IPTR)m68k_to_host_or_shadow(ctx, v));
+    return d;
+}
+
+static ULONG video_answer(struct ColorMap *cm, struct TagItem *item)
+{
+    switch (item->ti_Tag)
+    {
+    case VTAG_VIEWPORTEXTRA_GET:
+        *item = (struct TagItem){VTAG_VIEWPORTEXTRA_SET, (IPTR)cm->cm_vpe};
+        break;
+    case VTAG_VIEWPORTEXTRA_SET:
+        cm->cm_vpe = (struct ViewPortExtra *)item->ti_Data;
+        break;
+    case VTAG_VPMODEID_GET:
+        *item = (struct TagItem){VTAG_VPMODEID_SET, cm->VPModeID};
+        break;
+    case VTAG_ATTACH_CM_GET:
+        *item = (struct TagItem){VTAG_ATTACH_CM_SET, (IPTR)cm->cm_vp};
+        break;
+    case VTAG_NORMAL_DISP_GET:
+        *item = (struct TagItem){VTAG_NORMAL_DISP_SET, (IPTR)cm->NormalDisplayInfo};
+        break;
+    case VTAG_BATCH_ITEMS_GET:
+        *item = (struct TagItem){VTAG_BATCH_ITEMS_SET, (IPTR)cm->cm_batch_items};
+        break;
+    default:
+        return 1;
+    }
+    return 0;
+}
+
+static ULONG VideoControl(struct ColorMap *cm, struct TagItem *tags)
+{
+    ULONG status = 0;
+
+    assert(cm == &video_cm && tags);
+    for (; tags->ti_Tag != TAG_DONE; tags++)
+        status |= video_answer(cm, tags);
+    return status;
+}
+
+#include "video.inc"
+
+static struct Cpu video_setup(struct M68KEmuContext *ctx)
+{
+    struct Cpu cpu = {0};
+
+    reset(ctx);
+    ctx->bump = M68KEMU_HEAP_BASE;
+    video_vpe = (struct ViewPortExtra){.ViewPort = &video_vp,
+                                       .DisplayClip = {-37, -12, 731, 419}};
+    video_cm = (struct ColorMap){.cm_vpe = &video_vpe, .cm_vp = &video_vp,
+                                 .VPModeID = 0x92345678};
+    cpu.a[0] = shadow_create_by_name(ctx, "ColorMap", &video_cm);
+    cpu.a[1] = 0x8000;
+    return cpu;
+}
+
+static void video_item(struct M68KEmuContext *ctx, ULONG p, Tag tag, ULONG data)
+{
+    put32(ctx, p, tag);
+    put32(ctx, p + 4, data);
+}
+
+static void test_video_clip(struct M68KEmuContext *ctx)
+{
+    struct Cpu cpu = video_setup(ctx);
+    ULONG p = cpu.a[1];
+    const struct Rectangle *clip = &video_vpe.DisplayClip;
+
+    video_item(ctx, p, VTAG_VIEWPORTEXTRA_GET, p + 64);
+    video_item(ctx, p + 8, TAG_DONE, 0);
+    IPTR status = thunk_gfx_VideoControl_m(ctx, &cpu);
+    ULONG m = m68k_read32(ctx, p + 4);
+    check(!status && m68k_read32(ctx, p) == VTAG_VIEWPORTEXTRA_SET &&
+          m68k_in_mem(ctx, m, shadow_find_layout("ViewPortExtra")->m68k_size) &&
+          shadow_lookup(ctx, m) == &video_vpe &&
+          shadow_lookup(ctx, m68k_read32(ctx, m + VPE_ViewPort)) == &video_vp &&
+          (WORD)m68k_read16(ctx, m + VPE_MinX) == clip->MinX &&
+          (WORD)m68k_read16(ctx, m + VPE_MinY) == clip->MinY &&
+          (WORD)m68k_read16(ctx, m + VPE_MaxX) == clip->MaxX &&
+          (WORD)m68k_read16(ctx, m + VPE_MaxY) == clip->MaxY,
+          "ViewPortExtra reply links the ViewPort and preserves signed DisplayClip bounds");
+
+    /* Replay the answer as a SET-only list with a translated input pointer. */
+    UBYTE saved[16];
+    memcpy(saved, ctx->mem + p, sizeof(saved));
+    video_cm.cm_vpe = NULL;
+    status = thunk_gfx_VideoControl_m(ctx, &cpu);
+    check(!status && video_cm.cm_vpe == &video_vpe &&
+          !memcmp(saved, ctx->mem + p, sizeof(saved)),
+          "the returned SET restores the native extra without rewriting the program list");
+}
+
+static void test_video_lists(struct M68KEmuContext *ctx)
+{
+    struct Cpu cpu = video_setup(ctx);
+    ULONG p = cpu.a[1], tail = p + 128;
+    UBYTE saved[32];
+
+    video_item(ctx, p, VTAG_VPMODEID_GET, 0);
+    video_item(ctx, p + 8, TAG_IGNORE, 7);
+    video_item(ctx, p + 16, TAG_SKIP, 1);
+    video_item(ctx, p + 24, VTAG_VPMODEID_GET, 42);
+    video_item(ctx, p + 32, TAG_MORE, tail);
+    video_item(ctx, tail, VTAG_ATTACH_CM_GET, 0);
+    video_item(ctx, tail + 8, TAG_DONE, 0);
+    memcpy(saved, ctx->mem + p + 8, sizeof(saved));
+    IPTR status = thunk_gfx_VideoControl_m(ctx, &cpu);
+    check(!status && m68k_read32(ctx, p) == VTAG_VPMODEID_SET &&
+          m68k_read32(ctx, p + 4) == video_cm.VPModeID,
+          "mode ID is returned intact as a scalar");
+    check(!status && !memcmp(saved, ctx->mem + p + 8, sizeof(saved)) &&
+          m68k_read32(ctx, tail) == VTAG_ATTACH_CM_SET &&
+          shadow_lookup(ctx, m68k_read32(ctx, tail + 4)) == &video_vp,
+          "TAG_MORE reaches the ViewPort reply without changing controls or skipped items");
+
+    video_item(ctx, p, VTAG_DEFSPRITERESN_GET, 17);
+    video_item(ctx, p + 8, VTAG_VIEWPORTEXTRA_GET, 42);
+    video_item(ctx, p + 16, TAG_DONE, 0);
+    video_cm.cm_vpe = NULL;
+    status = thunk_gfx_VideoControl_m(ctx, &cpu);
+    check(status == 1 && m68k_read32(ctx, p) == VTAG_DEFSPRITERESN_GET &&
+          m68k_read32(ctx, p + 4) == 17 &&
+          m68k_read32(ctx, p + 8) == VTAG_VIEWPORTEXTRA_SET && !m68k_read32(ctx, p + 12),
+          "native error preserves the unanswered item and a later NULL answer");
+}
+
+static void test_video_pointers(struct M68KEmuContext *ctx)
+{
+    struct Cpu cpu = video_setup(ctx);
+    ULONG p = cpu.a[1];
+    static struct TagItem batch = {.ti_Tag = TAG_DONE};
+
+    video_cm.NormalDisplayInfo = &video_cm;
+    video_cm.cm_batch_items = &batch;
+    video_item(ctx, p, VTAG_NORMAL_DISP_GET, 0);
+    video_item(ctx, p + 8, VTAG_BATCH_ITEMS_GET, 42);
+    video_item(ctx, p + 16, VTAG_VIEWPORTEXTRA_GET, 42);
+    video_item(ctx, p + 24, TAG_DONE, 0);
+    heap_fail = TRUE;
+    IPTR status = thunk_gfx_VideoControl_m(ctx, &cpu);
+    check(!status && m68k_read32(ctx, p) == VTAG_NORMAL_DISP_SET &&
+          m68k_bptr_in(ctx, m68k_read32(ctx, p + 4)) == (BPTR)video_cm.NormalDisplayInfo,
+          "display info returns a handle usable by GetDisplayInfoData");
+    check(!status && m68k_read32(ctx, p + 8) == VTAG_BATCH_ITEMS_GET &&
+          !m68k_read32(ctx, p + 12) && m68k_read32(ctx, p + 16) == VTAG_VIEWPORTEXTRA_GET &&
+          !m68k_read32(ctx, p + 20),
+          "unsupported list and failed shadow keep GET with zero data");
+}
+
 int main(void) {
  struct M68KEmuContext ctx={0};ctx.mem_size=32u*1024u*1024u;ctx.mem=calloc(1,ctx.mem_size);assert(ctx.mem);
  test_contract(&ctx);
@@ -587,6 +761,9 @@ int main(void) {
  test_failures(&ctx);
  test_lifecycle(&ctx);
  test_projection(&ctx);
+ test_video_clip(&ctx);
+ test_video_lists(&ctx);
+ test_video_pointers(&ctx);
  free(ctx.handles);free(ctx.mem);
  printf("bitmap result: %u checks, %u failed\n",checks,failures);return failures?1:0;
 }

@@ -161,6 +161,7 @@ struct M68KThunkEntry {
 #include "constants.inc"
 #include "iomap.inc"
 
+struct M68KChild;
 struct M68KEmuContext {
     UBYTE *mem;
     ULONG mem_size;
@@ -176,6 +177,7 @@ struct M68KEmuContext {
     UWORD num_shadows;
     BOOL shadow_full_logged;
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children;
 };
 
 struct FakeCpu {
@@ -203,6 +205,14 @@ static BOOL m68k_write_allowed(struct M68KEmuContext *ctx, ULONG addr)
     return TRUE;
 }
 
+static int g_child_hold_clears = 0;
+static ULONG g_child_hold_cleared_mask[2] = { 0, 0 };
+static void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{
+    (void)ctx;
+    g_child_hold_clears++;
+    g_child_hold_cleared_mask[slot / 32] |= 1UL << (slot & 31);
+}
 static BOOL m68k_guest_write_guarded(struct M68KEmuContext *ctx, ULONG addr, ULONG size)
 {
     (void)ctx; (void)addr; (void)size;
@@ -292,11 +302,11 @@ static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
     return 0;
 }
 
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG idx, const char *name,
-                                  UWORD nv, const struct M68KThunkEntry *a, ULONG na,
-                                  const struct M68KThunkEntry *b, ULONG nb)
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
 {
-    (void)ctx; (void)idx; (void)nv; (void)a; (void)na; (void)b; (void)nb;
+    (void)vectors; (void)tab; (void)count;
     return M68KEmu_FindLibBase(ctx, name);
 }
 
@@ -358,6 +368,11 @@ static void m68k_gil_release(struct M68KEmuContext *ctx)
         g_gil_errors++;
     else
         ctx->gil.depth--;
+}
+
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
 }
 static void m68k_gil_obtain(struct M68KEmuContext *ctx)
 {
@@ -484,6 +499,9 @@ static void BeginIO(struct IORequest *io)
         io->io_Unit = &g_unit_real;
         io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
         g_next_begin_quick = FALSE;
+        g_child_hold_clears = 0;
+        g_child_hold_cleared_mask[0] = 0;
+        g_child_hold_cleared_mask[1] = 0;
     }
     else
     {
@@ -593,6 +611,32 @@ static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *
 static const struct M68KThunkEntry dev_std_tab[2] = {{0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_console_tab[3] = {{0, NULL}, {0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_timer_tab[7] = {{0, NULL}};
+
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
+}
+
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
+static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return NULL;
+}
+
+static void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    (void)task;
+    abort();
+}
 
 #include "production.inc"
 
@@ -1013,7 +1057,7 @@ static void peer_evicts_copy(void)
     peer_holder_check_returns();
     call_io(ctx, m68k_SendIO, PEER_ADDR);
     /* Leave room for an erroneous resubmission, or for a rebound address. */
-    io_release(io_find(ctx, 0x3100));
+    io_release(ctx, io_find(ctx, 0x3100));
     m68k_gil_release(ctx);
     g_cur_task = saved;
 }
@@ -1440,10 +1484,43 @@ static void test_private_port_reset_after_relock(void)
     end_case();
 }
 
+static void test_audio_begin_quick_releases_hold(void)
+{
+    static struct M68KEmuContext ctx;
+    static struct Process task;
+
+    setup_ctx(&ctx);
+    setup_task(&task);
+    g_cur_task = &task.pr_Task;
+    ULONG port = make_port(&ctx, 0x1000, 16);
+    CHECK(open_dev(&ctx, 0x2000, port, "audio.device") == 0,
+          "L3c: open audio.device for quick audio_begin");
+    struct M68KIoMap *m = io_find(&ctx, 0x2000);
+    CHECK(m != NULL, "L3c: audio slot found");
+    if (m)
+    {
+        ULONG idx = (ULONG)(m - ctx.ioreqs);
+
+        ctx.held_children = (struct M68KChild *)(IPTR)1;
+        g_child_hold_clears = 0;
+        g_child_hold_cleared_mask[0] = 0;
+        g_child_hold_cleared_mask[1] = 0;
+        m68k_write16(&ctx, 0x2000 + IO_COMMAND, CMD_WRITE);
+        ctx.mem[0x2000 + IO_FLAGS] = IOF_QUICK;
+        g_next_begin_quick = TRUE;
+        call_io(&ctx, do_beginio, 0x2000);
+        CHECK(g_child_hold_clears == 1 &&
+              (g_child_hold_cleared_mask[idx / 32] & (1UL << (idx & 31))) != 0,
+              "L3c: quick audio_begin releases child hold after copy-out");
+    }
+    end_case();
+}
+
 int main(void)
 {
     test_quick_allocate_completion(TRUE, "DoIO");
     test_quick_allocate_completion(FALSE, "quick BeginIO");
+    test_audio_begin_quick_releases_hold();
     test_owner_call_during_holder_check(FALSE);
     test_owner_call_during_holder_check(TRUE);
     for (ULONG depth = 1; depth <= 2; depth++)

@@ -221,6 +221,16 @@ APTR METHOD(HiddLlvmpipe, Hidd_Gallium, CreatePipeScreen)
     return screen;
 }
 
+VOID METHOD(HiddLlvmpipe, Hidd_Gallium, DestroyPipeScreen)
+{
+    struct pipe_screen *screen = msg->screen;
+
+    D(bug("[LLVMPipe] %s(%p)\n", __PRETTY_FUNCTION__, screen));
+
+    if (screen)
+        screen->destroy(screen);
+}
+
 VOID METHOD(HiddLlvmpipe, Hidd_Gallium, DisplayResource)
 {
     struct HiddGalliumLlvmpipeData * HiddLlvmpipe_DATA = OOP_INST_DATA(cl, o);

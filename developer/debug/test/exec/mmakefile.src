@@ -21,6 +21,7 @@ EXECPUBLICFILES :=		\
     enqueue		\
     exceptiontest	\
     exceptiontest2	\
+    ldwrongtype		\
     messagetest		\
     openlib	 	\
     portsend		\

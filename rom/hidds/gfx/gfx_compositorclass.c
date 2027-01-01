@@ -4245,6 +4245,22 @@ VOID Compositor__Hidd_Compositor__BitMapRectChanged(OOP_Class *cl, OOP_Object *o
             if (n && n->hassurfaces)
                 HIDDCompositorQueueDamage(compdata, n, msg->x, msg->y, msg->width, msg->height, &fires);
         }
+        /*
+         * With a screen on a plane graphics.library does not install the
+         * framebuffer into the screen's BitMap (see HIDDCompositorIsActive()),
+         * so rendering goes to the screen's own bitmap. On a display with a
+         * direct framebuffer (Show() returned that, not the bitmap) the
+         * change must be copied there to become visible.
+         */
+        if ((msg->bm == compdata->passthroughbm) && compdata->screenbitmap &&
+            (compdata->screenbitmap != msg->bm))
+        {
+            HIDD_Gfx_CopyBox(compdata->gfx, msg->bm, msg->x, msg->y, compdata->screenbitmap,
+                             msg->x, msg->y, msg->width, msg->height, compdata->gc);
+            HIDD_BM_UpdateRect(compdata->screenbitmap, msg->x, msg->y, msg->width, msg->height);
+            HIDDCompositorUnlockFire(compdata, &fires);
+            return;
+        }
         UNLOCK_COMPOSITOR
         HIDD_BM_UpdateRect(msg->bm, msg->x, msg->y, msg->width, msg->height);
         HIDDCompositorFireHooks(compdata, &fires);

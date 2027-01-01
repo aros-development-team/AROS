@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 /****************************************************************************************/
@@ -794,7 +794,7 @@ static int compress_stored(Bytef *dest, uLongf *destLen, const Bytef *src, uLong
 #endif
 
 static BOOL WriteARGB35(struct IFFHandle *iff, struct NativeIcon *icon,
-                        APTR ARGB, struct IconBase *IconBase)
+                        CONST_APTR ARGB, struct IconBase *IconBase)
 {
     struct ARGB35_Header {
         ULONG ztype;    /* Always 1 */

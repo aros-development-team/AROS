@@ -119,12 +119,12 @@
 .macro restore_context, to_el0
     /*
      * Mask all exceptions for the duration of the restore. Interrupt
-     * handler code may have re-enabled IRQs (a driver calling Enable()
-     * issues a nested SC_STI that clears the I bit in this handler's
-     * saved SPSR), so this sequence can otherwise be interrupted AFTER
-     * spsr_el1/elr_el1 are loaded: the interrupting frame then captures
-     * a PC inside this code with IRQs enabled, and restoring that frame
-     * erets back into the middle of the restore with sp already popped -
+     * handler code may have re-enabled IRQs (KrnSti() in a handler
+     * clears PSTATE.I directly), so this sequence can otherwise be
+     * interrupted AFTER spsr_el1/elr_el1 are loaded: the interrupting
+     * frame then captures a PC inside this code with IRQs enabled, and
+     * restoring that frame erets back into the middle of the restore
+     * with sp already popped -
      * a self-sustaining eret treadmill that marches SP_EL1 upward
      * through memory (observed on real Pi 3B+). The eret installs the
      * target context's own PSTATE, so masking here has no lasting effect.

@@ -44,9 +44,12 @@ def prepare(root, output):
     devices_text = devices.read_text()
 
     const_defs = []
-    for name in ('M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'SIGB_M68KEMU'):
+    for name in ('M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'SIGB_M68KEMU', 'IO_DRAIN_TICKS'):
         value = re.search(rf'^[ \t]*#define[ \t]+{name}[ \t]+([^\n]+)', header_text, re.M).group(1)
         const_defs.append(f'#define {name} {value}\n')
+
+    deadline = re.search(r'^#define EXEC_REMOVE_WAIT_TICKS [^\n]+', header_text, re.M)[0]
+    const_defs.append(deadline + '\n')
 
     start = re.search(r'^#define IO_MSGTYPE\b', devices_text, re.M).start()
     end = devices_text.index('static struct M68KIoMap *io_find')
@@ -62,12 +65,11 @@ def prepare(root, output):
     parts.append('static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];\n')
     parts.append('static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);\n')
     parts.append('static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task);\n')
-    parts.append('static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
     parts.append('BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);\n')
     parts.append('IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);\n')
 
     dev_fns = [
-        'io_find', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
+        'io_find', 'io_slot_done', 'm68k_ioreq_of', 'input_handler_command', 'io_in',
         'audio_mirror_unported_start', 'm68k_ioreq_out', 'm68k_ioreq_getmsg',
         'io_port_task', 'io_reply_port', 'audio_copy_idle', 'io_free_slot',
         'io_open_slot', 'audio_copy_reply_port', 'audio_open_owner',
@@ -75,8 +77,13 @@ def prepare(root, output):
         'audio_copy_done', 'io_refuse_audio', 'io_submit_async',
         'audio_discard_write_msg',
         'audio_write_prepare', 'audio_begin', 'dev_BeginIO', 'dev_AbortIO', 'm68k_OpenDevice',
+        'io_port_wakes_me', 'io_wait_polls', 'io_wait_cancel',
         'io_wait', 'audio_drain', 'io_release', 'm68k_release_audio_copy',
-        'audio_close', 'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO',
+        'audio_close_finish', 'audio_copy_is_bound',
+        'audio_close', 'port_targets_other', 'input_reply_may_be_linked',
+        'io_disarm_reply_ports', 'io_drain_bounded',
+        'io_do_request',
+        'm68k_CloseDevice', 'm68k_DoIO', 'm68k_SendIO',
         'm68k_CheckIO', 'm68k_WaitIO', 'm68k_AbortIO',
     ]
     for fn in dev_fns:

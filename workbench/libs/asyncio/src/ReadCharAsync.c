@@ -12,28 +12,40 @@
         struct Library *, AsyncIOBase, 11, Asyncio)
 
 /*  FUNCTION
+        Reads one byte from the current asynchronous read buffer or,
+        when it is empty, through ReadAsync().
 
     INPUTS
+        file - Valid AsyncFile opened with MODE_READ.
 
     RESULT
+        Byte value from 0 through 255, or -1 if no byte was available
+        or a read failed.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
+        The function may wait for a pending file-handler read. EOF and
+        errors share the -1 return value; inspect the available DOS
+        error state when distinguishing them is required.
 
     SEE ALSO
-
-    INTERNALS
-
-    HISTORY
+        ReadAsync(), PeekAsync(), OpenAsync()
 
 *****************************************************************************/
 {
         AROS_LIBFUNC_INIT
 
 	UBYTE	ch;
+
+	if( !file )
+	{
+		SetIoErr( ERROR_INVALID_LOCK );
+		return( -1 );
+	}
+	if( !file->af_ReadMode )
+	{
+		SetIoErr( ERROR_OBJECT_WRONG_TYPE );
+		return( -1 );
+	}
 
 	if( file->af_BytesLeft )
 	{

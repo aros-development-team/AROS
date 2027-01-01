@@ -26,7 +26,9 @@ FILES := \
     pthreadselftest \
     pthreadspintest \
     pthreadtest \
+    pthreadtimedlocktest \
     simplepng \
+    syncatomics \
     versionlib
 
 UNIXFILES := \

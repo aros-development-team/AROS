@@ -1,5 +1,7 @@
 
 /*
+ * Copyright (C) 2026, The AROS Development Team. All rights reserved.
+ *
  * Helpers that several files use on drawing paths. On m68k these bodies are
  * inlined into enough callers to matter for the 512 KiB ROM bank, so there
  * they are compiled once, out of line, in gfxfuncsupport.c (which defines
@@ -125,8 +127,15 @@ GFX_INLINE_SHARED OOP_Object *GetDriverData(struct RastPort *rp, struct GfxBase 
      * has no counterpart, so leave every bit writable there -- as for the
      * usual 0xFF, which drivers can then recognize as "no mask at all".
      */
-    GC_COLMASK(gc) = (rp->Mask != 0xFF && rp->BitMap &&
-                      rp->BitMap->Depth <= 8) ? rp->Mask : ~0;
+    GC_COLMASK(gc) = ~0;
+    if (rp->Mask != 0xFF && rp->BitMap)
+    {
+        struct BitMap *bm = rp->BitMap;
+        if (!IS_HIDD_BM(bm) ||
+            HIDD_BM_COLMOD(bm) == vHidd_ColorModel_Palette ||
+            HIDD_BM_COLMOD(bm) == vHidd_ColorModel_StaticPalette)
+            GC_COLMASK(gc) = rp->Mask;
+    }
 
     /* Now set GC's DrawMode (effectively ROP) and color expansion (actually transparency) flags */
     if (rp->DrawMode & JAM2)

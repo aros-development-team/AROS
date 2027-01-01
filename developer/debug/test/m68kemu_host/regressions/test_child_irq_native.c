@@ -38,6 +38,19 @@ static void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct 
     for (struct MinNode *link = (list)->mlh_Head; \
          link->mln_Succ && ((entry) = (void *)link); \
          link = link->mln_Succ)
+const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return NULL;
+}
+
+void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    (void)task;
+    assert(0);
+}
+
 #include "wait.inc"
 #undef ForeachNode
 
@@ -66,6 +79,8 @@ static void Disable(void) { assert(0); }
 static void Enable(void) { assert(0); }
 static void Remove(struct Node *node) { assert(0); }
 static void ReplyMsg(struct Message *msg) { assert(0); }
+void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{ (void)ctx; (void)slot; }
 static const struct M68KThunkEntry dev_std_tab[2], dev_console_tab[3], dev_timer_tab[7];
 
 #include "devices.inc"

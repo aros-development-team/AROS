@@ -11,6 +11,7 @@
 /* Manual shadow types used by the Intuition open thunks. */
 #define M68K_SHADOW_WINDOW 1
 #define M68K_SHADOW_SCREEN 5
+#define M68K_SHADOW_LAYER 30
 
 /* Field types */
 enum {

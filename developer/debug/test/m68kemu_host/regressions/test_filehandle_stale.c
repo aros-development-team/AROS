@@ -73,7 +73,7 @@ struct M68KEmuContext {
     ULONG mem_size;
     ULONG pc_ring[512];
     ULONG pc_ring_pos;
-    BOOL trace_calls, trace_end, low_guard, fh_refused_said;
+    BOOL trace_calls, trace_end, low_guard, fh_refused_said, faulted;
     BPTR *handles;
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
@@ -88,6 +88,8 @@ struct M68KEmuContext {
     ULONG file_port, file_token;
 #endif
     UWORD num_shadows;
+    struct Task *emu_task;
+    struct { struct Task *task; } tasks[1];
     struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[2];
     struct Message *wb_startup;
     LONG num_children;
@@ -347,6 +349,12 @@ static BPTR m68k_lock_read(struct M68KEmuContext *ctx, ULONG v, BOOL *ok) { (voi
 static void m68k_lock_read_refused(struct M68KEmuContext *ctx, ULONG v, const char *what) { (void)ctx; (void)v; (void)what; }
 static BPTR DupLock(BPTR lock) { (void)lock; abort(); }
 static void UnLock(BPTR lock) { (void)lock; abort(); }
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
 #include "tasks.inc"
 #include "thunks.inc"
 

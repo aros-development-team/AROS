@@ -4,42 +4,33 @@
     DepthMenu commodity -- shows list of window/screens in popupmenu.
 */
 
-/******************************************************************************
-
+/****** DepthMenu
     NAME
-
-        DepthMenu
+        DepthMenu -- Select a window or screen from a depth menu.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K
+        DepthMenu [CX_PRIORITY <n>]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Shows popup menu with list of screens and windows after user clicks on
-        depth gadget of screen or window.
+        Press and hold the right mouse button over a window or screen depth
+        gadget. Move the pointer to an entry and release the button to bring
+        that window or screen to the front. A selected window is also activated.
+        Release outside the menu to dismiss it without selecting an entry.
+        Use Exchange to enable, disable or remove the commodity.
 
     INPUTS
-
-        CX_PRIORITY  --  The priority of the commodity
-
-    RESULT
+        CX_PRIORITY - Commodity priority (default 0).
+        The Shell also accepts PRI.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
-
-******************************************************************************/
+        The menu holds up to 15 entries; titles are limited to 29 bytes.
+        The screen menu excludes the frontmost screen. Only titled entries
+        are listed. The frontmost screen must be public or the Workbench
+        screen and must have a font.
+*******/
 
 #include <aros/symbolsets.h>
 #include <intuition/intuition.h>

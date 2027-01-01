@@ -10,10 +10,13 @@
 #include <exec/types.h>
 
 struct M68KEmuContext;
+struct RastPort;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+ULONG m68k_method_rp(struct M68KEmuContext *ctx, struct RastPort *rp, ULONG *owned);
 
 /* Moira register access wrappers (defined in m68kemu_moira.cpp) */
 ULONG M68KEmu_GetD(void *cpu, int n);
@@ -57,6 +60,8 @@ extern const struct M68KLibThunkSet m68kemu_rexx_lib;
 /* m68kemu_tags.c */
 ULONG m68k_next_tag(struct M68KEmuContext *ctx, ULONG *state);
 /* m68kemu_tasks.c */
+IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entry, ULONG final);
+BOOL m68k_exec_RemTask(struct M68KEmuContext *ctx, void *cpu, ULONG task);
 IPTR m68k_dos_CreateNewProc(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_dos_CreateProc(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_dos_Cli(struct M68KEmuContext *ctx, void *cpu);

@@ -2,7 +2,7 @@
 include $(SRCDIR)/config/aros.cfg
 
 #MM- workbench-c-m68k : kernel-m680x0
-#MM kernel-m680x0-m68k : includes-asm_h
+#MM kernel-m680x0-m68k : includes-asm_h kernel-m680x0-fpsp040
 
 FILES := init
 AFILES := m68k_060sp
@@ -19,6 +19,41 @@ TARGET_ISA_AFLAGS:=$(ISA_MC68020_FLAGS)
 
 %build_archspecific \
  mainmmake=kernel-m680x0 modname=680x0 maindir=arch/m68k-all/m680x0 arch=m68k \
- asmfiles="$(AFILES)" 
+ asmfiles="$(AFILES)"
+
+# The 68040 package: Motorola's FPSP in fpsp/, converted to gas syntax by
+# asm2gas and linked into one object, which the module links with the other
+# objects of its arch directory.
+FPSP040_FILES := aros bindec binstr bugfix decbin do_func gen_except get_op \
+    kernel_ex res_func round sacos sasin satan satanh scale scosh setox sgetem \
+    sint slog2 slogn smovecr srem_mod ssin ssinh stan stanh sto_res stwotox \
+    tbldo util x_bsun x_fline x_operr x_ovfl x_snan x_store x_unfl x_unimp \
+    x_unsupp
+FPSP040_SRCDIR := $(SRCDIR)/$(CURDIR)/fpsp
+FPSP040_GENDIR := $(GENDIR)/$(CURDIR)/fpsp040
+FPSP040_SFILES := $(addprefix $(FPSP040_GENDIR)/,$(addsuffix .s,$(FPSP040_FILES)))
+FPSP040_OBJS := $(FPSP040_SFILES:.s=.o)
+FPSP040_OBJ := $(GENDIR)/$(CURDIR)/680x0/arch/fpsp040.o
+
+#MM
+kernel-m680x0-fpsp040 : $(FPSP040_OBJ)
+
+$(FPSP040_GENDIR)/fpsp.defs : $(FPSP040_SRCDIR)/fpsp.h $(FPSP040_SRCDIR)/asm2gas
+	$(Q)$(ECHO) "Converting $(notdir $<)..."
+	$(Q)SED="$(strip $(SED))" $(SHELL) $(FPSP040_SRCDIR)/asm2gas $< >$@.tmp && $(MV) $@.tmp $@
+
+$(FPSP040_GENDIR)/%.s : $(FPSP040_SRCDIR)/%.sa $(FPSP040_SRCDIR)/asm2gas
+	$(Q)$(ECHO) "Converting $(notdir $<)..."
+	$(Q)SED="$(strip $(SED))" $(SHELL) $(FPSP040_SRCDIR)/asm2gas $< >$@.tmp && $(MV) $@.tmp $@
+
+$(FPSP040_GENDIR)/%.o : $(FPSP040_GENDIR)/%.s $(FPSP040_GENDIR)/fpsp.defs
+	%assemble_q opt="$(CONFIG_AFLAGS) $(ISA_MC68040_FLAGS) -Wa,-I$(FPSP040_GENDIR)"
+
+$(FPSP040_OBJ) : $(FPSP040_OBJS)
+	$(Q)$(ECHO) "Linking $(notdir $@)..."
+	$(Q)$(TARGET_LD) -r -o $@ $^
+
+%rule_makedirs dirs="$(FPSP040_GENDIR) $(dir $(FPSP040_OBJ))" \
+    setuptarget="$(FPSP040_GENDIR)/fpsp.defs $(FPSP040_SFILES) $(FPSP040_OBJ)"
 
 %common

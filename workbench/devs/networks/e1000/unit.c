@@ -51,21 +51,36 @@
 #include "unit.h"
 #include LC_LIBDEFS_FILE
 
-/*
- * Report incoming events to all hyphotetical event receivers
- */
-VOID ReportEvents(struct e1000Base *e1KBase, struct e1000Unit *unit, ULONG events)
+ULONG ReadCarrier(struct e1000Unit *unit)
+{
+    ULONG status = E1000_READ_REG((struct e1000_hw *)unit->e1ku_Private00, E1000_STATUS);
+
+    return (status & E1000_STATUS_LU) ? S2EVENT_CONNECT : S2EVENT_DISCONNECT;
+}
+
+/* Called with EVENT_QUEUE locked for both queued and immediate replies. */
+VOID RecordEvent(struct e1000Unit *unit, struct IOSana2Req *request, ULONG events)
+{
+    struct Opener *opener = request->ios2_BufferManagement;
+
+    request->ios2_WireError = events;
+    if (opener && (events & (S2EVENT_CONNECT | S2EVENT_DISCONNECT)))
+    {
+        opener->carrier_session = unit->e1ku_carrier_session;
+        opener->last_carrier = events & (S2EVENT_CONNECT | S2EVENT_DISCONNECT);
+    }
+}
+
+static VOID CollectEvents(struct e1000Unit *unit, ULONG events, struct List *matched)
 {
     struct MsgPort *port = unit->e1ku_request_ports[EVENT_QUEUE];
     struct IOSana2Req *request, *tail, *next_request;
-    struct List *list, matched;
+    struct List *list;
 
-    NEWLIST(&matched);
     list = &port->mp_MsgList;
 
     /* Go through list of event listeners. Take the ones waiting for one of
      * these events off the port, and reply them once the port is unlocked */
-    e1000func_lock_port(e1KBase, port);
     next_request = (APTR)list->lh_Head;
     tail = (APTR)&list->lh_Tail;
     while(next_request != tail)
@@ -75,17 +90,52 @@ VOID ReportEvents(struct e1000Base *e1KBase, struct e1000Unit *unit, ULONG event
 
         if((request->ios2_WireError&events) != 0)
         {
-            request->ios2_WireError = events;
+            RecordEvent(unit, request, events);
             Remove((APTR)request);
-            AddTail(&matched, (APTR)request);
+            AddTail(matched, (APTR)request);
         }
     }
-    e1000func_unlock_port(e1KBase, port);
+}
 
-    while ((request = (APTR)RemHead(&matched)) != NULL)
+static VOID ReplyEvents(struct List *matched)
+{
+    struct IOSana2Req *request;
+
+    while ((request = (APTR)RemHead(matched)) != NULL)
         ReplyMsg((APTR)request);
+}
 
-    return;
+VOID ReportEvents(struct e1000Base *e1KBase, struct e1000Unit *unit, ULONG events)
+{
+    struct MsgPort *port = unit->e1ku_request_ports[EVENT_QUEUE];
+    struct List matched;
+
+    NEWLIST(&matched);
+    e1000func_lock_port(e1KBase, port);
+    CollectEvents(unit, events, &matched);
+    e1000func_unlock_port(e1KBase, port);
+    ReplyEvents(&matched);
+}
+
+static VOID LinkChange(struct e1000Unit *unit)
+{
+    struct MsgPort *port = unit->e1ku_request_ports[EVENT_QUEUE];
+    struct List matched;
+
+    NEWLIST(&matched);
+    e1000func_lock_port(unit->e1ku_device, port);
+    if (unit->e1ku_ifflags & IFF_UP)
+    {
+        ULONG carrier = ReadCarrier(unit);
+
+        if (carrier != unit->e1ku_carrier)
+        {
+            unit->e1ku_carrier = carrier;
+            CollectEvents(unit, carrier, &matched);
+        }
+    }
+    e1000func_unlock_port(unit->e1ku_device, port);
+    ReplyEvents(&matched);
 }
 
 struct TypeStats *FindTypeStats(struct e1000Base *e1KBase, struct e1000Unit *unit, 
@@ -370,6 +420,9 @@ AROS_INTH1(e1000func_IntHandler,struct e1000Unit *,unit)
         D(bug("Skipping\n"));
         return FALSE;  /* Not our interrupt */
     }
+
+    if (icr & E1000_ICR_LSC)
+        LinkChange(unit);
 
     D(bug("Processing ..\n"));
     E1000_WRITE_REG((struct e1000_hw *)unit->e1ku_Private00, E1000_IMC, ~0);

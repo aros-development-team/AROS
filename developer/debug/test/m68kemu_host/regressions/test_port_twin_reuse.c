@@ -106,6 +106,7 @@ struct IOAudio
 
 #include "constants.inc"
 #include "iomap.inc"
+#include "runner.inc"
 
 struct M68KHeapRegion
 {
@@ -120,6 +121,9 @@ struct M68KEmuContext
     ULONG heap_start, heap_end;
     struct M68KHeapRegion rgn[2];
     BOOL low_guard, trace_calls, shadow_full_logged;
+    BOOL faulted;
+    struct M68KExecTask *detached;
+    LONG forbid, disable;
     UWORD num_gobjs;
     char program_name[64];
     struct M68KIoMap ioreqs[M68KEMU_MAX_IOREQS];
@@ -131,7 +135,7 @@ struct M68KEmuContext
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
-        UBYTE streams_valid;
+        UBYTE streams_valid, exec_task;
         BPTR stream_native[3];
         ULONG stream_handle[3];
     } shadow_map[M68KEMU_MAX_SHADOWS];
@@ -153,7 +157,14 @@ static ULONG total_dead_signals;
 
 /* Delayed completion hook used by io_wait() test. */
 static struct IORequest *delayed_io;
+static BOOL waiter_removed;
 static unsigned delay_ticks_left, delay_calls, waitio_blocked_on_disarmed;
+static unsigned delay_invocations;
+static unsigned gil_releases, gil_obtains, io_aborts, io_collections, detach_tick;
+static BOOL returned_pending;
+static BOOL reply_on_bound_obtain, in_remover, block_native_abort;
+static unsigned abort_ticks;
+static struct M68KExecTask *poll_runner;
 
 static void bug(const char *fmt, ...) { (void)fmt; }
 static void m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...)
@@ -173,6 +184,18 @@ static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *ctx, ULONG start, U
     (void)ctx;
     (void)start;
     (void)end;
+}
+static void m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size)
+{
+    (void)ctx;
+    (void)blk;
+    (void)addr;
+    (void)size;
+}
+static void m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk)
+{
+    (void)ctx;
+    (void)blk;
 }
 
 static void NEWLIST(struct List *list)
@@ -347,13 +370,117 @@ static struct IORequest *CheckIO(struct IORequest *io)
 }
 
 /* io_submit_map() can wait for another task's mark on an audio copy */
-static void m68k_gil_release(struct M68KEmuContext *ctx) { (void)ctx; }
-static void m68k_gil_obtain(struct M68KEmuContext *ctx) { (void)ctx; }
+static void m68k_gil_release(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    gil_releases++;
+    if (poll_runner && !in_remover)
+        poll_runner->removal_safe = FALSE;
+}
+
+static void m68k_gil_obtain(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    gil_obtains++;
+    if (poll_runner && !in_remover)
+        poll_runner->removal_safe = TRUE;
+    if (reply_on_bound_obtain && delay_calls == EXEC_REMOVE_WAIT_TICKS + 1)
+    {
+        reply_on_bound_obtain = FALSE;
+        ReplyMsg(&delayed_io->io_Message);
+    }
+}
+
+static void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+    if (poll_runner && !in_remover)
+        poll_runner->removal_safe = TRUE;
+}
+
+static struct M68KExecTask *exec_task_record(struct M68KEmuContext *ctx, struct Task *task)
+{
+    if (!poll_runner || poll_runner->ctx != ctx || task != current_task)
+        abort();
+    return poll_runner;
+}
+
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
+}
+
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return !in_remover && waiter_removed;
+}
+
+static BOOL exec_task_waiting_for_gil(struct M68KEmuContext *ctx, struct Task *task)
+{
+    (void)ctx;
+    (void)task;
+    return FALSE;  /* the runner is still inside the native call */
+}
+
+static BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    abort();  /* the remover has no saved nesting or active engine */
+}
+
+static void m68k_nest_counts(struct M68KEmuContext *ctx) { (void)ctx; }
+static void Delay(ULONG ticks);
+#include "removal.inc"
+
+/* Resume the remover while the poller still owns the native request. */
+static void resume_remover(void)
+{
+    struct M68KEmuContext *ctx = poll_runner->ctx;
+
+    in_remover = TRUE;
+    exec_task_wait_removal(ctx, poll_runner, current_task);
+    in_remover = FALSE;
+    returned_pending = !ctx->faulted && ctx->detached == poll_runner &&
+        !ctx->num_shadows && !poll_runner->task && !poll_runner->done && !poll_runner->removers &&
+        ctx->ioreqs[0].waiting && ctx->ioreqs[0].pending && ctx->ioreqs[0].queued &&
+        !CheckIO(delayed_io) && !io_collections;
+    detach_tick = delay_calls;
+}
+
+static void AbortIO(struct IORequest *io)
+{
+    if (!CheckIO(io))
+    {
+        io_aborts++;
+        io->io_Error = IOERR_ABORTED;
+        if (block_native_abort)
+        {
+            resume_remover();
+            ReplyMsg(&io->io_Message);
+        }
+    }
+}
 
 static void Delay(ULONG ticks)
 {
-    (void)ticks;
+    if (++delay_invocations > 4u * EXEC_REMOVE_WAIT_TICKS)
+    {
+        fputs("FAIL: port-twin fixture exceeded its Delay budget\n", stderr);
+        abort();
+    }
+    if (in_remover)
+    {
+        abort_ticks += ticks;
+        return;
+    }
+    if (poll_runner && poll_runner->ctx->detached && !detach_tick)
+        resume_remover();
     delay_calls++;
+    if (poll_runner)
+        poll_runner->stopped = waiter_removed = TRUE;
     if (delayed_io && delay_ticks_left > 0)
     {
         delay_ticks_left--;
@@ -376,7 +503,10 @@ static BYTE WaitIO(struct IORequest *io)
         return io->io_Error;
     }
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG && io->io_Message.mn_Node.ln_Succ)
+    {
         Remove(&io->io_Message.mn_Node);
+        io_collections++;
+    }
     return io->io_Error;
 }
 
@@ -412,6 +542,11 @@ static struct M68KIoMap *io_free_slot(struct M68KEmuContext *c)
     (void)c;
     abort();
 }
+static void io_slot_done(struct M68KEmuContext *c, struct M68KIoMap *m)
+{
+    (void)c;
+    (void)m;
+}
 
 static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
 {
@@ -421,6 +556,34 @@ static inline void m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, U
 }
 
 #include "accessors.inc"
+static const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return &waiter_removed;
+}
+
+static ULONG M68KEmu_GetA(void *cpu, unsigned reg)
+{
+    if (reg != 1)
+        abort();
+    return *(const ULONG *)cpu;
+}
+
+static BOOL input_handler_command(const struct M68KIoMap *m)
+{
+    if (m->kind == DEV_INPUT)
+        abort();
+    return FALSE;
+}
+
+static void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
+{
+    const struct IORequest *io = native;
+
+    ctx->mem[ctx->ioreqs[0].m68k + IO_ERROR] = (UBYTE)io->io_Error;
+    ctx->mem[ctx->ioreqs[0].m68k + IO_FLAGS] = io->io_Flags;
+}
+
 #include "production.inc"
 
 #ifndef HAVE_PORT_TWINS_CLEANUP
@@ -481,7 +644,14 @@ static void reset_fixture(void)
     delayed_io = NULL;
     delay_ticks_left = 0;
     delay_calls = 0;
+    delay_invocations = 0;
     waitio_blocked_on_disarmed = 0;
+    waiter_removed = FALSE;
+    gil_releases = gil_obtains = io_aborts = io_collections = detach_tick = 0;
+    returned_pending = FALSE;
+    reply_on_bound_obtain = in_remover = block_native_abort = FALSE;
+    abort_ticks = 0;
+    poll_runner = NULL;
 }
 
 static void init_guest_port(ULONG addr, UBYTE sigbit)
@@ -672,7 +842,7 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delayed_io = &io2;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&map2) == 0, "io_wait completes on a disarmed port twin");
+    CHECK(io_wait(&ctx, &map2) == 0, "io_wait completes on a disarmed port twin");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) until the reply arrived");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on a PA_IGNORE port");
     CHECK(task1.dead_signals == 0 && task2.sigs == 0,
@@ -689,8 +859,67 @@ static void test_inflight_reply_and_iowait_on_disarmed_twin(void)
     delayed_io = &io2;
     delay_ticks_left = 2;
     delay_calls = 0;
-    CHECK(io_wait(&map2) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
+    gil_releases = gil_obtains = 0;
+    CHECK(io_wait(&ctx, &map2) == 0 && delay_calls == 2 && waitio_blocked_on_disarmed == 0,
           "io_wait polls a PA_IGNORE port whose other flag bits are set");
+    CHECK(gil_releases == 1 && gil_obtains == 1,
+          "a live poll releases the program lock once through reply collection");
+}
+
+enum PollReply { REPLY_SOON, REPLY_AT_BOUND, REPLY_LATE, BLOCK_ABORT };
+
+static void test_stopped_poll_thunk(enum PollReply reply)
+{
+    struct Task task = { "poller", TRUE, 0, 0 };
+
+    reset_fixture();
+    current_task = &task;
+    struct MsgPort *port = CreateMsgPort();
+    if (!port)
+        abort();
+    io_port_task(port, NULL);
+    struct IORequest io = {
+        .io_Message = { .mn_Node = { .ln_Type = NT_MESSAGE }, .mn_ReplyPort = port },
+    };
+    ULONG addr = M68KEmu_HeapAlloc(&ctx, IO_LENGTH + 4, MEMF_CLEAR);
+    ULONG task_addr = M68KEmu_HeapAlloc(&ctx, M68K_SIZEOF_TASK, MEMF_CLEAR);
+    struct M68KExecTask run = { .ctx = &ctx, .task = task_addr, .entered = TRUE };
+    shadow_register(&ctx, task_addr, &task, 0);
+    ctx.shadow_map[0].exec_task = TRUE;
+    ctx.ioreqs[0] = (struct M68KIoMap){
+        .m68k = addr, .native = &io, .pending = TRUE, .queued = TRUE, .kind = DEV_TIMER,
+    };
+    ctx.mem[addr + IO_ERROR] = 0x5A;
+    ctx.mem[addr + IO_FLAGS] = 0xA5;
+    delayed_io = &io;
+    poll_runner = &run;
+    block_native_abort = reply == BLOCK_ABORT;
+    reply_on_bound_obtain = reply == REPLY_AT_BOUND;
+    if (reply == REPLY_SOON)
+        delay_ticks_left = 3;
+    if (reply == REPLY_LATE)
+        delay_ticks_left = EXEC_REMOVE_WAIT_TICKS + 2;
+
+    const IPTR err = m68k_WaitIO(&ctx, &addr);
+    CHECK(err == (IPTR)(LONG)IOERR_ABORTED && io_aborts == 1 && io_collections == 1 &&
+          IsListEmpty(&port->mp_MsgList) && !ctx.ioreqs[0].pending &&
+          io.io_Message.mn_Node.ln_Type == NT_FREEMSG &&
+          ctx.mem[addr + IO_ERROR] == 0x5A && ctx.mem[addr + IO_FLAGS] == 0xA5 &&
+          !ctx.faulted && !ctx.ioreqs[0].waiting && !ctx.ioreqs[0].queued,
+          "a stopped poller aborts unit-zero timer I/O and collects once without copy-out");
+    if (reply == BLOCK_ABORT)
+        CHECK(returned_pending && abort_ticks == EXEC_REMOVE_WAIT_TICKS && delay_calls == 1,
+              "the remover returns while the stopped poller's native abort is blocked");
+    else if (reply == REPLY_LATE)
+        CHECK(returned_pending && detach_tick == EXEC_REMOVE_WAIT_TICKS + 1 &&
+              delay_calls > detach_tick && !abort_ticks,
+              "the remover returns at the poll bound before the late reply is collected");
+    else
+        CHECK(!ctx.detached && shadow_lookup(&ctx, task_addr) == &task &&
+              delay_calls == ((reply == REPLY_SOON) ? 3 : EXEC_REMOVE_WAIT_TICKS + 1),
+              "a reply within the bound or at the locked sample avoids detachment");
+    poll_runner = ctx.detached = NULL;
+    FreeVec(port);
 }
 
 /* -- Test 4: Adjacent blocks, bogus frees and non-twin shadows stay untouched -- */
@@ -794,7 +1023,7 @@ static void test_iowait_other_task_on_armed_port(void)
     delayed_io = &io;
     delay_ticks_left = 2;
 
-    CHECK(io_wait(&map) == 0, "io_wait from another task completes cleanly");
+    CHECK(io_wait(&ctx, &map) == 0, "io_wait from another task completes cleanly");
     CHECK(delay_calls == 2, "io_wait polled Delay(1) while waiting on another task's port");
     CHECK(waitio_blocked_on_disarmed == 0, "WaitIO never blocked on another task's port");
     CHECK(owner.sigs == (1UL << 21), "reply on armed port still signalled its owning task");
@@ -1188,6 +1417,10 @@ int main(void)
     test_reused_port_wakes_second_task();
     test_stack_embedded_ports_reused();
     test_inflight_reply_and_iowait_on_disarmed_twin();
+    test_stopped_poll_thunk(REPLY_SOON);
+    test_stopped_poll_thunk(REPLY_AT_BOUND);
+    test_stopped_poll_thunk(REPLY_LATE);
+    test_stopped_poll_thunk(BLOCK_ABORT);
     test_scope_and_non_twin_shadows_untouched();
     test_iowait_other_task_on_armed_port();
     test_retired_twins_context_cleanup();

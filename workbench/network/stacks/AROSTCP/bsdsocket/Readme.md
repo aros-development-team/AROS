@@ -145,7 +145,9 @@ has the full description):
 - **The mbuf pool's lock** (`MBUF_LOCK()`, `mb_semaphore`) guards the free lists, the clusters'
   reference counts and the pool's statistics, so that allocating or freeing an mbuf needs no
   `spl`. `m_reclaim()`, which asks the protocols to drain, takes `spl` only if it can have it
-  without waiting (`spl_attempt()`): its caller may hold a socket buffer's lock.
+  without waiting (`spl_attempt()`): its caller may hold a socket buffer's lock. It runs when
+  mbufs run out (`m_retry()`) and, at the next slow timeout, after clusters did (`m_clalloc()`,
+  which holds the pool's lock); TCP's drain gives back the reassembly queues (`tcp_drain()`).
 
 exec grants a shared request whenever a semaphore is held shared, whoever waits for it alone.
 `syscall_semaphore` and `api_semaphore` therefore each have a gate (`syscall_gate`, `api_gate`)
@@ -415,7 +417,11 @@ Segments that arrive out of order wait on the reassembly queue (`tcp_reass()`), 
 socket buffer: up to a receive buffer's worth of full-sized segments, at least 100, a window the
 peer may send - counted in segments of at least the default MSS (`tcp_mssdflt`), so that a peer that
 offers a tiny MSS cannot have thousands queued, each holding a 2 KB cluster. The segment at `rcv_nxt` is always taken, as in FreeBSD: refused once the queue was
-full, it left the queue never to drain and the connection stalled for good.
+full, it left the queue never to drain and the connection stalled for good. All the queues
+together hold at most a sixteenth of the clusters the pool may have (FreeBSD's
+`net.inet.tcp.reass.maxsegments`, `nmbclusters / 16`), with one entry kept for a segment at
+`rcv_nxt`: many connections with a hole each would otherwise hold the whole pool between them, the
+interfaces' receive buffers included.
 
 Without SACK, loss recovery is NewReno (RFC 6582). A partial ACK in fast recovery resends the
 first unacknowledged segment with `cwnd` covering the bytes it acknowledges plus that segment
@@ -487,7 +493,11 @@ one that only receives would otherwise have none. `tcp_xmit_timer()` keeps SRTT 
 as RFC 6298 section 2 and FreeBSD do (scaled by 32 and 16), and the RTO is `SRTT + max(G, 4 *
 RTTVAR)`, G the fast tick, between `net.inet.tcp.rexmit_min` (200 ms; RFC 6298 section 2.4 says it
 SHOULD be 1 s, FreeBSD and Linux use about 200 ms, and so does this stack) and 64 s, doubled on
-each timeout. Before the first sample it is `net.inet.tcp.rttdflt`, 1 s (section 2.1; 4.4BSD had
+each timeout. The minimum is applied before the backoff multiplier. When the measured RTO is
+at the minimum, the backoff factors total 511, with each interval capped at 64 s. At the default
+200 ms minimum, this allows about 102 s, in line with the 100 s recommended by RFC 1122
+section 4.2.3.5. Lowering the minimum shortens this lifetime: at 100 ms it is about 51 s.
+`cunit-net-rtobackoff` checks that data still arrives after 32 s without a path. Before the first sample it is `net.inet.tcp.rttdflt`, 1 s (section 2.1; 4.4BSD had
 6 s), and 3 s once a connection is established with no sample after its SYN or SYN-ACK was
 retransmitted (section 5.7); the SYN cache resends a SYN-ACK after 1, 2, 4 and 8 s. The
 retransmission timer is a deadline (`t_rexmt_at`, also the loss probe's): a timer.device request
@@ -1175,7 +1185,13 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   the mbuf cap is grown for the MTU (§3.3). Transmit is **decoupled** from the caller: instead of
   issuing a SANA-II write inline, `sana_output` enqueues the packet on `if_snd` and `sana_start`
   feeds queued packets into the pool of write requests as earlier ones complete, so a burst of sends
-  cannot drain the request or cluster pool and wedge the interface. `sana2arp.c` implements IPv4
+  cannot drain the request or cluster pool and wedge the interface. Receive keeps its requests
+  through a memory shortage: a read that comes back when no new buffer can be had gives the packet's
+  own buffer back to the driver and drops the packet (`if_iqdrops`), as a BSD driver recycles a
+  receive buffer rather than lose the slot, and a request that still cannot be sent is sent again
+  from the interface's watchdog every second (`if_slowtimo()`), as OpenBSD's `rx_refill` does. An
+  interface that lost its reads would otherwise stay deaf, even to the packets that would end the
+  shortage. `sana2arp.c` implements IPv4
   ARP with a **per-interface** ARP table (each `sana_softc` has its own `ss_arp_table` under
   `ARPTAB_LOCK`). While an address is resolved, up to `ARP_MAXHOLD` (16) packets are queued on its
   entry (`at_hold`, chained through `m_nextpkt`, oldest dropped first) and all are sent when the reply
@@ -1229,18 +1245,34 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   coming back starts autoip again (`ss_autoip.wanted`). With two interfaces on `IP=AUTO` each gets
   its address, probed, but the routing table holds 169.254/16 once: link-local peers are reached by
   the interface that has the route (RFC 3927 section 3.2), as IPv6's `fe80::/64` before scopes.
+- **Two interfaces on one network** (a cable and a wireless link to the same LAN, or two links on
+  169.254/16) share one connected route (`netinet/in.c`). The first address on the prefix installs
+  it; an address of another interface on the same prefix and mask is configured without a route of
+  its own, and adding it succeeds rather than failing with `EEXIST` (`in_prefixowner()`). When the
+  address that holds the route is removed (`SIOCDIFADDR`: the lease ends, the link goes, or by hand)
+  or moves to another prefix or mask, the route passes to another ready address on the prefix of an
+  interface that is up (`in_adoptprefix()`, as FreeBSD's `in_scrubprefix()`); an address still
+  being probed (see conflict detection above) takes it once its probes end
+  (`in_prefix_address_ready()`). Setting an address again on the same prefix, as `dhclient` does on
+  each renewal, leaves the route where it is, so it does not move between the interfaces. Once moved,
+  the route stays: the first interface getting its address back does not take it back, as there are
+  no route metrics to prefer one interface over the other.
 - **Tunnel pseudo-interface.** `if_stf.c` provides a deviceless 6in4 (SIT) interface that
   encapsulates IPv6 in IPv4 (protocol 41) over the existing IPv4 stack — no SANA-II device is bound.
   See §6.5.
 - **Interface bring-up is resilient.** An interface whose SANA-II device fails to open no longer
   brings the whole stack down: with the `DEFER` keyword the open is retried in the background;
-  otherwise a requester offers retry / skip / shutdown. On a wireless link the stack requests
-  `S2EVENT_DISCONNECT` and, when the link drops, tears down the addresses and routes that belonged to
-  the old network; `sana_unrun` aborts the parked `S2_ONEVENT` before waiting on it, so another
-  opener keeping the device online can no longer hang shutdown. When the driver has no more events
-  for it - it does not do `S2_ONEVENT`, or the link went offline - `sana_connect` frees the request
-  there and then: `sana_poll()` has taken it off the port, and a later `WaitIO()` on it would
-  `Remove()` it from the port again, through stale links.
+  otherwise a requester offers retry / skip / shutdown. Once an interface is online
+  (`sana_restore()`) the stack requests `S2EVENT_CONNECT`, `S2EVENT_DISCONNECT` and
+  `S2EVENT_OFFLINE` and, when the link drops, tears down the addresses and routes that belonged to
+  the old network. It asks only then because a driver answers `S2EVENT_OFFLINE` at once while the
+  unit is offline (SANA-II `S2_ONEVENT`). `sana_unrun` aborts the parked `S2_ONEVENT` before waiting
+  on it, so another opener keeping the device online can no longer hang shutdown. When the driver
+  has no more events for it - it does not do `S2_ONEVENT`, or the link went offline - `sana_connect`
+  frees the request there and then: `sana_poll()` has taken it off the port, and a later `WaitIO()`
+  on it would `Remove()` it from the port again, through stale links. The request is made again
+  when the interface is next online; one the driver answered "offline" just before, still waiting
+  on the port when the interface is put down and up again, is taken back and sent again.
 - **DHCP across several interfaces.** The DHCP client (`kern/amiga_dhcp.c` launching `dhclient`) runs
   one socket per interface, each bound to its link, so a second interface (e.g. a Bluetooth PAN
   alongside ethernet) also gets an address; the default route, name servers and search domain follow
@@ -1371,6 +1403,12 @@ suppressed. `netinet/in_var.h` follows this pattern to carry the IPv4 multicast 
 - **cunit socket tests:** `developer/debug/test/net/socket/` (`socktest.h` helpers;
   `cunit-net-{socket,tcp,udp,inet6}.c`; `tapecho.c` echo server; `v6diag.c` diagnostic). Build with
   `make test-socket-cunit` (the non-cunit `test-socket` builds only `v6diag`/`tapecho`).
+- **Skipped tests:** CUnit has no line in its log for a test left out, so the test prints one,
+  `SKIP <test>: <reason>`, or `SKIP part of <test>: <reason>` when some of it was done; look for
+  them (`^SKIP `) before calling a run complete. In a test function use `ST_SKIP("reason")` or
+  `ST_SKIP_PART("reason")`, then clean up and return; `st_add_test()` and `st_skip_program()` say
+  it for what needs a missing address family. Never a bare `return` or `CU_PASS("skipping")`. Skip
+  only for what the machine or its set-up lacks; what the stack has to do is asserted.
 - **Hosted run:** the AROSTCP daemon must be running (it provides `bsdsocket.library` and
   auto-configures `lo0`/`127.0.0.1`/`::1`). Install a focused `S/User-Startup` that `Run`s
   `SYS:System/Network/AROSTCP/C/AROSTCP`, `WaitForPort AROSTCP`, runs the test, then `Shutdown`;

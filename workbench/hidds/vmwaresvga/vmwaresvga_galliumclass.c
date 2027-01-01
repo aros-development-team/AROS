@@ -1,5 +1,5 @@
 /*
-    Copyright 2015-2026, The AROS Development Team. All rights reserved.
+    Copyright 2015-2027, The AROS Development Team. All rights reserved.
 
     Desc: The 3D side: Mesa's svga gallium driver over its stock drm
           winsys, which talks to the in-process vmwgfx driver through the
@@ -100,7 +100,7 @@ APTR METHOD(GalliumVMWareSVGA, Hidd_Gallium, CreatePipeScreen)
     if (data->screen)
         return data->screen;
 
-    data->fd = drmOpen(NULL, NULL);
+    data->fd = drmOpen("vmwgfx", NULL);
     if (data->fd < 0)
     {
         bug("[VMWareSVGA:Gallium] %s: no drm file (%d)\n", __func__, data->fd);

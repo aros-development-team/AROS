@@ -48,6 +48,26 @@ static void mtimecmp_set(uint64_t when)
     cmp[0] = (uint32_t)when;
 }
 
+#ifdef MMODE_MTIME
+/*
+ * The 64-bit mtime, riscv-native's RVI_ReadTime on a platform with no
+ * time CSR (Hazard3). The two halves are read separately, so
+ * retry if the high half moved in between.
+ */
+UQUAD krnMTimeRead(void)
+{
+    volatile uint32_t *mt = (volatile uint32_t *)MMODE_MTIME;
+    uint32_t hi, lo;
+
+    do
+    {
+        hi = mt[1];
+        lo = mt[0];
+    } while (hi != mt[1]);
+    return ((UQUAD)hi << 32) | lo;
+}
+#endif
+
 void krnTimerInit(uint32_t timebase_hz, uint32_t tick_hz)
 {
     __timebase_freq = timebase_hz;

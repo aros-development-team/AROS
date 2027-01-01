@@ -95,10 +95,12 @@ static UWORD LinToLog(ULONG vol)
     return 0x1f;
 }
 
+/* LinToLog()'s inverse: step 0 is full volume, 0x20 silence */
 static ULONG LogToLin(UWORD i)
 {
-    if(i > 31) return 0x10000;
-    return table_5bit[i];
+    if(i == 0) return 0x10000;
+    if(i > 0x20) i = 0x20;
+    return table_5bit[i - 1];
 }
 
 /******************************************************************************
@@ -482,16 +484,25 @@ _AHIsub_HardwareControl(ULONG                   attribute,
          */
         /* if (AlsaBase->al_MixerElem)
         {
-            LONG val = (0x20 - LinToLog(argument)) * AlsaBase->al_MaxVolume / 0x20;
+            LONG val = AlsaBase->al_MinVolume + (0x20 - LinToLog(argument)) *
+                       (AlsaBase->al_MaxVolume - AlsaBase->al_MinVolume) / 0x20;
             ALSA_MixerSetVolume(AlsaBase->al_MixerElem, (LONG)val);
         } */
 
         return TRUE;
 
     case AHIC_OutputVolume_Query:
-        if(AlsaBase->al_MixerElem) {
+        if(AlsaBase->al_MixerElem && AlsaBase->al_MaxVolume > AlsaBase->al_MinVolume) {
             LONG val = ALSA_MixerGetVolume(AlsaBase->al_MixerElem);
-            val = val * 0x20 / AlsaBase->al_MaxVolume;
+
+            /* the mixer's range need not start at 0 */
+            if(val < AlsaBase->al_MinVolume) {
+                val = AlsaBase->al_MinVolume;
+            } else if(val > AlsaBase->al_MaxVolume) {
+                val = AlsaBase->al_MaxVolume;
+            }
+            val = (val - AlsaBase->al_MinVolume) * 0x20 /
+                  (AlsaBase->al_MaxVolume - AlsaBase->al_MinVolume);
             return LogToLin(0x20 - val);
         }
 

@@ -11,8 +11,8 @@ and `INTERNALS.md` describe it.
 
 The header `m68kemu_engine.h` beside this file declares every name used
 here. The host is `m68kemu.library`; an engine is a separate, optional
-library. The interpreter (Moira) stays the default, and `RunHunk`/`RunFile`
-keep their LVOs, arguments and results.
+library. The interpreter (Moira) stays the default when `M68KEMU_CPU` is
+unset, and `RunHunk`/`RunFile` keep their LVOs, arguments and results.
 
 ## 1. Design in one paragraph
 
@@ -800,19 +800,33 @@ calls it after it writes guest code once a CPU of the domain exists: its
 loaders (`M68KEmu_LoadHunks`, `M68KEmu_LoadHunksFromMemory`,
 `M68KEmu_LoadM68KLibrary`), `CacheClearU`, `CacheClearE` with
 `CACRF_ClearI`, a `CacheControl` change of the instruction cache bits, and
-any stub it writes after the first `cpu_create`. Guest stores into code
-already translated, without one of those calls, are not detected in version
-1.0: the instruction cache behaves as enabled. A program that disables it
-and relies on fresh stores is outside version 1.0. So a program that
-changes its own code and does not flush the cache, as some programs
-written for the 68000 do, works on the interpreter only.
+any stub it writes after the first `cpu_create`.
+
+`m68kjit` advances the generation on each accepted `run()`, nonempty
+`invalidate`, host memory callback and store to a translated word. On a
+block's first lookup in a new generation it compares all saved bytes,
+including extension words, and translates again if they differ. This
+covers program stores without a cache call and native or interpreter
+writes between runs.
+
+A store to a translated word ends the block after the whole instruction,
+including any remaining stores, register updates and condition codes.
+With budget left and no host stop, the engine looks up the continuation
+PC in the new generation. For a call this is the call target. A changed
+instruction later in the block therefore takes effect on the same pass.
+Even a decoded A-line or fault at the continuation must be checked again.
 
 ## 9. Teardown order
 
 For one program run:
 
-1. A child task's CPU is destroyed when its code has returned, before the
-   task releases the program lock and leaves (`child_entry`).
+1. A child or AddTask runner's CPU is destroyed when its code has returned
+   or stopped, before the runner drops its task state and leaves
+   (`child_entry`, `exec_task_entry`). If another engine call is active,
+   the Moira wrapper is destroyed then and its backend CPU is put on
+   `eng_retired` for destruction at `engLeave()`. If `RemTask()` returns
+   while the stopped runner is in native I/O, its CPU and task state
+   stay alive until the call unwinds.
 2. A task's nested CPUs are destroyed when the task is done with the
    program (`m68k_ts_drop`, `M68KEmu_FreeNestCpus`).
 3. The root CPU is destroyed after its last run, before `m68k_ts_drop` of
@@ -824,7 +838,8 @@ For one program run:
    release calls `M68KEmu_DestroyContext`, which already frees every CPU and
    task state left: those CPUs are destroyed first, then `domain_destroy`
    is called and must return `M68KENG_OK`.
-5. The host frees guest memory after that, in the same function.
+5. The host frees the program's memory after engine cleanup only if neither
+   the engine nor a device request still holds the arena.
 6. The host closes the engine library after `domain_destroy` and after it
    drops its pointer to the ops table.
 
@@ -863,12 +878,17 @@ present and imports an all-zero register bank and controls.
   engine.
 - The instruction a run stopped at without executing it is one step of the
   interpreter. An A-line opcode is a library call through the existing
-  dispatcher, with its exception frame and its RTE. Except for the FPU exits
+  dispatcher, with its exception frame and its RTE. An A-line word the
+  dispatcher does not claim takes vector 10 with the opcode PC stacked; an
+  empty slot or the startup RTE leads to the fault stub. Except for the FPU exits
   below, `STOP_EXCEPTION`, `STOP_UNSUPPORTED` and `STOP_PC_OUTSIDE` are
   handled the same way: the interpreter does what it does without an engine,
   which for an odd PC is to execute from it, not to raise vector 3. So
-  `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16 and the
+  `Supervisor()`, ordinary RTE, MOVEC, CINV, CPUSH, MOVE16, PFLUSH, PTEST and the
   vertical blank and CIA interrupts are the interpreter's code, unchanged.
+  Both paths use the same 50 Hz vertical blank boundaries. A late clock
+  poll latches one request and skips any missed periods without shifting
+  the next boundary.
 - With the FPU profile, a `STOP_EXCEPTION` with vector 11 for a coprocessor
   1 opcode is an instruction the engine declined, and goes to the
   interpreter like any other. With vector 7 or 48 to 54 it is not given to
@@ -887,12 +907,17 @@ present and imports an all-zero register bank and controls.
   frame on the supervisor stack and the PC from the existing
   `vectorSlot()` lookup. An unset vector reaches the host's fault stub,
   where vectors 7 and 48 to 54 can enter the running task's `tc_TrapCode`.
+  `AddTask()` fills a zero `tc_TrapCode` from the current 68k ExecBase
+  `TaskTrapCode` and preserves any nonzero value. Dispatch checks the
+  address before using it.
   With the default task handler, dispatch reports the original exception
   before the stub executes, with the CPU frame already on the stack.
   For this fallback the host checks stack room for the delivered frame
   format, the vector longword and an immediate chain to the saved fault stub.
-  An odd handler address stops the program as a fault. A pending trace
-  at the trapping instruction is lost. An arithmetic report needs the
+  An odd handler address faults the program for a runner still executing.
+  A stopped AddTask runner can finish an interpreter exception entry with
+  its fault report suppressed and unwind at the next instruction boundary.
+  A pending trace at the trapping instruction is lost. An arithmetic report needs the
   delivery capability, format 0 or 3 and an even stacked PC. The host
   stops the program if any of these checks fail.
 - The host delivers a step report (section 2) the same way after taking
@@ -909,11 +934,15 @@ present and imports an all-zero register bank and controls.
   `pokeVectorSlot()` helpers. The format error stays if the slot cannot
   be borrowed, outside this fallback or without delivery. An odd PC in
   the frame stops the program as a fault.
-- `STOP_HOST`, `STOP_FAULT`, or a `run()` that does not answer `M68KENG_OK`,
-  stop the program as a fault (`m68k_program_stop(ctx, TRUE)`) with a
-  diagnostic giving PC, opcode and text, and the result of the run is 20.
-  The host's callbacks never ask for a stop, so `STOP_HOST` is an engine
-  defect.
+- `M68KEmu_EngineRead()` and `M68KEmu_EngineWrite()` return 1 when a program
+  has faulted or the CPU's AddTask runner was removed, including after a
+  host access that released the lock. A backend can return normally. The
+  slice and FPU wrappers discard its result after `engLeave()` on fault or
+  removal. An unexpected `STOP_HOST`, `STOP_FAULT`, or a failed `run()`
+  faults a live program whose runner is still eligible to execute.
+  The enclosing run returns 20
+  for an engine fault. The diagnostic gives the PC and opcode, with
+  backend exit text for an unexpected stop when the backend supplies it.
 - Both `run()` and `fpu_step()` are marked active on the context while a call
   is out (`eng_active`, `eng_caller`). A host MMIO write to Paula audio
   registers may release the program lock while waiting on native audio I/O;
@@ -927,7 +956,14 @@ present and imports an all-zero register bank and controls.
   the lock can delay that boundary. The waiters then get the lock in
   arrival order behind any task already queued. The caller queues behind
   all of them. A pending interrupt waits for the active call to return,
-  and that return wakes the tasks that wait on the chipset.
+  and that return wakes the tasks that wait on the chipset. Removing an
+  AddTask runner waiting for the engine moves it to the program lock queue
+  so it can unwind before the active call returns. Stopped waiters join
+  in removal order. The remover suppresses its saved Forbid and Disable
+  nesting between polls and waits for an idle engine before restoring it
+  if that nesting is still needed. Detaching the runner inside an active
+  MMIO call leaves `eng_active` and `eng_caller` set until `engLeave()`.
+  The remover can continue on the interpreter while the call is blocked.
 
 The map (section 4) has the first page as a range written through the host
 (the low-memory guard and the host's stubs), the CIA and custom chip pages
@@ -935,7 +971,33 @@ as ranges read and written through the host, and the bitplane range as a
 range written through the host while a program draws into a screen's
 planes. `generation` is incremented when a thunk changes that last range.
 The host's `read` and `write` call the interpreter's own access functions
-on the CPU that makes the access.
+on the CPU that makes the access. When an instruction that performs a store
+overlapping a range with both `M68KENG_RANGE_READ_HOST` and
+`M68KENG_RANGE_WRITE_HOST` completes without a host abort, `run()` ends at
+that instruction's boundary. This range-overlap rule is conservative: ignored
+custom writes, CIA-page backing-RAM writes, and partial transfers that
+straddle memory's end while overlapping a read/write host range yield too;
+direct RAM writes, write-only host ranges (first page and bitplanes), and
+transfers wholly outside memory do not. Exit precedence depends on the
+boundary: for a mid-block store followed by another ordinary instruction, the
+generated slow stub exits with `STOP_BUDGET`; if the next decoded instruction
+in the same block is an A-line or fault, the stub skips its yield check and
+the block takes that exit (`STOP_ALINE`, `STOP_EXCEPTION`,
+`STOP_UNSUPPORTED`, or `STOP_PC_OUTSIDE`, or `STOP_BUDGET` for a cached
+Line-F FPU candidate) even when the store reaches the slice budget; for a
+block-end store or a non-trapping FPU store, C checks budget exhaustion first
+(`STOP_BUDGET`) and then yield (`STOP_ALINE` if PC holds an A-line opcode,
+otherwise `STOP_BUDGET`); a trapping FPU move-out reports its synchronous
+`STOP_EXCEPTION` (format 3) ahead of both budget and yield, and `m68kemu`
+delivers that synchronous FPU exception before returning to the outer loop's
+next chipset interrupt poll. In every other non-terminal outcome the outer
+loop polls pending chipset interrupts before the next 68k instruction
+executes.
+
+If the same instruction writes both MMIO and a translated word, the
+engine discards any decoded exit at the continuation. After a successful
+store it checks the budget first and then checks memory for an A-line,
+as at a block end.
 
 Selection. The environment variable `M68KEMU_CPU` is read once per
 `RunHunk`/`RunFile` call, before the program is loaded (local variable
@@ -949,20 +1011,32 @@ first, then global):
 | `auto` | as `jit` when all of that works, otherwise the interpreter, with the reason in the line |
 | anything else, or a value too long for the host's buffer | the call returns -1 with a diagnostic |
 
+Only standalone aarch64, riscv64 and x86_64 builds install
+`ENVARC:M68KEMU_CPU` containing `auto` alongside `m68kjit.library`.
+Setting `M68KEMU_CPU` to `interpreter` selects the interpreter.
+
 With the variable set, one line per run says what runs the program: the
 engine's `name` and interface version, with the MC68040 FPU when the
 profile was selected (section 2), or the interpreter and why. With the
 profile, FPU instructions run on the engine in its slices and through
 `fpu_step` from the interpreter's Line-F; without it they are Line-F
-exceptions, as on an LC040. `AttnFlags` does not change with the profile. After a
+exceptions, as on an LC040. Once root CPU selection is final and before
+the first instruction, the host sets the 68k ExecBase `AttnFlags` to 0x007F
+with the active FPU profile or 0x000F otherwise, including `auto` fallback.
+The extra bits are `AFF_68881`, `AFF_68882` and `AFF_FPU40`. They do not
+require 1.2 exception delivery. Child tasks and callbacks share this word
+for the whole run. The dedicated input handler CPU still has no FPU. After a
 run with the engine a second line gives its counters (`get_stats`) and the
 number of instructions the interpreter ran, so that a run is never reported
 as more of the engine's than it was. An engine CPU that cannot be made for
 a later process or nested call leaves that CPU with the interpreter, with
 one line.
 
+The start and counters lines are recorded as Information in `log.resource`.
+
 Invalidation (section 8) is called for all memory at the three loaders,
-`M68KEmu_SetupLibBase`, the two stubs that thunks write into the heap, the
+`M68KEmu_SetupLibBase`, `M68KEmu_SetupDeviceOrResource`, the two stubs that
+thunks write into the heap, the
 exec calls `CacheClearU`, `CacheClearE` and `CacheControl`, and at CINV or
 CPUSH.
 
@@ -978,11 +1052,20 @@ Limits of this host side:
 
 - The interpreter stays linked and needed.
 - The instruction ring of `M68KEMU_TRACE` has one entry per engine slice.
-- An interrupt can be late by one slice, or until a peer's engine call
-  returns if it released the program lock.
-- Code that a program stores into memory it already ran, without a cache
-  call, is stale under the engine and fresh under the interpreter (section
-  8).
+- An asynchronous interrupt can be late by one slice, or until a peer's
+  engine call returns if it released the program lock; when an instruction
+  whose store overlaps the CIA or custom chip ranges completes without
+  aborting, the slice ends at that instruction's boundary (a synchronous FPU
+  move-out exception takes precedence over the next interrupt poll).
+- `m68kjit` reads the continuation from current memory (section 8).
+  In uninterrupted interpreter execution, a word already fetched before
+  a store keeps its old value in Moira's queue. For `MOVE.W D1,(A0)`
+  this can affect the next opcode. For `MOVE.W D1,-(A0)` it can also
+  affect the word after it. A move from memory to an absolute long
+  address fetches both words after writing.
+- If code changes during a run through something other than the program's
+  own stores, cache calls or library calls, `m68kjit` may see the change
+  only on the next entry into the engine.
 
 ## 11. Scope
 

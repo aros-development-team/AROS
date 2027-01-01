@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2023-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2023-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <proto/exec.h>
@@ -321,6 +321,7 @@ static void log_Task(LIBBASETYPEPTR LIBBASE)
                         } else if (lastBroadcast->le_Node.ln_Type == EHMB_REMENTRY) {
                             logEventBroadcast(EHMB_REMENTRY, &lastBroadcast->le_Node, NULL);
                             struct LogResHandle *lrHandle = lastBroadcast->lep_Producer;
+                            FreeVec(lastBroadcast->lep_Node.ln_Name);
                             FreeVec(lastBroadcast->le_Node.ln_Name);
                             FreeVec(lastBroadcast->lectx_Originator);
                             FreeVec(lastBroadcast->le_Entry);

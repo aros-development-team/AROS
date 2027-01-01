@@ -16,12 +16,15 @@ include $(SRCDIR)/config/aros.cfg
 #MM- grub2-efi32-i386 : grub2-efi32-host
 #MM- grub2-efi32-i386-quick : grub2-efi32-host-quick
 
-# grub-mkrescue uses lower-case path names
+# grub-mkrescue adds its own loaders to the ISO, with lower-case names in
+# efi/boot. Use the same names, so that the loaders built here replace them.
 ifeq ($(AROS_TARGET_CPU),x86_64)
 ifeq ($(HOST_MTOOLS),yes)
 ifneq ($(XORRISO),)
 EFI_DIR=efi
-#EFI_BOOT_DIR=boot
+EFI_BOOT_DIR=boot
+EFI_GRUB_IMG=bootx64.efi
+EFI32_GRUB_IMG=bootia32.efi
 endif
 endif
 endif
@@ -204,10 +207,10 @@ MKIMG_EFI   :=  -O $(AROS_TARGET_CPU)-efi -p /$(EFI_DIR)/$(EFI_BOOT_DIR)/grub
 MKIMG_EFI32   :=  -O $(AROS_TARGET_CPU32)-efi -p /$(EFI_DIR)/$(EFI_BOOT_DIR)/grub
 
 ifeq ($(CPU),x86_64)
-    EFI_GRUB_IMG := BOOTX64.EFI
-	EFI32_GRUB_IMG := BOOTIA32.EFI
+    EFI_GRUB_IMG ?= BOOTX64.EFI
+	EFI32_GRUB_IMG ?= BOOTIA32.EFI
 else
-    EFI_GRUB_IMG := BOOTIA32.EFI
+    EFI_GRUB_IMG ?= BOOTIA32.EFI
 endif
 
 #MM

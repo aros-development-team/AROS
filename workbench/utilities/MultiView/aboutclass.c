@@ -73,7 +73,7 @@ void about_Picture(Object *picture, char *details[])
     struct BitMapHeader *pictBMH;
     IPTR        pictCols, pictMode;
 
-    if (GetDTAttrs(dto,
+    if (GetDTAttrs(picture,
         PDTA_ModeID, &pictMode,
         PDTA_BitMapHeader, &pictBMH,
         PDTA_NumColors, &pictCols, TAG_DONE))
@@ -101,7 +101,7 @@ void about_Animation(Object *picture, char *details[])
                 animCols, animMode,
             animFrames, animFPS;
 
-    if (GetDTAttrs(dto,
+    if (GetDTAttrs(picture,
         ADTA_Width, &animWidth,
         ADTA_Height, &animHeight,
         ADTA_Depth, &animDepth,

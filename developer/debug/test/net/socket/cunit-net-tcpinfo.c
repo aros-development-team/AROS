@@ -158,7 +158,7 @@ void testTCPINFO_SLOW_START_BYTES(void)
     LONG v = -1;
 
     if (MiamiBase == NULL) {
-        CU_PASS("miami.library not available - skipping");
+        ST_SKIP("miami.library not available");
         return;
     }
     CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, NULL), 0);
@@ -328,7 +328,7 @@ void testTCPINFO_ACK_EVERY_SECOND(void)
     int c, s, got, mss;
 
     if (MiamiBase == NULL) {
-        CU_PASS("miami.library not available - skipping");
+        ST_SKIP("miami.library not available");
         return;
     }
     CU_ASSERT_EQUAL_FATAL(st_tcp_pair(FAM, &c, &s), 0);
@@ -465,8 +465,7 @@ void testTCPINFO_SYN_BACKOFF(void)
     unsigned long rto1, rto2;
 
     if (idx == 0) {
-        printf("\nSKIP %s: no interface %s to send the SYN through\n", SYN_BACKOFF_NAME, ifname);
-        CU_PASS("no interface - skipping");
+        ST_SKIP("no interface to send the SYN through");
         return;
     }
     s = socket(AF_INET6, SOCK_STREAM, 0);
@@ -481,9 +480,8 @@ void testTCPINFO_SYN_BACKOFF(void)
     r = connect(s, (struct sockaddr *)&a, sizeof(a));
     e = r == 0 ? 0 : Errno();
     if (r != 0 && (e == EADDRNOTAVAIL || e == ENETUNREACH || e == EHOSTUNREACH)) {
-        printf("\nSKIP %s: no IPv6 address on %s to send the SYN from (connect: error %ld)\n",
-               SYN_BACKOFF_NAME, ifname, (long)e);
-        CU_PASS("the destination cannot be tried from this machine - skipping");
+        printf("\n    no IPv6 address on %s to send the SYN from (connect: error %ld)", ifname, (long)e);
+        ST_SKIP("the destination cannot be tried from this machine");
         CloseSocket(s);
         return;
     }
@@ -783,7 +781,7 @@ void testTCPINFO_AUTOSIZE(void)
     CU_ASSERT(snd % (16 * 1024) == 0 && rcv % (16 * 1024) == 0);
     CU_ASSERT_NOT_EQUAL(tcpctl(TCPCTL_SENDBUF_MAX, &snd, &big), 0);
     if (snd <= 128 * 1024 || rcv <= 128 * 1024) {
-        printf("    autosizing off on this machine: nothing to grow\n");
+        ST_SKIP_PART("autosizing off on this machine: nothing to grow");
         return;
     }
 

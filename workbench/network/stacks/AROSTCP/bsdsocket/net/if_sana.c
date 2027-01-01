@@ -113,6 +113,7 @@ static void sana_connect(struct sana_softc *ssc, struct IOIPReq *req);
 static void free_written_packet(struct sana_softc *ssc, struct IOIPReq *req);
 static void sana_start(struct sana_softc *ssc);
 static int sana_linktype_wanted(int i);
+static int sana_watchdog(int unit);
 
 /*
  * Whether the interface has been brought online by sana_up(): it has read
@@ -431,6 +432,8 @@ sana_run(struct sana_softc *ssc, int requests, struct ifaddr *ifa)
     spl_t s = splimp();
     struct IOIPReq *req, *next = ssc->ss_reqs;
 
+    ssc->ss_if.if_watchdog = sana_watchdog;
+
     DSANA(__log(LOG_DEBUG, "sana_run(%s%d) called", ssc->ss_if.if_name, ssc->ss_if.if_unit);)
     /*
      * Configure the Sana-II device driver
@@ -494,28 +497,64 @@ sana_run(struct sana_softc *ssc, int requests, struct ifaddr *ifa)
             next = req;
         }
         ssc->ss_reqs = next;
-
-        /* Order a notify when driver connects to a (wireless) network.
-         * Register for all interfaces — DHCP and IPv4LL both need reconnect handling. */
-        {
-            if((req = CreateIORequest(SanaPort, sizeof(*req))) != NULL) {
-                ssc->ss_eventsent++;
-                req->ioip_s2.ios2_Req.io_Device    = ssc->ss_dev;
-                req->ioip_s2.ios2_Req.io_Unit      = ssc->ss_unit;
-                req->ioip_s2.ios2_BufferManagement = ssc->ss_bufmgnt;
-                req->ioip_s2.ios2_Req.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
-                req->ioip_if = ssc;
-                req->ioip_next = NULL;
-                req->ioip_s2.ios2_Req.io_Command = S2_ONEVENT;
-                req->ioip_s2.ios2_WireError = S2EVENT_OFFLINE | S2EVENT_CONNECT
-                                              | S2EVENT_DISCONNECT;
-                req->ioip_dispatch = sana_connect;
-                BeginIO((struct IORequest *)req);
-                ssc->ss_connectreq = req;
-            }
-        }
     }
     splx(s);
+}
+
+/*
+ * Ask for the next carrier event. As SendIO() does, without IOF_QUICK and
+ * with ln_Type cleared: the request is NT_REPLYMSG only once the driver
+ * has replied, which sana_watch_carrier() relies on.
+ */
+static void
+sana_ask_carrier(struct IOIPReq *req)
+{
+    req->ioip_s2.ios2_Req.io_Command = S2_ONEVENT;
+    req->ioip_s2.ios2_Req.io_Flags = 0;
+    req->ioip_s2.ios2_Req.io_Message.mn_Node.ln_Type = 0;
+    req->ioip_s2.ios2_WireError = S2EVENT_OFFLINE | S2EVENT_CONNECT
+                                  | S2EVENT_DISCONNECT;
+    BeginIO((struct IORequest *)req);
+}
+
+/*
+ * Order a notify when the driver connects to a network or loses it. DHCP
+ * and IPv4LL both need reconnect handling. S2EVENT_OFFLINE is a state:
+ * a driver answers it at once while the unit is offline (SANA-II
+ * S2_ONEVENT), so the request is made once the unit is online
+ * (sana_restore()), and sana_connect() drops it when the unit goes
+ * offline. At most one is outstanding. Called at splimp, which keeps
+ * sana_poll() from taking the reply off the port meanwhile.
+ */
+static void
+sana_watch_carrier(struct sana_softc *ssc)
+{
+    struct IOIPReq *req = ssc->ss_connectreq;
+
+    if(req != NULL) {
+        /* Still waiting, or answered with a change: sana_connect() acts
+         * on that and asks again itself. */
+        if(req->ioip_s2.ios2_Req.io_Message.mn_Node.ln_Type != NT_REPLYMSG ||
+                (req->ioip_s2.ios2_Req.io_Error == 0 &&
+                 !(req->ioip_s2.ios2_WireError & S2EVENT_OFFLINE)))
+            return;
+        /* Answered "offline" (or refused) before the unit came back,
+         * as when it is put down and up again before sana_poll() runs:
+         * take the reply back off the port and ask again. */
+        WaitIO((struct IORequest *)req);
+    } else {
+        if((req = CreateIORequest(SanaPort, sizeof(*req))) == NULL)
+            return;
+        ssc->ss_eventsent++;
+        req->ioip_s2.ios2_Req.io_Device    = ssc->ss_dev;
+        req->ioip_s2.ios2_Req.io_Unit      = ssc->ss_unit;
+        req->ioip_s2.ios2_BufferManagement = ssc->ss_bufmgnt;
+        req->ioip_if = ssc;
+        req->ioip_next = NULL;
+        req->ioip_dispatch = sana_connect;
+        ssc->ss_connectreq = req;
+    }
+    sana_ask_carrier(req);
 }
 
 #if __SASC
@@ -578,6 +617,8 @@ sana_unrun(struct sana_softc *ssc)
             AbortSanaIO((struct IORequest *)ssc->ss_connectreq);
         WaitIO((struct IORequest *)ssc->ss_connectreq);
         DeleteIORequest((struct IORequest *)ssc->ss_connectreq);
+        ssc->ss_connectreq = NULL;
+        ssc->ss_eventsent--;
     }
 
     ssc->ss_if.if_flags &= ~IFF_DRV_RUNNING;
@@ -1053,6 +1094,56 @@ sana_linktype_resume(int index)
 }
 
 /*
+ * The read requests sana_read() could not send again for want of memory
+ * are sent again: on an interface that is online, every link type in use
+ * gets back to its number of reads. Whatever still cannot be sent is tried
+ * again a second later (if_timer), until it is - as the BSD drivers refill
+ * their receive rings from a timer (OpenBSD's rx_refill, FreeBSD's iflib).
+ * Without it an interface that lost all of its reads to a shortage would
+ * never receive again, not even what would free the memory.
+ * MUST be called at splimp()
+ */
+static void
+sana_refill(struct sana_softc *ssc)
+{
+    int i;
+
+    if((ssc->ss_if.if_flags & (IFF_UP | IFF_DRV_RUNNING)) != (IFF_UP | IFF_DRV_RUNNING))
+        return;
+    for(i = 0; i < SANA_PT_MAX; i++) {
+        const struct sana_linktype *lt = sana_linktypes[i];
+        struct sana_ptype *pt = &ssc->ss_pt[i];
+
+        if(lt == NULL || pt->reqno <= pt->sent || !sana_linktype_wanted(i))
+            continue;
+        pt->sent += sana_send_read(ssc, pt->reqno - pt->sent, pt->type,
+                                   lt->lt_mtu ? lt->lt_mtu : ssc->ss_if.if_mtu,
+                                   lt->lt_read, CMD_READ, 0);
+        if(pt->reqno > pt->sent)
+            ssc->ss_if.if_timer = 1;
+    }
+}
+
+/*
+ * if_watchdog of the SANA-II interfaces, from if_slowtimo() once a second
+ * when if_timer runs out. if_slowtimo() gives the unit only: every
+ * interface with it is refilled, which leaves alone those not short of
+ * reads.
+ */
+static int
+sana_watchdog(int unit)
+{
+    struct sana_softc *ssc;
+    spl_t s = splimp();
+
+    for(ssc = ssq; ssc; ssc = ssc->ss_next)
+        if(ssc->ss_if.if_unit == unit)
+            sana_refill(ssc);
+    splx(s);
+    return 0;
+}
+
+/*
  * Called when interface goes online
  */
 static void
@@ -1092,6 +1183,7 @@ sana_restore(struct sana_softc *ssc)
                                        lt->lt_read, CMD_READ, 0);
         }
     }
+    sana_watch_carrier(ssc);
 #if	ISO
 #endif /* ISO */
 #if	CCITT
@@ -1255,13 +1347,29 @@ sana_read(struct sana_softc *ssc, struct IOIPReq *req,
 
     if(ssc->ss_if.if_flags & IFF_UP) {
         /* Return request to the Sana-II driver */
-        if(ioip_alloc_mbuf(req, mtu)) {
+        BOOL ready = ioip_alloc_mbuf(req, mtu);
+
+        if(!ready && m != NULL) {
+            /*
+             * No memory for the next read: the packet just read gives its
+             * buffer back and is dropped, as a BSD driver recycles a
+             * receive buffer rather than lose the slot. Its mbufs, and the
+             * rest of the old buffer that ioip_alloc_mbuf() has freed, are
+             * what the new buffer takes.
+             */
+            m_freem(m);
+            m = NULL;
+            ssc->ss_if.if_iqdrops++;
+            ready = ioip_alloc_mbuf(req, mtu);
+        }
+        if(ready) {
             req->ioip_s2.ios2_Req.io_Flags = flags;
             BeginIO((struct IORequest *)req);
             splx(s);
             return m;
         }
         __log(LOG_ERR, "sana_read (%s): not enough mbufs\n", ssc->ss_name);
+        ssc->ss_if.if_timer = 1;    /* sana_watchdog() sends it again */
     }
 
     /* do not resend, free used resources */
@@ -1509,14 +1617,12 @@ sana_connect(struct sana_softc *ssc, struct IOIPReq *req)
 
     /* Send request back for next event */
     if(req->ioip_s2.ios2_Req.io_Error == 0 && !(events & S2EVENT_OFFLINE)) {
-        req->ioip_s2.ios2_Req.io_Command = S2_ONEVENT;
-        req->ioip_s2.ios2_WireError =  S2EVENT_OFFLINE | S2EVENT_CONNECT
-                                       | S2EVENT_DISCONNECT;
-        BeginIO((struct IORequest *)req);
+        sana_ask_carrier(req);
     } else {
         /*
          * No more events from the driver: it does not do S2_ONEVENT (as
-         * tap.device), or the interface went offline. The request is done,
+         * tap.device), or the interface went offline, and sana_restore()
+         * asks again once it is online. The request is done,
          * and off every list - sana_poll()'s GetMsg() took it - but still
          * NT_REPLYMSG, with the links it had on the port: a WaitIO() on it
          * later (sana_unrun()) would Remove() it from the port a second time,

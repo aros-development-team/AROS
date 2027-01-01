@@ -9,6 +9,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libraries/fd.h>
 #include "__fdesc.h"
 
@@ -48,9 +49,10 @@
 
 ******************************************************************************/
 {
-    fdesc *fdesc;
+    fdesc *desc;
+    fcb *file;
 
-    if (!(fdesc = __getfdesc(fd)))
+    if (!(desc = __take_fdesc(fd)))
     {
         /* Not a local posixc file descriptor: dispatch to the owning
            subsystem's close hook (e.g. a bsdsocket socket).  The owner
@@ -72,51 +74,11 @@
         return -1;
     }
 
-    /* Serialise the reference-count decrement and the final teardown
-       against other Tasks sharing this fcb. When the count reaches zero
-       no other Task holds a reference, so releasing the lock immediately
-       before FreeVec() is safe. */
-    __fcb_lock(fdesc->fcb);
-    if (--fdesc->fcb->opencount == 0)
-    {
-        /* Due to a *stupid* behaviour of the dos.library we cannot handle closing failures cleanly :-(
-        if (
-            !(fdesc->fcb->privflags & _FCB_DONTCLOSE_FH) &&
-            !Close(fdesc->fh)
-        )
-        {
-            fdesc->opencount++;
-            errno = __stdc_ioerr2errno(IoErr());
-
-            return -1;
-        }
-        */
-        /* FIXME: Damn dos.library! We cannot report the error code correctly! This oughta change someday... */
-        /* Since the dos.library destroys the file handle anyway, even if the closing fails, we cannot
-           report the error code correctly, so just close the file and get out of here */
-
-        if (!(fdesc->fcb->privflags & _FCB_DONTCLOSE_FH))
-        {
-            // don't close directories because we don't Open() them.
-            if (fdesc->fcb->privflags & _FCB_ISDIR)
-            {
-                UnLock(fdesc->fcb->handle);
-            }
-            else
-            {
-                Close(fdesc->fcb->handle);
-            }
-        }
-
-        __fcb_unlock(fdesc->fcb);
-        __flock_release(fdesc->fcb);
-        FreeVec(fdesc->fcb);
-    }
-    else
-        __fcb_unlock(fdesc->fcb);
-
-    __free_fdesc(fdesc);
-    __setfdesc(fd, NULL);
+    /* The descriptor is out of the table: the number is free, and neither
+       dup() nor a child being started can still pick the file up from it. */
+    file = desc->fcb;
+    __free_fdesc(desc);
+    __fcb_close(file);
 
     return 0;
 } /* close */

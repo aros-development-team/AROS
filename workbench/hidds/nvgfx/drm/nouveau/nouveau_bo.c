@@ -1244,6 +1244,16 @@ out:
 	}
 out_ntfy:
 	if (ret) {
+#if defined(__AROS__)
+		/* new_reg is freed by the caller: the pages bound to it above
+		 * must let go of it */
+		if (new_reg->mem_type == TTM_PL_TT && bo->ttm
+#if IS_ENABLED(CONFIG_AGP)
+		    && !drm->agp.bridge
+#endif
+		    )
+			nouveau_sgdma_unbind_reg(bo->bdev, bo->ttm, new_reg);
+#endif
 		nouveau_bo_move_ntfy(bo, bo->resource);
 		drm_gpuvm_bo_gem_evict(obj, !evict);
 	}

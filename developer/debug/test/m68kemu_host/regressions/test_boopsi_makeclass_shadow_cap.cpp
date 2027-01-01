@@ -79,6 +79,7 @@ struct M68KEmuContext
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
+        UBYTE saved_addr_only;
         UBYTE streams_valid;
         BPTR stream_native[3];
         ULONG stream_handle[3];

@@ -9,6 +9,7 @@
 #include <proto/utility.h>
 #include <proto/poseidon.h>
 #include <proto/oop.h>
+#include <proto/timer.h>
 #include <exec/errors.h>
 #include <hidd/pci.h>
 
@@ -96,7 +97,7 @@ void xhciUpdateFrameCounter(struct PCIController *hc)
      * Do not Disable/Enable here: enabling interrupts inside an ISR can
      * lead to reentrancy and corrupt shared driver state.
      */
-    framecnt = AROS_LE2LONG(rrs->mfindex) & 0x3FFF;
+    framecnt = XHCI_RD32(rrs->mfindex) & 0x3FFF;
     if(framecnt < (hc->hc_FrameCounter & 0x3FFF)) {
         hc->hc_FrameCounter |= 0x3FFF;
         hc->hc_FrameCounter++;
@@ -246,7 +247,7 @@ static void xhciPowerOnRootPorts(struct PCIController *hc, struct PCIUnit *hu,
     volatile struct xhci_pr *xhciports = (volatile struct xhci_pr *)((IPTR)xhcic->xhc_XHCIPorts);
 
     for(UWORD hciport = 0; hciport < hc->hc_NumPorts; hciport++) {
-        ULONG origportsc = AROS_LE2LONG(xhciports[hciport].portsc);
+        ULONG origportsc = XHCI_RD32(xhciports[hciport].portsc);
         ULONG newportsc  = origportsc & ~(XHCIF_PR_PORTSC_OCC | XHCIF_PR_PORTSC_PRC |
                                           XHCIF_PR_PORTSC_WRC | XHCIF_PR_PORTSC_PEC |
                                           XHCIF_PR_PORTSC_CSC | XHCIF_PR_PORTSC_PLC |
@@ -257,11 +258,11 @@ static void xhciPowerOnRootPorts(struct PCIController *hc, struct PCIUnit *hu,
             continue;
 
         newportsc |= XHCIF_PR_PORTSC_PP;
-        xhciports[hciport].portsc = AROS_LONG2LE(newportsc);
+        XHCI_WR32(xhciports[hciport].portsc, newportsc);
 
         /* Wait for power to latch before continuing bring-up */
         for(ULONG waitms = 0; waitms < 20; waitms++) {
-            if(AROS_LE2LONG(xhciports[hciport].portsc) & XHCIF_PR_PORTSC_PP)
+            if(XHCI_RD32(xhciports[hciport].portsc) & XHCIF_PR_PORTSC_PP)
                 break;
             uhwDelayMS(1, timerreq);
         }
@@ -270,7 +271,7 @@ static void xhciPowerOnRootPorts(struct PCIController *hc, struct PCIUnit *hu,
                         DEBUGCOLOR_SET "Port %u powered: %08lx -> %08lx" DEBUGCOLOR_RESET" \n",
                         hciport + 1,
                         origportsc,
-                        AROS_LE2LONG(xhciports[hciport].portsc));
+                        XHCI_RD32(xhciports[hciport].portsc));
     }
 }
 
@@ -380,7 +381,8 @@ static void xhciAbortDeviceQueue(struct PCIController *hc,
 #endif
     ioreq = (struct IOUsbHWReq *)queue->lh_Head;
     while((ionext = (struct IOUsbHWReq *)((struct Node *)ioreq)->ln_Succ)) {
-        if(!xhciIOReqMatchesDevice(ioreq, devCtx)) {
+        /* devCtx NULL: every request on the queue */
+        if(devCtx && !xhciIOReqMatchesDevice(ioreq, devCtx)) {
             ioreq = ionext;
             continue;
         }
@@ -408,8 +410,13 @@ static void xhciAbortDeviceQueue(struct PCIController *hc,
 #endif
 }
 
-void xhciDisconnectDevice(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
-                          struct timerequest *timerreq)
+/*
+ * Take a device off the controller: fail its requests and free its
+ * context. With controllerUp FALSE no command is sent (the controller has
+ * stopped and would complete none), so the slot is not disabled.
+ */
+static void xhciDropDevice(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
+                           BOOL controllerUp, struct timerequest *timerreq)
 {
     struct PCIUnit *unit;
 
@@ -440,9 +447,15 @@ void xhciDisconnectDevice(struct PCIController *hc, struct pciusbXHCIDevice *dev
         unit->hu_DevControllers[devCtx->dc_DevAddr] = NULL;
     }
 
-    xhciFreeDeviceCtx(hc, devCtx, TRUE, timerreq);
+    xhciFreeDeviceCtx(hc, devCtx, controllerUp, timerreq);
 
     ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
+}
+
+void xhciDisconnectDevice(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
+                          struct timerequest *timerreq)
+{
+    xhciDropDevice(hc, devCtx, TRUE, timerreq);
 }
 
 static int xhciRingEntriesFree(volatile struct pcisusbXHCIRing *ring)
@@ -1005,6 +1018,7 @@ WORD xhciQueueData_IO(struct PCIController *hc,
     const ULONG segmax = TRB_TPARAMS_TRBLEN_MAX;
 
     const BOOL is_ctl_data_stage = (base_type == TRBF_FLAG_TRTYPE_DATA);
+    const BOOL is_isoch = (base_type == TRBF_FLAG_TRTYPE_ISOCH);
 
     if(remaining == 0) {
         ULONG txflags = base_flags | base_type;
@@ -1030,6 +1044,13 @@ WORD xhciQueueData_IO(struct PCIController *hc,
 
         if(is_ctl_data_stage && offset != 0) {
             txflags = (base_flags & ~TRBF_FLAG_DS_DIR) | TRBF_FLAG_TRTYPE_NORMAL;
+        } else if(is_isoch && offset != 0) {
+            /*
+             * Only the first TRB of an isochronous TD is an Isoch TRB; the
+             * rest of its data goes in Normal TRBs (xHCI 4.11.2.3), which
+             * have no frame ID, SIA, TBC or TLBPC fields.
+             */
+            txflags = (base_flags & (0x7f | TRBF_FLAG_BEI)) | TRBF_FLAG_TRTYPE_NORMAL;
         } else {
             txflags = base_flags | base_type;
         }
@@ -1076,7 +1097,7 @@ ULONG xhciPageSize(struct PCIController *hc)
 {
     struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
     volatile struct xhci_hcopr *hcopr = (volatile struct xhci_hcopr *)((IPTR)xhcic->xhc_XHCIOpR);
-    ULONG pagesize = AROS_LE2LONG(hcopr->pagesize);
+    ULONG pagesize = XHCI_RD32(hcopr->pagesize);
     int bit;
 
     for(bit = 0; bit < 16; bit++) {
@@ -1184,6 +1205,10 @@ xhciCreateDeviceCtx(struct PCIController *hc,
                     "%s(0x%p, %04x, %08x, %08x, %d)\n",
                     __func__,
                     hc, rootPortIndex, route, flags, mps0);
+
+    /* Taken out of service after stopping the controller (xhciRecoverController) */
+    if(xhciRouteQuarantined(hc, rootPortIndex, route))
+        return NULL;
 
     devCtx = AllocMem(sizeof(struct pciusbXHCIDevice), MEMF_ANY | MEMF_CLEAR);
     if(!devCtx)
@@ -1524,7 +1549,7 @@ static BOOL xhciDerivePortFlagsAndMps0(struct PCIController *hc,
 
         /* Prefer a connected+enabled port. */
         for(UWORD i = 0; i < hc->hc_NumPorts; i++) {
-            ULONG portsc = AROS_LE2LONG(xhciports[i].portsc);
+            ULONG portsc = XHCI_RD32(xhciports[i].portsc);
             if(xhciHubPortConnected(portsc) && xhciHubPortEnabled(hc, i, portsc)) {
                 found = i;
                 break;
@@ -1534,7 +1559,7 @@ static BOOL xhciDerivePortFlagsAndMps0(struct PCIController *hc,
         /* Fallback: any connected port. */
         if(found == 0xFFFF) {
             for(UWORD i = 0; i < hc->hc_NumPorts; i++) {
-                ULONG portsc = AROS_LE2LONG(xhciports[i].portsc);
+                ULONG portsc = XHCI_RD32(xhciports[i].portsc);
                 if(xhciHubPortConnected(portsc)) {
                     found = i;
                     break;
@@ -1549,7 +1574,7 @@ static BOOL xhciDerivePortFlagsAndMps0(struct PCIController *hc,
         *rootPortIndex = port;
     }
 
-    ULONG portsc = AROS_LE2LONG(xhciports[port].portsc);
+    ULONG portsc = XHCI_RD32(xhciports[port].portsc);
     if(!xhciHubPortConnected(portsc))
         return FALSE;
 
@@ -1975,6 +2000,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
 
     /* Keep SS MaxBurst available for DW1 programming below. */
     UBYTE ssMaxBurst = 0;
+    UBYTE hsBurst = 0;
 
     if(epid > 1) {
         /*
@@ -2001,7 +2027,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
                 else if(flags & UHFF_MULTI_2)
                     transactions = 2;
 
-                multval = transactions - 1;
+                hsBurst = transactions - 1;
             }
 
             /* Mult field (MaxPStreams/MULT in EP ctx) */
@@ -2021,8 +2047,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
                     avg_trb_len = maxpacket;
                 }
             } else if((type == UHCMD_ISOXFER) || (type == UHCMD_INTXFER)) {
-                /* High-bandwidth HS endpoints: scale payload by Mult+1 */
-                max_esit_payload = maxpacket * (ULONG)(multval + 1);
+                max_esit_payload = maxpacket * (ULONG)(hsBurst + 1);
             }
         }
 
@@ -2056,7 +2081,7 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
      * Endpoint Context DW1 programming:
      *   bit0      : reserved (must be 0)
      *   bits2:1   : CErr (must be 3 for normal operation)
-     *   bits15:8  : MaxBurst (SuperSpeed only; 0 for others)
+     *   bits15:8  : MaxBurst (SuperSpeed; high-speed periodic: extra transactions)
      *   bits31:16 : Max Packet Size
      */
     {
@@ -2065,6 +2090,8 @@ ULONG xhciInitEP(struct PCIController *hc, struct pciusbXHCIDevice *devCtx,
 
         if((flags & UHFF_SUPERSPEED) && ioreq && (epid > 1))
             maxburst = (ULONG)(ioreq->iouh_SS_MaxBurst & 0xFF);
+        else if(epid > 1)
+            maxburst = hsBurst;
 
         dw1 &= ~0x1UL;
         dw1 &= ~(0x3UL << 1);
@@ -3440,7 +3467,7 @@ static void xhciRetireAbandonedRequests(struct PCIController *hc, struct PCIUnit
         }
         xhciUnitUnlock(unit);
 
-        if(ring && (AROS_LE2LONG(((volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR)->usbsts) &
+        if(ring && (XHCI_RD32(((volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR)->usbsts) &
                     (XHCIF_USBSTS_HCH | XHCIF_USBSTS_HCE))) {
             /* a halted controller fetches and writes nothing: no command needed, none would complete */
             ring = NULL;
@@ -3619,6 +3646,24 @@ static inline struct IOUsbHWReq *xhciBusyReqFromSlotEpid(struct PCIController *h
     return (struct IOUsbHWReq *)hc->hc_Unit->hu_DevBusyReq[devadrep];
 }
 
+/*
+ * The controller has stopped by itself: it completes and reports nothing
+ * until it is reset. Called from the interrupt handler and the NAK timeout
+ * soft interrupt; only the first caller records the status and wakes the
+ * port task, which does the recovery (xhciRecoverController).
+ */
+void xhciNoteHalt(struct PCIController *hc, ULONG usbsts)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+
+    if(!__atomic_exchange_n(&xhcic->xhc_Running, 0, __ATOMIC_ACQ_REL))
+        return;
+
+    __atomic_store_n(&xhcic->xhc_HaltStatus, usbsts | XHCI_HALT_SEEN, __ATOMIC_RELEASE);
+    if(xhcic->xhc_PortTask.xpt_Task && xhcic->xhc_PortTask.xpt_PortChangeSignal != -1)
+        Signal(xhcic->xhc_PortTask.xpt_Task, 1L << xhcic->xhc_PortTask.xpt_PortChangeSignal);
+}
+
 static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
 {
     AROS_INTFUNC_INIT
@@ -3630,13 +3675,21 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
 
     pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s()" DEBUGCOLOR_RESET" \n", __func__);
 
-    ULONG status = AROS_LE2LONG(hcopr->usbsts);
+    ULONG status = XHCI_RD32(hcopr->usbsts);
     volatile struct xhci_ir *xhciir =
         (volatile struct xhci_ir *)((IPTR)xhcic->xhc_XHCIIntR);
-    ULONG iman = AROS_LE2LONG(xhciir->iman), tmp;
+    ULONG iman = XHCI_RD32(xhciir->iman), tmp;
 
     xhciDumpIR(xhciir);
     xhciDumpStatus(status);
+
+    /*
+     * A running controller that reports an error or the halted state has
+     * stopped by itself; it is reset from the port task. Seen before the
+     * status is written back below, which clears HSE.
+     */
+    if(status & (XHCIF_USBSTS_HSE | XHCIF_USBSTS_HCE | XHCIF_USBSTS_HCH))
+        xhciNoteHalt(hc, status);
 
     /* Check if anything interesting happened.... */
     if(status & XHCIF_USBSTS_HCH) {
@@ -3684,10 +3737,10 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
         ULONG maxwork = XHCI_EVENT_RING_TRBS;
 
         /* First acknowledge the interrupt ..*/
-        hcopr->usbsts = AROS_LONG2LE(status);
+        XHCI_WR32(hcopr->usbsts, status);
         /* Clear IP (W1C) while keeping IE set */
-        xhciir->iman = AROS_LONG2LE(XHCIF_IR_IMAN_IE | XHCIF_IR_IMAN_IP);
-        tmp = AROS_LE2LONG(xhciir->iman);
+        XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IE | XHCIF_IR_IMAN_IP);
+        tmp = XHCI_RD32(xhciir->iman);
 
         pciusbXHCIDebugTRBV("xHCI",
                             DEBUGCOLOR_SET "Processing events..." DEBUGCOLOR_RESET" \n");
@@ -3737,7 +3790,7 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                 hciport = evt->port - 1;
 
                 xhciDumpPort(&xhciports[hciport]);
-                origportsc = AROS_LE2LONG(xhciports[hciport].portsc);
+                origportsc = XHCI_RD32(xhciports[hciport].portsc);
                 newportsc = origportsc & (XHCIF_PR_PORTSC_PP);
 
                 if(origportsc & XHCIF_PR_PORTSC_OCC) {
@@ -3766,7 +3819,7 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                     newportsc |= XHCIF_PR_PORTSC_CEC;
 
                 /* Acknowledge the change bits we observed */
-                xhciports[hciport].portsc = AROS_LONG2LE(newportsc);
+                XHCI_WR32(xhciports[hciport].portsc, newportsc);
 
                 pciusbXHCIDebugTRBV("xHCI",
                                     DEBUGCOLOR_SET "RH Change $%08lx" DEBUGCOLOR_RESET" \n",
@@ -4090,12 +4143,12 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                 if(trbe_ccode != TRB_CC_SUCCESS) {
                     volatile struct xhci_ir *ir =
                         (volatile struct xhci_ir *)xhcic->xhc_XHCIIntR;
-                    ULONG crcr_lo = AROS_LE2LONG(hcopr->crcr.addr_lo);
-                    ULONG crcr_hi = AROS_LE2LONG(hcopr->crcr.addr_hi);
-                    ULONG erdp_lo = AROS_LE2LONG(ir->erdp.addr_lo);
-                    ULONG erdp_hi = AROS_LE2LONG(ir->erdp.addr_hi);
-                    ULONG erst_lo = AROS_LE2LONG(ir->erstba.addr_lo);
-                    ULONG erst_hi = AROS_LE2LONG(ir->erstba.addr_hi);
+                    ULONG crcr_lo = XHCI_RD32(hcopr->crcr.addr_lo);
+                    ULONG crcr_hi = XHCI_RD32(hcopr->crcr.addr_hi);
+                    ULONG erdp_lo = XHCI_RD32(ir->erdp.addr_lo);
+                    ULONG erdp_hi = XHCI_RD32(ir->erdp.addr_hi);
+                    ULONG erst_lo = XHCI_RD32(ir->erstba.addr_lo);
+                    ULONG erst_hi = XHCI_RD32(ir->erstba.addr_hi);
 
                     pciusbWarn("xHCI",
                                DEBUGWARNCOLOR_SET
@@ -4301,17 +4354,17 @@ void xhciReset(struct PCIController *hc, struct PCIUnit *hu,
     pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET" \n", __func__, hc, hu);
 
     // Tell the controller to stop if its currently running ...
-    reg = AROS_LE2LONG(hcopr->usbcmd);
+    reg = XHCI_RD32(hcopr->usbcmd);
     if(reg & XHCIF_USBCMD_RS) {
         reg &= ~XHCIF_USBCMD_RS;
-        hcopr->usbcmd = AROS_LONG2LE(reg);
+        XHCI_WR32(hcopr->usbcmd, reg);
 
         // Wait for the controller to indicate it is finished ...
-        while(!(AROS_LE2LONG(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
+        while(!(XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
             uhwDelayMS(1, timerreq);
     }
 
-    status = AROS_LE2LONG(hcopr->usbsts);
+    status = XHCI_RD32(hcopr->usbsts);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Resetting Controller (pre-reset status $%08x)..." DEBUGCOLOR_RESET" \n",
                     status);
     xhciDumpStatus(status);
@@ -4327,16 +4380,16 @@ void xhciReset(struct PCIController *hc, struct PCIUnit *hu,
      * memory that has since been reclaimed.
      */
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Halting Controller..." DEBUGCOLOR_RESET" \n");
-    hcopr->usbcmd = AROS_LONG2LE(0);
+    XHCI_WR32(hcopr->usbcmd, 0);
     cnt = 100;
-    while(!(AROS_LE2LONG(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
+    while(!(XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
         uhwDelayMS(1, timerreq);
-    if(!(AROS_LE2LONG(hcopr->usbsts) & XHCIF_USBSTS_HCH))
+    if(!(XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_HCH))
         pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Controller will not halt (USBSTS $%08x)" DEBUGCOLOR_RESET" \n",
-                   AROS_LE2LONG(hcopr->usbsts));
+                   XHCI_RD32(hcopr->usbsts));
 
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Resetting Controller..." DEBUGCOLOR_RESET" \n");
-    hcopr->usbcmd = AROS_LONG2LE(XHCIF_USBCMD_HCRST);
+    XHCI_WR32(hcopr->usbcmd, XHCIF_USBCMD_HCRST);
 
     /*
      * Wait before looking, not after. The reset bit does not read back
@@ -4348,12 +4401,12 @@ void xhciReset(struct PCIController *hc, struct PCIUnit *hu,
     cnt = 100;
     do {
         uhwDelayMS(2, timerreq);
-    } while((AROS_LE2LONG(hcopr->usbcmd) & XHCIF_USBCMD_HCRST) && (--cnt > 0));
+    } while((XHCI_RD32(hcopr->usbcmd) & XHCIF_USBCMD_HCRST) && (--cnt > 0));
 
-    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "COMMAND = $%08x, after %ums" DEBUGCOLOR_RESET" \n", AROS_LE2LONG(hcopr->usbcmd),
+    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "COMMAND = $%08x, after %ums" DEBUGCOLOR_RESET" \n", XHCI_RD32(hcopr->usbcmd),
                     (100 - cnt) << 1);
 
-    status = AROS_LE2LONG(hcopr->usbsts);
+    status = XHCI_RD32(hcopr->usbsts);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBSTS after HCRST write = $%08x" DEBUGCOLOR_RESET" \n", status);
     xhciDumpStatus(status);
     if(status & (XHCIF_USBSTS_HCE | XHCIF_USBSTS_HSE))
@@ -4365,18 +4418,18 @@ void xhciReset(struct PCIController *hc, struct PCIUnit *hu,
     cnt = 100;
     do {
         uhwDelayMS(2, timerreq);
-    } while((AROS_LE2LONG(hcopr->usbsts) & XHCIF_USBSTS_CNR) && (--cnt > 0));
+    } while((XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_CNR) && (--cnt > 0));
 
-    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBSTS = $%08x, after %ums" DEBUGCOLOR_RESET" \n", AROS_LE2LONG(hcopr->usbsts),
+    pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBSTS = $%08x, after %ums" DEBUGCOLOR_RESET" \n", XHCI_RD32(hcopr->usbsts),
                     (100 - cnt) << 1);
-    xhciDumpStatus(AROS_LE2LONG(hcopr->usbsts));
+    xhciDumpStatus(XHCI_RD32(hcopr->usbsts));
 
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Configuring DMA pointers..." DEBUGCOLOR_RESET" \n");
 
-    hcopr->config = AROS_LONG2LE(xhcic->xhc_NumSlots);
+    XHCI_WR32(hcopr->config, xhcic->xhc_NumSlots);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Setting DCBAA to 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_DMADCBAA);
     xhciSetPointerMMIO(hc, hcopr->dcbaap, xhcic->xhc_DMADCBAA);
-    xhciDumpStatus(AROS_LE2LONG(hcopr->usbsts));
+    xhciDumpStatus(XHCI_RD32(hcopr->usbsts));
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Setting CRCR to 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_DMAOPR);
     xhciSetPointerMMIO(hc, hcopr->crcr, ((IPTR)xhcic->xhc_DMAOPR | 1));
 
@@ -4400,7 +4453,7 @@ void xhciReset(struct PCIController *hc, struct PCIUnit *hu,
     xhciInitRing(hc, (struct pcisusbXHCIRing *)xring);
 
     volatile struct xhci_ir *xhciir = (volatile struct xhci_ir *)((IPTR)xhcic->xhc_XHCIIntR);
-    xhciir->erstsz = AROS_LONG2LE(1);
+    XHCI_WR32(xhciir->erstsz, 1);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Setting ERDP to 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_DMAERS);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "  Setting ERSTBA to 0x%p" DEBUGCOLOR_RESET" \n", xhcic->xhc_DMAERST);
     xhciSetPointerMMIO(hc, xhciir->erdp, ((IPTR)xhcic->xhc_DMAERS | (IPTR)XHCIF_IR_ERDP_EHB));
@@ -4409,24 +4462,24 @@ void xhciReset(struct PCIController *hc, struct PCIUnit *hu,
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET
                "readback: erstsz %08lx erstba %08lx%08lx erdp %08lx%08lx dcbaap %08lx%08lx usbsts %08lx"
                DEBUGCOLOR_RESET" \n",
-               (unsigned long)AROS_LE2LONG(xhciir->erstsz),
-               (unsigned long)AROS_LE2LONG(xhciir->erstba.addr_hi),
-               (unsigned long)AROS_LE2LONG(xhciir->erstba.addr_lo),
-               (unsigned long)AROS_LE2LONG(xhciir->erdp.addr_hi),
-               (unsigned long)AROS_LE2LONG(xhciir->erdp.addr_lo),
-               (unsigned long)AROS_LE2LONG(hcopr->dcbaap.addr_hi),
-               (unsigned long)AROS_LE2LONG(hcopr->dcbaap.addr_lo),
-               (unsigned long)AROS_LE2LONG(hcopr->usbsts));
+               (unsigned long)XHCI_RD32(xhciir->erstsz),
+               (unsigned long)XHCI_RD32(xhciir->erstba.addr_hi),
+               (unsigned long)XHCI_RD32(xhciir->erstba.addr_lo),
+               (unsigned long)XHCI_RD32(xhciir->erdp.addr_hi),
+               (unsigned long)XHCI_RD32(xhciir->erdp.addr_lo),
+               (unsigned long)XHCI_RD32(hcopr->dcbaap.addr_hi),
+               (unsigned long)XHCI_RD32(hcopr->dcbaap.addr_lo),
+               (unsigned long)XHCI_RD32(hcopr->usbsts));
     /*
      * MSI/MSI-X is edge-triggered in practice: if IP/EINT are already set
      * when USBCMD.INTE becomes 1, some controllers will not emit a new MSI.
      * Clear pending latches here while enabling IE.
      */
-    xhciir->imod = AROS_LONG2LE(0); /* disable moderation for bring-up */
-    xhciir->iman = AROS_LONG2LE(XHCIF_IR_IMAN_IE | XHCIF_IR_IMAN_IP); /* W1C IP */
-    (void)AROS_LE2LONG(xhciir->iman);
-    ULONG st = AROS_LE2LONG(hcopr->usbsts);
-    hcopr->usbsts = AROS_LONG2LE(st); /* W1C any pending EINT/PCD/etc */
+    XHCI_WR32(xhciir->imod, 0); /* disable moderation for bring-up */
+    XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IE | XHCIF_IR_IMAN_IP); /* W1C IP */
+    (void)XHCI_RD32(xhciir->iman);
+    ULONG st = XHCI_RD32(hcopr->usbsts);
+    XHCI_WR32(hcopr->usbsts, st); /* W1C any pending EINT/PCD/etc */
 
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Reset complete..." DEBUGCOLOR_RESET" \n");
 
@@ -4449,7 +4502,7 @@ static void xhciLynxPointQuirk(struct PCIController *hc, struct timerequest *tim
         if(xhcic->xhc_PortProtocol[hciport] != XHCI_PORT_PROTOCOL_USB3)
             continue;
 
-        ULONG portsc = AROS_LE2LONG(xhciports[hciport].portsc);
+        ULONG portsc = XHCI_RD32(xhciports[hciport].portsc);
         UWORD cnt;
 
         /* Port must be powered */
@@ -4464,14 +4517,14 @@ static void xhciLynxPointQuirk(struct PCIController *hc, struct timerequest *tim
             continue;
 
         /* Issue the warm reset */
-        xhciports[hciport].portsc = AROS_LONG2LE(portsc | XHCIF_PR_PORTSC_WPR);
-        (void)AROS_LE2LONG(xhciports[hciport].portsc);
+        XHCI_WR32(xhciports[hciport].portsc, portsc | XHCIF_PR_PORTSC_WPR);
+        (void)XHCI_RD32(xhciports[hciport].portsc);
 
         /* Wait for the controller to report reset complete (WRC) */
         cnt = 200;
         while(--cnt > 0) {
             uhwDelayMS(5, timerreq);
-            portsc = AROS_LE2LONG(xhciports[hciport].portsc);
+            portsc = XHCI_RD32(xhciports[hciport].portsc);
             if(portsc & XHCIF_PR_PORTSC_WRC)
                 break;
         }
@@ -4615,34 +4668,34 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
          * edge for MSI/MSI-X once interrupts are enabled.
          */
         volatile struct xhci_ir *xhciir = (volatile struct xhci_ir *)xhcic->xhc_XHCIIntR;
-        xhciir->iman = AROS_LONG2LE(XHCIF_IR_IMAN_IE | XHCIF_IR_IMAN_IP);
-        (void)AROS_LE2LONG(xhciir->iman);
+        XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IE | XHCIF_IR_IMAN_IP);
+        (void)XHCI_RD32(xhciir->iman);
     }
-    val = AROS_LE2LONG(hcopr->usbcmd);
+    val = XHCI_RD32(hcopr->usbcmd);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Enabling xHCI interrupts..." DEBUGCOLOR_RESET" \n");
     val |= XHCIF_USBCMD_INTE;
-    hcopr->usbcmd = AROS_LONG2LE(val);
+    XHCI_WR32(hcopr->usbcmd, val);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBCMD = $%08x..." DEBUGCOLOR_RESET" \n",
-                    AROS_LE2LONG(hcopr->usbcmd));
+                    XHCI_RD32(hcopr->usbcmd));
 
     /* Wait for the interrupt enable bit to be visible (defensive) */
     cnt = 100;
-    while(!(AROS_LE2LONG(hcopr->usbcmd) & XHCIF_USBCMD_INTE) && (--cnt > 0))
+    while(!(XHCI_RD32(hcopr->usbcmd) & XHCIF_USBCMD_INTE) && (--cnt > 0))
         uhwDelayMS(2, timerreq);
 
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "COMMAND = $%08x, after %ums" DEBUGCOLOR_RESET" \n",
-                    AROS_LE2LONG(hcopr->usbcmd), (100 - cnt) << 1);
+                    XHCI_RD32(hcopr->usbcmd), (100 - cnt) << 1);
 
     /* Wait for the controller to finish coming out of reset (CNR=0) */
     cnt = 100;
-    while((AROS_LE2LONG(hcopr->usbsts) & XHCIF_USBSTS_CNR) && (--cnt > 0))
+    while((XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_CNR) && (--cnt > 0))
         uhwDelayMS(2, timerreq);
 
     /*
      * Check controller health before letting it run so that fatal errors
      * short-circuit initialisation rather than causing obscure failures later.
      */
-    val = AROS_LE2LONG(hcopr->usbsts);
+    val = XHCI_RD32(hcopr->usbsts);
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBSTS after interrupt enable = $%08x" DEBUGCOLOR_RESET" \n", val);
     xhciDumpStatus(val);
     if(val & (XHCIF_USBSTS_HCE | XHCIF_USBSTS_HSE)) {
@@ -4682,7 +4735,7 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
 
     /* Enable the interrupter to generate interrupts */
     volatile struct xhci_ir *xhciir = (volatile struct xhci_ir *)((IPTR)xhcic->xhc_XHCIIntR);
-    xhciir->iman = AROS_LONG2LE(XHCIF_IR_IMAN_IE);
+    XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IE);
 
     /*
      * Start it, and be prepared to start it again.
@@ -4700,19 +4753,20 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
             pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Restarting after a failed start (attempt %u)" DEBUGCOLOR_RESET" \n",
                        attempt + 1);
             /* The error bits are write-one-to-clear */
-            hcopr->usbsts = AROS_LONG2LE(XHCIF_USBSTS_HSE | XHCIF_USBSTS_HCE);
+            XHCI_WR32(hcopr->usbsts, XHCIF_USBSTS_HSE | XHCIF_USBSTS_HCE);
             uhwDelayMS(20, timerreq);
 
             xhciReset(hc, hu, timerreq);
-            xhciir->iman = AROS_LONG2LE(XHCIF_IR_IMAN_IE);
+            XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IE);
         }
 
         pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Starting controller run state..." DEBUGCOLOR_RESET" \n");
-        val = AROS_LE2LONG(hcopr->usbcmd);
-        val |= XHCIF_USBCMD_RS | XHCIF_USBCMD_INTE;
-        hcopr->usbcmd = AROS_LONG2LE(val);
+        val = XHCI_RD32(hcopr->usbcmd);
+        /* HSEE: a Host System Error raises an interrupt instead of passing unseen */
+        val |= XHCIF_USBCMD_RS | XHCIF_USBCMD_INTE | XHCIF_USBCMD_HSEE;
+        XHCI_WR32(hcopr->usbcmd, val);
         pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBCMD = $%08x..." DEBUGCOLOR_RESET" \n",
-                        AROS_LE2LONG(hcopr->usbcmd));
+                        XHCI_RD32(hcopr->usbcmd));
 
         /*
          * Running is what the controller says it is, not what was asked
@@ -4722,10 +4776,10 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
          * way from the cause.
          */
         cnt = 100;
-        while((AROS_LE2LONG(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
+        while((XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
             uhwDelayMS(2, timerreq);
 
-        val = AROS_LE2LONG(hcopr->usbsts);
+        val = XHCI_RD32(hcopr->usbsts);
         pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "USBSTS = $%08x, after %ums" DEBUGCOLOR_RESET" \n",
                         val, (100 - cnt) << 1);
         xhciDumpStatus(val);
@@ -4736,7 +4790,7 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
 
     if(val & XHCIF_USBSTS_HCH) {
         pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Controller will not leave the halted state (USBCMD $%08x, USBSTS $%08x)%s%s" DEBUGCOLOR_RESET" \n",
-                   AROS_LE2LONG(hcopr->usbcmd), val,
+                   XHCI_RD32(hcopr->usbcmd), val,
                    (val & XHCIF_USBSTS_HCE) ? " HCE" : "",
                    (val & XHCIF_USBSTS_HSE) ? " HSE" : "");
         /*
@@ -4772,6 +4826,8 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
      * while the controller is still halted is discarded with the
      * doorbell that announced it.
      */
+    __atomic_store_n(&xhcic->xhc_Running, 1, __ATOMIC_RELEASE);
+
     if(xhcic->xhc_PortTask.xpt_Task && xhcic->xhc_PortTask.xpt_PortChangeSignal != -1) {
         Signal(xhcic->xhc_PortTask.xpt_Task,
                1L << xhcic->xhc_PortTask.xpt_PortChangeSignal);
@@ -4782,6 +4838,274 @@ BOOL xhciInit(struct PCIController *hc, struct PCIUnit *hu,
 
 init_fail:
     return FALSE;
+}
+
+/*
+ * Devices that brought the controller down twice in a row are refused a
+ * device context for a while, or until their root port is disconnected
+ * (xhciClearQuarantine): the rest of the bus keeps working without them.
+ */
+BOOL xhciRouteQuarantined(struct PCIController *hc, UWORD rootPortIndex, ULONG route)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+
+    for(int i = 0; i < XHCI_QUARANTINE_MAX; i++) {
+        if((xhcic->xhc_QuarPort[i] == rootPortIndex + 1) &&
+                (xhcic->xhc_QuarRoute[i] == (route & SLOT_CTX_ROUTE_MASK))) {
+            if((LONG)(hc->hc_FrameCounter - xhcic->xhc_QuarUntil[i]) < 0)
+                return TRUE;
+            /* Served its time: let it try again */
+            pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Device at root port %u route %05lx back in service" DEBUGCOLOR_RESET" \n",
+                       rootPortIndex + 1, (unsigned long)xhcic->xhc_QuarRoute[i]);
+            xhcic->xhc_QuarPort[i] = 0;
+            xhcic->xhc_QuarRoute[i] = 0;
+        }
+    }
+    return FALSE;
+}
+
+/* Something behind rootPortIndex was unplugged: route 0xFFFFFFFF clears every route on the port */
+void xhciClearQuarantine(struct PCIController *hc, UWORD rootPortIndex, ULONG route)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+
+    for(int i = 0; i < XHCI_QUARANTINE_MAX; i++) {
+        if((xhcic->xhc_QuarPort[i] == rootPortIndex + 1) &&
+                ((route == 0xFFFFFFFF) || (xhcic->xhc_QuarRoute[i] == (route & SLOT_CTX_ROUTE_MASK)))) {
+            pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Device at root port %u route %05lx back in service" DEBUGCOLOR_RESET" \n",
+                       rootPortIndex + 1, (unsigned long)xhcic->xhc_QuarRoute[i]);
+            xhcic->xhc_QuarPort[i] = 0;
+            xhcic->xhc_QuarRoute[i] = 0;
+        }
+    }
+}
+
+static void xhciQuarantine(struct PCIController *hc, struct Library *ps, UBYTE port, ULONG route)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+    int i, slot = -1;
+
+    if(!port || xhciRouteQuarantined(hc, port - 1, route))
+        return;
+    for(i = 0; i < XHCI_QUARANTINE_MAX; i++) {
+        if(!xhcic->xhc_QuarPort[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if(slot < 0)
+        slot = 0;   /* table full: the first entry is reused */
+    xhcic->xhc_QuarPort[slot] = port;
+    xhcic->xhc_QuarRoute[slot] = route & SLOT_CTX_ROUTE_MASK;
+    xhcic->xhc_QuarUntil[slot] = hc->hc_FrameCounter + XHCI_QUARANTINE_UFRAMES;
+
+    pciusbError("xHCI", DEBUGWARNCOLOR_SET "The device at root port %u route %05lx stopped the controller again: taken out of service for 10 minutes" DEBUGCOLOR_RESET" \n",
+                port, (unsigned long)route);
+    if(ps)
+        psdAddErrorMsg(RETURN_ERROR, "pcixhci.device",
+                       "The device at root port %ld (route %05lx) stopped the controller twice. It is not used for 10 minutes, or until what is on that root port is unplugged.",
+                       (LONG)port, (ULONG)route);
+}
+
+/*
+ * The controller has stopped by itself (xhciNoteHalt). Fail everything it
+ * held, reset and restart it, and report every occupied root port as
+ * disconnected, so that the hub class frees the devices and enumerates
+ * them again (xhciGetStatus, xhciClearFeature). Runs in the port task.
+ * No command is sent before the reset: a stopped controller completes none.
+ */
+void xhciRecoverController(struct PCIController *hc, struct timerequest *timerreq)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+    struct PCIUnit *unit = hc->hc_Unit;
+    volatile struct xhci_hcopr *hcopr = (volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR;
+    volatile struct xhci_ir *xhciir = (volatile struct xhci_ir *)xhcic->xhc_XHCIIntR;
+    volatile struct xhci_pr *xhciports = (volatile struct xhci_pr *)xhcic->xhc_XHCIPorts;
+    struct Library *ps = OpenLibrary(strPoseidonLibraryName, 5);
+    ULONG halt = __atomic_exchange_n(&xhcic->xhc_HaltStatus, 0, __ATOMIC_ACQ_REL);
+    ULONG usbcmd = XHCI_RD32(hcopr->usbcmd);
+    ULONG usbsts = XHCI_RD32(hcopr->usbsts);
+    ULONG lastdb = xhcic->xhc_LastDoorbell;
+    ULONG occupied = 0, val, cnt, attempt;
+    UBYTE suspectPort = 0;
+    ULONG suspectRoute = 0;
+    struct pciusbXHCIDevice *devCtx;
+    struct RTIsoNode *rtn;
+    struct timeval now;
+    UWORD hciport;
+
+    if(!halt) {
+        if(ps)
+            CloseLibrary(ps);
+        return;
+    }
+
+    {
+        struct Device *TimerBase = timerreq->tr_node.io_Device;
+
+        GetSysTime(&now);
+    }
+    xhcic->xhc_Recoveries++;
+
+    /*
+     * A controller that keeps stopping is reset at a falling rate, from one
+     * second up to half a minute apart, rather than as fast as it fails.
+     */
+    if(xhcic->xhc_Recoveries > 1 && ((now.tv_secs - xhcic->xhc_LastRecovery.tv_secs) < 60)) {
+        xhcic->xhc_RecoveryWait = xhcic->xhc_RecoveryWait ? (xhcic->xhc_RecoveryWait * 2) : 1;
+        if(xhcic->xhc_RecoveryWait > 30)
+            xhcic->xhc_RecoveryWait = 30;
+        /* outside xhc_DevLock: the class tasks take it to free their streams */
+        uhwDelayMS(xhcic->xhc_RecoveryWait * 1000, timerreq);
+    } else
+        xhcic->xhc_RecoveryWait = 0;
+
+    /*
+     * No more interrupts, and none still being handled: the reset below
+     * starts the event ring over underneath the handler otherwise.
+     */
+    XHCI_WR32(hcopr->usbcmd, usbcmd & ~(XHCIF_USBCMD_INTE | XHCIF_USBCMD_HSEE));
+    XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IP);
+    (void)XHCI_RD32(xhciir->iman);
+#if defined(__AROSEXEC_SMP__)
+    xhciUnitLock(unit);
+    xhciUnitUnlock(unit);
+#endif
+
+    ObtainSemaphore(&xhcic->xhc_DevLock);
+
+    /* The device rung last is the one most likely to have caused it */
+    if((lastdb >> 8) && ((lastdb >> 8) < USB_DEV_MAX) && (devCtx = xhcic->xhc_Devices[lastdb >> 8])) {
+        suspectPort = devCtx->dc_RootPort + 1;
+        suspectRoute = devCtx->dc_RouteString;
+    }
+
+    pciusbError("xHCI", DEBUGWARNCOLOR_SET "Controller stopped (USBSTS $%08lx when seen, now USBCMD $%08lx USBSTS $%08lx; last doorbell slot %lu target %lu, root port %u route %05lx): resetting it (recovery %lu)" DEBUGCOLOR_RESET" \n",
+                (unsigned long)(halt & ~XHCI_HALT_SEEN), (unsigned long)usbcmd, (unsigned long)usbsts,
+                (unsigned long)(lastdb >> 8), (unsigned long)(lastdb & 0xFF),
+                suspectPort, (unsigned long)suspectRoute, (unsigned long)xhcic->xhc_Recoveries);
+    {
+        /* HSE is the controller's answer to an error on one of its own bus transactions */
+        UWORD pcicmd = READCONFIGWORD(hc, hc->hc_PCIDeviceObject, 0x04);
+        UWORD pcists = READCONFIGWORD(hc, hc->hc_PCIDeviceObject, 0x06);
+
+        pciusbError("xHCI", DEBUGWARNCOLOR_SET "  PCI command $%04x status $%04x -%s%s%s%s%s; CRCR $%08lx" DEBUGCOLOR_RESET" \n",
+                    pcicmd, pcists,
+                    (pcicmd & (1 << 2)) ? " busmaster" : " NO-BUSMASTER",
+                    (pcists & (1 << 13)) ? " master-abort" : "",
+                    (pcists & (1 << 12)) ? " target-abort" : "",
+                    (pcists & (1 << 14)) ? " system-error" : "",
+                    (pcists & (1 << 15)) ? " parity-error" : "",
+                    (unsigned long)XHCI_RD32(hcopr->crcr.addr_lo));
+    }
+    if(ps)
+        psdAddErrorMsg(RETURN_ERROR, "pcixhci.device",
+                       "The USB controller stopped (status %08lx). Resetting it; its devices are enumerated again.",
+                       (ULONG)(halt & ~XHCI_HALT_SEEN));
+
+    /* The same device twice within a minute: take it out of service */
+    if(suspectPort && (suspectPort == xhcic->xhc_SuspectPort) && (suspectRoute == xhcic->xhc_SuspectRoute) &&
+            (xhcic->xhc_Recoveries > 1) && ((now.tv_secs - xhcic->xhc_LastRecovery.tv_secs) < 60))
+        xhciQuarantine(hc, ps, suspectPort, suspectRoute);
+    xhcic->xhc_SuspectPort = suspectPort;
+    xhcic->xhc_SuspectRoute = suspectRoute;
+    xhcic->xhc_LastRecovery = now;
+
+    /* Isochronous streams: their transfers are gone with the rings */
+    Disable();
+    ForeachNode(&hc->hc_RTIsoHandlers, rtn) {
+        xhciStopIsochIO(hc, rtn);
+    }
+    Enable();
+
+    /* Every device on the controller, with its requests and its context */
+    for(UWORD slot = 1; slot < USB_DEV_MAX; slot++) {
+        if((devCtx = xhcic->xhc_Devices[slot])) {
+            occupied |= 1UL << devCtx->dc_RootPort;
+            xhciDropDevice(hc, devCtx, FALSE, timerreq);
+        }
+    }
+    /* Whatever is left had no device context yet (enumeration at address 0) */
+    xhciAbortDeviceQueue(hc, unit, &hc->hc_CtrlXFerQueue, NULL, FALSE);
+    xhciAbortDeviceQueue(hc, unit, &hc->hc_BulkXFerQueue, NULL, FALSE);
+    xhciAbortDeviceQueue(hc, unit, &hc->hc_IntXFerQueue, NULL, TRUE);
+    xhciAbortDeviceQueue(hc, unit, &hc->hc_IsoXFerQueue, NULL, TRUE);
+    xhciAbortDeviceQueue(hc, unit, &hc->hc_TDQueue, NULL, FALSE);
+    xhciAbortDeviceQueue(hc, unit, &hc->hc_PeriodicTDQueue, NULL, TRUE);
+
+    /* Restart it as xhciInit() does */
+    for(attempt = 0; ; attempt++) {
+        xhciReset(hc, unit, timerreq);
+        xhciPowerOnRootPorts(hc, unit, timerreq);
+        XHCI_WR32(xhciir->iman, XHCIF_IR_IMAN_IE);
+        val = XHCI_RD32(hcopr->usbcmd);
+        val |= XHCIF_USBCMD_RS | XHCIF_USBCMD_INTE | XHCIF_USBCMD_HSEE;
+        XHCI_WR32(hcopr->usbcmd, val);
+        cnt = 100;
+        while((XHCI_RD32(hcopr->usbsts) & XHCIF_USBSTS_HCH) && (--cnt > 0))
+            uhwDelayMS(2, timerreq);
+        val = XHCI_RD32(hcopr->usbsts);
+        if(!(val & XHCIF_USBSTS_HCH) || attempt >= 2)
+            break;
+        XHCI_WR32(hcopr->usbsts, XHCIF_USBSTS_HSE);
+        uhwDelayMS(20, timerreq);
+    }
+
+    /* The controller owns none of the stream buffers any more */
+    for(UWORD slot = 1; slot < USB_DEV_MAX; slot++)
+        xhciReleaseDeferredIsoPTDs(hc, (UBYTE)slot, 0xff);
+    Disable();
+    ForeachNode(&hc->hc_RTIsoHandlers, rtn) {
+        for(UWORD idx = 0; rtn->rtn_PTDs && (idx < rtn->rtn_PTDCount); idx++) {
+            if(rtn->rtn_PTDs[idx])
+                rtn->rtn_PTDs[idx]->ptd_DeferredSlot = 0;
+        }
+    }
+    Enable();
+
+    if(val & XHCIF_USBSTS_HCH) {
+        pciusbError("xHCI", DEBUGWARNCOLOR_SET "Controller does not restart (USBCMD $%08lx USBSTS $%08lx)" DEBUGCOLOR_RESET" \n",
+                    (unsigned long)XHCI_RD32(hcopr->usbcmd), (unsigned long)val);
+        if(ps)
+            psdAddErrorMsg(RETURN_FAIL, "pcixhci.device",
+                           "The USB controller could not be restarted (status %08lx).", (ULONG)val);
+    }
+
+    /*
+     * Every root port that had a device, or has one now, is reported as
+     * disconnected first: the hub class keeps a device it believes is
+     * still attached, so a change alone would not make it enumerate the
+     * port again.
+     */
+    for(hciport = 0; hciport < hc->hc_NumPorts && hciport < 32; hciport++) {
+        if(XHCI_RD32(xhciports[hciport].portsc) & XHCIF_PR_PORTSC_CCS)
+            occupied |= 1UL << hciport;
+    }
+#if defined(__AROSEXEC_SMP__)
+    xhciUnitLock(unit);
+#endif
+    xhcic->xhc_PortGone |= occupied;
+    for(hciport = 0; hciport < hc->hc_NumPorts && hciport < 32; hciport++) {
+        if(occupied & (1UL << hciport)) {
+            hc->hc_PortChangeMap[hciport] |= UPSF_PORT_CONNECTION;
+            unit->hu_RootPortChanges |= 1UL << (hciport + 1);
+        }
+    }
+#if defined(__AROSEXEC_SMP__)
+    xhciUnitUnlock(unit);
+#endif
+
+    if(!(val & XHCIF_USBSTS_HCH))
+        __atomic_store_n(&xhcic->xhc_Running, 1, __ATOMIC_RELEASE);
+
+    ReleaseSemaphore(&xhcic->xhc_DevLock);
+
+    pciusbWarn("xHCI", DEBUGWARNCOLOR_SET "Controller %s; root ports %08lx re-announced" DEBUGCOLOR_RESET" \n",
+               (val & XHCIF_USBSTS_HCH) ? "still halted" : "running again", (unsigned long)occupied);
+
+    uhwCheckRootHubChanges(unit);
+    if(ps)
+        CloseLibrary(ps);
 }
 
 /* Must run before the private is freed - it holds the MemEntries. */

@@ -1,0 +1,90 @@
+# steps-contrib-package.yml
+#
+# Contrib stage, packaging job: joins the part archives published by the
+# contrib build jobs (steps-contrib.yml) into the contrib package, publishes
+# it and deploys it.
+#
+# The package is only made when every part was built. A part whose build
+# failed publishes no archive; the job then ends with a warning and nothing
+# is deployed, as when the contrib build fails as a whole.
+#
+# Requires steps-workspace.yml and the SourceForge SSH setup
+# (setup-sf-ssh.yml) to have run in the job.
+#
+# Parameters:
+#   parts  - the names of the parts, as given to steps-contrib.yml.
+
+parameters:
+- name: parts
+  type: object
+  default:
+  - development
+  - other
+
+steps:
+- template: steps-reclaim-disk.yml
+
+- ${{ each part in parameters.parts }}:
+  - download: current
+    artifact: 'contrib-${{ part }}-$(arosbuild.name)'
+    displayName: 'Download contrib part archive (${{ part }})'
+
+- script: |
+    # Abort on the first error, so that a truncated archive never reaches
+    # $(AROSBUILDBINDIR), and so is never staged and uploaded.
+    set -e
+    PKGNAME=$(AROSBUILDID)-$(arosbuild.name)-contrib
+    PARTS="${{ join(' ', parameters.parts) }}"
+    MISSING=""
+    for part in $PARTS; do
+      # The archive keeps the name it was given by the job that built it,
+      # whose build id is from the time that job started.
+      if ! ls $(Pipeline.Workspace)/contrib-$part-$(arosbuild.name)/*-contrib-$part.tar.gz >/dev/null 2>&1; then
+        MISSING="$MISSING $part"
+      fi
+    done
+    if [ -n "$MISSING" ]; then
+      echo "##vso[task.logissue type=warning]No contrib package was made: no part archive for$MISSING"
+      echo '##vso[task.complete result=SucceededWithIssues;]DONE'
+      exit 0
+    fi
+    mkdir "$PKGNAME"
+    for part in $PARTS; do
+      PARTFILE=$(ls $(Pipeline.Workspace)/contrib-$part-$(arosbuild.name)/*-contrib-$part.tar.gz | head -1)
+      echo "Adding $PARTFILE"
+      # A file built by more than one part is the same in each of them.
+      tar xpzf "$PARTFILE" -C "$PKGNAME"
+      rm -f "$PARTFILE"
+    done
+    cp $(AROSSRCDIR)/LICENSE "$PKGNAME/"
+    cp $(AROSSRCDIR)/ACKNOWLEDGEMENTS "$PKGNAME/"
+    echo "Creating $PKGNAME.tar.bz2"
+    tar cjf $PKGNAME.tar.bz2 "$PKGNAME"
+    rm -Rf "$PKGNAME"
+    md5sum $PKGNAME.tar.bz2 >$PKGNAME.tar.bz2.md5
+    mv $PKGNAME.tar.bz2 $(AROSBUILDBINDIR)/
+    mv $PKGNAME.tar.bz2.md5 $(AROSBUILDBINDIR)/
+    echo "##vso[task.setvariable variable=AROSCONTRIBPACKAGED;]true"
+  workingDirectory: '$(AROSBUILDSDIR)'
+  displayName: 'Creating $(arosbuild.name) contrib package'
+
+# --- Publish + deploy contrib ------------------------------------------------
+- publish: '$(AROSBUILDBINDIR)'
+  artifact: 'contrib-$(arosbuild.name)'
+  condition: and( succeeded(), eq( variables['AROSCONTRIBPACKAGED'], 'true' ) )
+  displayName: 'Publish contrib artifacts'
+
+- script: |
+    mkdir -p '$(Build.BinariesDirectory)/Upload/$(arosbuilddate)/Binaries'
+    mv $(AROSBUILDBINDIR)/$(AROSBUILDID)-$(arosbuild.name)-contrib* $(Build.BinariesDirectory)/Upload/$(arosbuilddate)/Binaries/
+  env:
+    MAPPED_USER: $(SF_RSYNC_USER)
+  condition: and( succeeded(), eq( variables['AROSCONTRIBPACKAGED'], 'true' ), ne( variables['SF_RSYNC_USER'], '' ) )
+  displayName: 'Staging contrib build for deployment'
+
+- template: rsync-upload.yml
+  parameters:
+    source: '$(Build.BinariesDirectory)/Upload/'
+    destination: '$(SF_RSYNC_USER),aros@web.sourceforge.net:uploads/nightly2/'
+    condition: and( succeeded(), eq( variables['AROSCONTRIBPACKAGED'], 'true' ), ne( variables['SF_RSYNC_USER'], '' ), ne( variables['arosbuild.deploy'], 'no' ) )
+    displayName: 'Deploying contrib build'

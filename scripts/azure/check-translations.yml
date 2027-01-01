@@ -34,7 +34,7 @@ steps:
     # Log IDs are not stable between runs (they depend on which steps ran or
     # were skipped, e.g. toolchain cache hit vs miss), so they are resolved
     # from the run's timeline by step name rather than hardcoded.
-    BUILD_STEP_NAMES='^Build pc-i386 (core system|contrib)$'
+    BUILD_STEP_NAMES='^Build pc-i386 (core system|contrib \(.+\))$'
 
     echo "Fetching latest run ID of pipeline '$ORG.$PROJECT-pc-i386'..."
     BUILD_ID=$(curl -sS -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" \

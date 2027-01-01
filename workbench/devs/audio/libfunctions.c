@@ -1,5 +1,5 @@
 /*
-     Copyright 2010, The AROS Development Team. All rights reserved.
+     Copyright 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -130,9 +130,7 @@ AROS_LH1(LONG, abortio,
 {
     AROS_LIBFUNC_INIT
 
-    audio_ABORTIO(ioreq,global_eta);
-
-    return 0;
+    return audio_ABORTIO(ioreq);
 
     AROS_LIBFUNC_EXIT
 }
@@ -143,14 +141,24 @@ static int GM_UNIQUENAME( Init)
 {
     memset(&emasys0.es_devsem,0,sizeof(struct SignalSemaphore));
     InitSemaphore(&emasys0.es_devsem);
+    InitSemaphore(&emasys0.es_submitsem);
+    AudiolDevice->OpenCount = 0;
+    AudiolDevice->Expunging = FALSE;
 
     return TRUE;
 }
 
 /***********************************************************************/
-static void FreeAudioSystem(struct IOAudio *ioreq)
+static void SetAudioAdmission(BOOL accepting)
 {
-    FreeSLAVE(ioreq);
+    ObtainSemaphore(&emasys0.es_submitsem);
+    emasys0.es_accepting = accepting;
+    ReleaseSemaphore(&emasys0.es_submitsem);
+}
+
+static void FreeAudioSystem(void)
+{
+    FreeSLAVE();
     FreeESYS();
 }
 
@@ -163,6 +171,9 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     struct Unit *Unita;
 
     ObtainSemaphore(&emasys0.es_devsem);
+
+    if (MyDevBase->OpenCount == 1)
+        SetAudioAdmission(FALSE);
 
     D(bug("NEWD: CLOSEDEVICE called\n"));
 
@@ -177,7 +188,9 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     //MyIORequest->ioa_Request.io_Message.mn_ReplyPort = NULL;
     MyIORequest->ioa_Request.io_Flags = IOF_QUICK;
     //MyIORequest->ioa_Request.io_Flags                = 0;
-    BeginIO(&MyIORequest->ioa_Request);
+    MyIORequest->ioa_Request.io_Error = 0;
+    MyIORequest->ioa_Request.io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    audio_CloseChannels(MyIORequest);
     WaitIO(&MyIORequest->ioa_Request);
 
     //WaitPort(MyIOreuest->ioa_Request.io_Message->mn_ReplyPort);
@@ -194,8 +207,8 @@ static int DevClose(struct IOAudio *MyIORequest, LIBBASETYPEPTR MyDevBase)
     MyIORequest->ioa_Request.io_Message.mn_ReplyPort = Msgport;
     MyIORequest->ioa_Request.io_Unit = Unita;
 
-    if (MyDevBase->Dev.dd_Library.lib_OpenCnt == 1)
-        FreeAudioSystem(MyIORequest);
+    if (--MyDevBase->OpenCount == 0)
+        FreeAudioSystem();
 
     ReleaseSemaphore(&emasys0.es_devsem);
     return TRUE;
@@ -216,6 +229,13 @@ static int GM_UNIQUENAME( Open)
     struct IOAudio * audioio = (struct IOAudio *)ioreq;
 
     ObtainSemaphore(&emasys0.es_devsem);
+    if (AudioDevice->Expunging)
+    {
+        ioreq->io_Error = IOERR_OPENFAIL;
+        ioreq->io_Device = (struct Device *)-1;
+        ReleaseSemaphore(&emasys0.es_devsem);
+        return FALSE;
+    }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // 24.9 Ok each time OpenDevice() is called do these: set no error.
@@ -227,7 +247,8 @@ static int GM_UNIQUENAME( Open)
     //      It the device is opened for the first time it needs to have the ESYS ready to accepts new task arriving.
     //      So if this is the first time please inits the ESYS system before all the other.
 
-    if(AudioDevice->Dev.dd_Library.lib_OpenCnt == 0)
+    /* The generated vectors update their public count outside es_devsem. */
+    if (AudioDevice->OpenCount++ == 0)
     {
         audioio->ioa_Request.io_Error = IOERR_OPENFAIL;
 
@@ -238,8 +259,9 @@ static int GM_UNIQUENAME( Open)
             // 24.9 Well if no error i have the ESYS ready, and a task into the tasklist system.
             //      So please if the slave process isn't ready let
             //      it ready when the device is for the first time opened.
-            if(InitSLAVE(audioio) == OKEY)
+            if(InitSLAVE() == OKEY)
             {
+                SetAudioAdmission(TRUE);
                 audioio->ioa_Request.io_Error = 0;
             }
         }
@@ -281,7 +303,11 @@ static int GM_UNIQUENAME( Open)
         /* No channels were acquired. A supplied key may belong to another open. */
         audioio->ioa_Request.io_Device = (struct Device *)-1;
         if (initialized)
-            FreeAudioSystem(audioio);
+        {
+            SetAudioAdmission(FALSE);
+            FreeAudioSystem();
+        }
+        AudioDevice->OpenCount--;
     }
 
     ReleaseSemaphore(&emasys0.es_devsem);
@@ -300,6 +326,23 @@ static int GM_UNIQUENAME( Close)
     return DevClose((struct IOAudio *)ioreq, AudioDevice);
 }
 
+static int GM_UNIQUENAME(Expunge)(LIBBASETYPEPTR AudioDevice)
+{
+    BOOL idle;
+
+    if (!AttemptSemaphore(&emasys0.es_devsem))
+        return FALSE;
+    /* This protects worker lifetime. It cannot serialize removal with entry
+     * to the generated vectors on other CPUs.
+     */
+    idle = !AudioDevice->Expunging && AudioDevice->OpenCount == 0 && !ematsys0.ts_workeraddr;
+    if (idle)
+        AudioDevice->Expunging = TRUE;
+    ReleaseSemaphore(&emasys0.es_devsem);
+    return idle;
+}
+
 ADD2INITLIB(GM_UNIQUENAME(Init), 0)
 ADD2OPENDEV(GM_UNIQUENAME(Open), 0)
 ADD2CLOSEDEV(GM_UNIQUENAME(Close), 0)
+ADD2EXPUNGELIB(GM_UNIQUENAME(Expunge), 0)

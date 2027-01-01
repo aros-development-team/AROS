@@ -15,11 +15,13 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <aros/debug.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
+#include <exec/errors.h>
 #include <exec/tasks.h>
 #include <hardware/intbits.h>
 #include <proto/alib.h>
@@ -45,8 +47,9 @@ struct Task *m68kemu_host_task = &test_task;
 void m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
 BOOL m68k_eng_wait_idle(struct M68KEmuContext *) { std::abort(); }
-static ULONG clock_lo;
+static ULONG clock_lo, clock_hi;
 static constexpr ULONG clock_frequency = 709379;
+static ULONG clock_hz = clock_frequency;
 static unsigned checks, failures;
 
 static void expect(const char *label, ULONG got, ULONG golden)
@@ -72,7 +75,8 @@ static unsigned pervol_waits;
 static unsigned allocated_ports;
 static UBYTE audio_open_mask;
 static BYTE audio_open_priority;
-static constexpr UWORD audio_key = 0x42;
+static UWORD audio_key = 0x42;
+static bool audio_stolen;
 
 enum class DelayedAudioOp { abort_write, flush, close, pervol };
 
@@ -111,6 +115,11 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
         std::abort();
     if (--ctx->gil.depth == 0)
         ctx->gil.owner = nullptr;
+}
+
+void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
 }
 #endif
 
@@ -167,6 +176,11 @@ LONG OpenDevice(CONST_STRPTR name, ULONG, struct IORequest *io, ULONG)
         return ADIOERR_ALLOCFAILED;
     if (audio_open_mask)
     {
+        if (audio_stolen)
+        {
+            ++audio_key;
+            audio_stolen = false;
+        }
         io->io_Unit = reinterpret_cast<struct Unit *>(static_cast<IPTR>(audio_open_mask));
         audio->ioa_AllocKey = audio_key;
     }
@@ -288,13 +302,18 @@ void BeginIO(struct IORequest *io)
     record_audio(io);
     io->io_Error = 0;
     io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    if (audio_stolen && (io->io_Command == CMD_READ || io->io_Command == CMD_WRITE))
+    {
+        io->io_Unit = nullptr;
+        io->io_Error = ADIOERR_NOALLOCATION;
+    }
     if (delayed_audio && ((delayed_audio->op == DelayedAudioOp::flush && io->io_Command == CMD_FLUSH) ||
                           (delayed_audio->op == DelayedAudioOp::pervol && io->io_Command == ADCMD_PERVOL)))
     {
         delay_native_reply(io);
         return;
     }
-    if (!audio_async || io->io_Command != CMD_WRITE)
+    if (!audio_async || io->io_Command != CMD_WRITE || io->io_Error)
     {
         if (!(io->io_Flags & IOF_QUICK))
             io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
@@ -333,13 +352,15 @@ struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 ULONG m68kemu_host_read_eclock(struct Device *device, struct EClockVal *value)
 {
     if (device != &timer_device) std::abort();
-    value->ev_hi = 0;
+    value->ev_hi = clock_hi;
     value->ev_lo = clock_lo;
-    return clock_frequency;
+    return clock_hz;
 }
 
 void m68k_low_write_trap(struct M68KEmuContext *, ULONG, const char *) { std::abort(); }
 void m68k_planar_touch(struct M68KEmuContext *, ULONG, ULONG) { std::abort(); }
+
+BOOL m68k_task_removed(M68KEmuContext *) { return FALSE; }
 
 #include "chipset.inc"
 #include "constants.inc"
@@ -359,6 +380,7 @@ struct AROSMoira : MemoryCallbacks
     u32 pc0 = 0;
     ULONG d0 = 0, d1 = 0, a0 = 0, a1 = 0, a5 = 0, a6 = 0, isp = 0;
     unsigned ipl = 0;
+    unsigned cause_calls = 0;
     struct { unsigned ipl; } reg = {};
     bool nested = false, nested_done = false, nested_returned = false;
     /* The program's own CPU: the input handler guards let every access through. */
@@ -398,6 +420,17 @@ struct AROSMoira : MemoryCallbacks
 
 #include "engine.inc"
 #include "irq_stub.inc"
+
+M68KTaskState *m68k_ts(M68KEmuContext *ctx) { return &ctx->orphan; }
+
+ULONG M68KEmu_Call68k(M68KEmuContext *, void *outer, ULONG entry, const ULONG regs[15])
+{
+    auto &cpu = *static_cast<AROSMoira *>(outer);
+    ++cpu.cause_calls;
+    cpu.a1 = regs[9];
+    cpu.a5 = entry;
+    return 0;
+}
 
 #undef THUNK_D
 #undef THUNK_A
@@ -513,9 +546,9 @@ static void test_beam(AROSMoira &cpu, AROSMoira &other)
     expect("first beam read advances twice", cpu.read16(0xDFF006), 0x0002);
     ULONG value = 0;
     expect("engine high-byte read status", M68KEmu_EngineRead(nullptr, &cpu, 0xDFF016, 1, 0x800, &value), 0);
-    expect("POTGOR high", value, 0xFF);
+    expect("POTGOR high", value, 0x55);
     expect("POTGOR low", cpu.read8(0xDFF017), 0);
-    expect("odd custom word offset", cpu.read16(0xDFF017), 0xFF00);
+    expect("odd custom word offset", cpu.read16(0xDFF017), 0x5500);
     cpu.write8(0xDFF02A, 0x80);
     cpu.write8(0xDFF02D, 0xFF);
     expect("beam byte writes still dropped without extra ticks", cpu.read16(0xDFF006), 0x000A);
@@ -528,6 +561,103 @@ static void test_beam(AROSMoira &cpu, AROSMoira &other)
 }
 
 #ifdef CHIPSET_CONTROL_REGS
+static void test_startup_softint(AROSMoira &cpu, ULONG node)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+    if ((cpu.read16(0xDFF01C) & INTF_SOFTINT) && !(cpu.read16(intreqr) & INTF_SOFTINT))
+    {
+        cpu.a1 = node;
+        thunk_exec_Cause(cpu.ctx, &cpu);
+    }
+    poll(cpu, 0x800, 1);
+    expect("Cause on an idle enabled SOFTINT calls once without an IRQ",
+           cpu.cause_calls == 1 && cpu.a5 == 0x800 && cpu.a1 == 0x900 &&
+           !(cpu.read16(intreqr) & INTF_SOFTINT) && !cpu.ipl, 1);
+
+    cpu.write16(intreq, INTF_SETCLR | INTF_SOFTINT);
+    poll(cpu, 0x800, 1);
+    expect("startup SOFTINT is visible without dispatching an unowned request",
+           (cpu.read16(0xDFF01C) & INTF_SOFTINT) && (cpu.read16(intreqr) & INTF_SOFTINT) &&
+           !cpu.ipl, 1);
+    cpu.write16(intena, INTF_SOFTINT);
+    const UWORD masked = cpu.read16(0xDFF01C);
+    cpu.write16(intena, INTF_SETCLR | INTF_SOFTINT);
+    poll(cpu, 0x800, 1);
+    const ULONG target = enter_vector(cpu, 25, m68k_read32(cpu.ctx, 25 * 4));
+    expect("an explicit SOFTINT after Cause returns without a second call",
+           masked == 0x6028 && cpu.read16(0xDFF01C) == 0x602C && cpu.ipl == 1 &&
+           target == M68KEMU_RTE_ADDR &&
+           !(cpu.read16(intreqr) & INTF_SOFTINT) && cpu.cause_calls == 1, 1);
+    cpu.write16(intreq, INTF_SOFTINT);
+}
+
+static void test_startup_vblank(AROSMoira &cpu, ULONG node)
+{
+    constexpr ULONG intena = 0xDFF09A, intenar = 0xDFF01C, intreqr = 0xDFF01E;
+    poll(cpu, 0x800, 1024);
+    clock_lo += clock_frequency / 50 + 1;  /* a whole frame whatever its phase */
+    poll(cpu, 0x800, 1024);
+    expect("startup VERTB latches without raising an unowned IRQ",
+           (cpu.read16(intenar) & INTF_VERTB) && (cpu.read16(intreqr) & INTF_VERTB) &&
+           !cpu.ipl, 1);
+    if (cpu.read16(intenar) & INTF_VERTB)
+        exec_irq(cpu, 168, INTB_VERTB, node);
+    poll(cpu, 0x800, 1);
+    expect("the server added on enabled VERTB takes the frame",
+           cpu.ipl == 3 && start_irq(cpu, 3) && cpu.a5 == 0x800 && cpu.a1 == 0x900 &&
+           !return_irq(cpu, 3, 0) && !(cpu.read16(intreqr) & INTF_VERTB), 1);
+
+    cpu.write16(intena, INTF_VERTB);
+    clock_lo += clock_frequency / 50 + 1;  /* a whole frame whatever its phase */
+    poll(cpu, 0x800, 1024);
+    const bool masked = !cpu.ipl && !(cpu.read16(intenar) & INTF_VERTB) &&
+                        (cpu.read16(intreqr) & INTF_VERTB);
+    cpu.write16(intena, INTF_SETCLR | INTF_VERTB);
+    poll(cpu, 0x800, 1);
+    expect("clearing VERTB holds the next frame until re-enabled",
+           masked && cpu.read16(intenar) == 0x602C && cpu.ipl == 3 &&
+           start_irq(cpu, 3) && cpu.a5 == 0x800 && !return_irq(cpu, 3, 0), 1);
+    exec_irq(cpu, 174, INTB_VERTB, node);
+    expect("INTENAR keeps VERTB after the last server is removed",
+           cpu.read16(intenar), 0x602C);
+    clock_lo += clock_frequency / 50 + 1;  /* a whole frame whatever its phase */
+    poll(cpu, 0x800, 1024);
+    expect("VERTB left by the removed server raises no unowned IRQ",
+           (cpu.read16(intreqr) & INTF_VERTB) && !cpu.ipl, 1);
+    if (cpu.read16(intenar) & INTF_VERTB)
+        exec_irq(cpu, 168, INTB_VERTB, node);
+    poll(cpu, 0x800, 1);
+    expect("a server added again on enabled VERTB takes the frame",
+           cpu.ipl == 3 && start_irq(cpu, 3) && cpu.a5 == 0x800 && cpu.a1 == 0x900 &&
+           !return_irq(cpu, 3, 0) && !(cpu.read16(intreqr) & INTF_VERTB), 1);
+
+    cpu.write16(intena, INTF_VERTB);
+    exec_irq(cpu, 174, INTB_VERTB, node);
+    expect("VERTB the program cleared stays clear after the remove",
+           cpu.read16(intenar), 0x600C);
+}
+
+static void test_startup()
+{
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::array<UBYTE, 0x1000> memory{};
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    AROSMoira cpu(ctx.get());
+    clock_lo = 1000;
+    m68k_chipset_start(ctx.get());
+    expect("initial INTENAR", cpu.read16(0xDFF01C), 0x602C);
+    expect("initial DMACONR", cpu.read16(0xDFF002), 0x03F0);
+    expect("initial POTGOR", cpu.read16(0xDFF016), 0x5500);
+    install_default_irq_vectors(ctx.get());
+    constexpr ULONG node = 0x400;
+    m68k_write32(ctx.get(), node + 14, 0x900);
+    m68k_write32(ctx.get(), node + 18, 0x800);
+    test_startup_softint(cpu, node);
+    test_startup_vblank(cpu, node);
+    m68k_chipset_close(ctx.get());
+}
+
 static void test_adkcon()
 {
     constexpr ULONG adkcon = 0xDFF09E, adkconr = 0xDFF010;
@@ -536,12 +666,13 @@ static void test_adkcon()
     AROSMoira cpu(ctx.get());
 
     m68k_chipset_start(ctx.get());
-    expect("ADKCONR starts clear", cpu.read16(adkconr), 0);
+    expect("initial ADKCONR", cpu.read16(adkconr), 0x1100);
     cpu.write16(adkcon, setclr | 1);
-    expect("ADKCONR reads the bit ADKCON set", cpu.read16(adkconr), 1);
+    expect("ADKCONR reads the bit ADKCON set", cpu.read16(adkconr), 0x1101);
     m68k_chipset_start(ctx.get());
-    expect("a chipset start clears ADKCON", cpu.read16(adkconr), 0);
+    expect("a chipset start restores ADKCON", cpu.read16(adkconr), 0x1100);
 
+    cpu.write16(adkcon, 0x1100);
     cpu.write16(adkcon, setclr | 0x0005);
     cpu.write16(adkcon, setclr | 0x4100);
     expect("ADKCON word sets preserve previously set bits", cpu.read16(adkconr), 0x4105);
@@ -1019,6 +1150,178 @@ static void test_custom_irq(AROSMoira &cpu, AROSMoira &other)
     cpu.write16(intena, 0x7FFF);
 }
 
+static bool vblank_at(M68KEmuContext *ctx, UQUAD now)
+{
+    clock_hi = static_cast<ULONG>(now >> 32);
+    clock_lo = static_cast<ULONG>(now);
+    return m68k_vbl_due(ctx);
+}
+
+static void test_vblank_pal(M68KEmuContext *ctx)
+{
+    constexpr UQUAD start = (1ULL << 32) - clock_frequency;
+    vblank_at(ctx, start);
+    bool on_grid = true;
+    for (ULONG frame = 1; frame <= 50; ++frame)
+    {
+        UQUAD boundary = start + (frame * clock_frequency + 49) / 50;
+        on_grid &= !vblank_at(ctx, boundary - 1);
+        on_grid &= vblank_at(ctx, boundary);
+    }
+    expect("PAL VBlank follows each fractional boundary for a full second", on_grid, 1);
+
+    constexpr UQUAD second = start + clock_frequency;
+    vblank_at(ctx, second + 15000);
+    expect("PAL wait after late VBlank ends at E tick 28376 of the second",
+           m68k_chipset_wait_us(ctx, 0, 0), 18856);
+    bool due = vblank_at(ctx, second + 75000);
+    bool burst = vblank_at(ctx, second + 75000);
+    bool early = vblank_at(ctx, second + 85125);
+    expect("PAL gap preserves fractional VBlank phase",
+           due && !burst && !early && vblank_at(ctx, second + 85126), 1);
+}
+
+static void test_vblank_late(M68KEmuContext *ctx)
+{
+    vblank_at(ctx, 0);
+    unsigned ticks = 0;
+    for (ULONG us : {23000u, 42000u, 61000u, 80000u})
+        ticks += vblank_at(ctx, us);
+    expect("late VBlank polls through 80 ms", ticks, 4);
+
+    bool due = vblank_at(ctx, 161000);
+    expect("wait after a late VBlank ends at 180 ms",
+           m68k_chipset_wait_us(ctx, 0, 0), 19000);
+    bool burst = vblank_at(ctx, 161000);
+    bool early = vblank_at(ctx, 179999);
+    expect("one VBlank after a gap then the next on time",
+           due && !burst && !early && vblank_at(ctx, 180000), 1);
+}
+
+static void test_vblank_clock()
+{
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(0x10000);
+    ctx->mem = memory.data();
+    ctx->mem_size = memory.size();
+    m68k_chipset_start(ctx.get());
+    install_default_irq_vectors(ctx.get());
+    m68k_write32(ctx.get(), 0x400 + IRQ_IS_CODE, 0x800);
+    m68k_chipset_add_int_server(ctx.get(), INTB_VERTB, 0x400);
+
+    test_vblank_pal(ctx.get());
+    m68k_vbl_close(ctx.get());
+    clock_hz = 1000000;
+    test_vblank_late(ctx.get());
+    m68k_vbl_close(ctx.get());
+    constexpr UQUAD start = (1ULL << 32) - 21000;
+    vblank_at(ctx.get(), start);
+    bool wrapped = vblank_at(ctx.get(), start + 23000);
+    expect("late poll across E clock rollover keeps the previous boundary",
+           wrapped && vblank_at(ctx.get(), start + 40000), 1);
+    ++clock_hi;
+    expect("wait sees a full low-word cycle as overdue", m68k_chipset_wait_us(ctx.get(), 0, 0), 0);
+    expect("VBlank sees a full low-word cycle as overdue", m68k_vbl_due(ctx.get()), 1);
+    m68k_chipset_close(ctx.get());
+    clock_hi = 0;
+    clock_hz = clock_frequency;
+}
+
+static void test_masked_server(AROSMoira &cpu, UWORD bit, unsigned level)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+
+    cpu.write16(intena, bit);
+    cpu.write16(intreq, INTF_SETCLR | bit);
+    poll(cpu, 0x900, 1);
+    expect("masked request does not raise IPL", cpu.ipl, 0);
+    expect("masked request cannot call a server", start_irq(cpu, level), 0);
+    expect("masked request stays latched", cpu.read16(intreqr), bit);
+    cpu.write16(intena, INTF_SETCLR | bit);
+    poll(cpu, 0x900, 1);
+    expect("unmasking raises the pending level", cpu.ipl, level);
+    expect("unmasking calls the server", start_irq(cpu, level), 1);
+    expect("the first server runs after unmasking", cpu.a5, 0x824);
+    expect("Z clear ends the chain even with D0 zero", return_irq(cpu, level, 0, 0), 0);
+    expect("the claimed request is acknowledged", cpu.read16(intreqr), 0);
+    poll(cpu, 0x900, 1);
+    expect("no repeated interrupt after unmasking", cpu.ipl, 0);
+}
+
+static void test_forced_servers(AROSMoira &cpu, ULONG low, ULONG high, ULONG owner)
+{
+    constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
+    constexpr std::pair<ULONG, unsigned> cases[] = {
+        {INTB_PORTS, 2}, {INTB_EXTER, 6}, {INTB_AUD0, 4}
+    };
+
+    for (const auto &[source, level] : cases)
+    {
+        const UWORD bit = 1U << source;
+        cpu.write16(intena, bit);  /* PORTS and EXTER start enabled. */
+        exec_irq(cpu, 168, source, low);
+        expect("AddIntServer enables the source", cpu.read16(0xDFF01C) & bit, bit);
+        exec_irq(cpu, 168, source, high);
+        cpu.write16(intreq, INTF_SETCLR | bit);
+        poll(cpu, 0x900, 1);
+        expect("forced request raises its level", cpu.ipl, level);
+        expect("forced request starts the chain", start_irq(cpu, level), 1);
+        expect("higher priority runs first", cpu.a5, 0x824);
+        expect("D1 identifies the forced source", cpu.d1, bit);
+        expect("Z set continues even with D0 nonzero", return_irq(cpu, level, 1, 1), 1);
+        expect("the lower priority server runs", cpu.a5, 0x804);
+        expect("the chain finishes", return_irq(cpu, level, 0), 0);
+        expect("the request is acknowledged", cpu.read16(intreqr), 0);
+
+        cpu.sr = 0;
+        test_masked_server(cpu, bit, level);
+        cpu.sr = 0;
+        exec_irq(cpu, 162, source, owner);
+        cpu.write16(intreq, INTF_SETCLR | bit);
+        expect("the vector takes the request", start_irq(cpu, level), 1);
+        expect("the owner precedes both servers", cpu.a5, 0x844);
+        expect("the owner bypasses the chain", return_irq(cpu, level, 0), 0);
+        exec_irq(cpu, 162, source, 0);
+        exec_irq(cpu, 174, source, high);
+        exec_irq(cpu, 174, source, low);
+        cpu.sr = 0;
+    }
+}
+
+static void test_wait_audio(AROSMoira &cpu, ULONG source, ULONG server)
+{
+    auto *ctx = cpu.ctx;
+    const UWORD bit = 1U << source;
+    constexpr ULONG vbr = 0x1000, slot = vbr + (24 + 4) * 4;
+    m68k_write32(ctx, slot, 0x900);
+    exec_irq(cpu, 168, source, server);
+    cpu.write16(0xDFF09C, INTF_SETCLR | bit);
+    expect("no deadline for a program vector", m68k_chipset_wait_us(ctx, vbr, 0), 0xFFFFFFFFu);
+    expect("the program owns its level 4 vector", m68k_chipset_wait_irq(ctx, vbr, 0), 0);
+    expect("Wait leaves the program vector intact", m68k_read32(ctx, slot), 0x900);
+    expect("Wait respects IPL 4", m68k_chipset_wait_irq(ctx, 0, 4), 0);
+    expect("the audio request is still pending", cpu.read16(0xDFF01E), bit);
+
+    expect("audio IRQ is due without private audio", m68k_chipset_wait_us(ctx, 0, 0), 0);
+    const unsigned level = m68k_chipset_wait_irq(ctx, 0, 0);
+    expect("Wait dispatches the audio IRQ", level, 4);
+    if (level == 4)
+    {
+        M68KIrqCall call{};
+        expect("Wait calls the audio server", m68k_chipset_irq_next(ctx, level, 0, &call), 1);
+        expect("Wait selects the registered code", call.code, 0x824);
+        expect("Wait passes the server data", call.data, 0x1200);
+        expect("Wait passes the audio bit", call.mask, bit);
+        expect("the chain finishes", m68k_chipset_irq_next(ctx, level, 0, &call), 0);
+        expect("Wait releases the interrupt level", ctx->chipset.irq_active, 0);
+    }
+    expect("Wait acknowledges the request", cpu.read16(0xDFF01E), 0);
+    expect("Wait cannot dispatch the request twice", m68k_chipset_wait_irq(ctx, 0, 0), 0);
+    expect("no audio deadline remains", m68k_chipset_wait_us(ctx, 0, 0), 0xFFFFFFFFu);
+    exec_irq(cpu, 174, source, server);
+    cpu.write16(0xDFF09C, bit);
+}
+
 static void test_exec_irq()
 {
     constexpr ULONG intena = 0xDFF09A, intreq = 0xDFF09C, intreqr = 0xDFF01E;
@@ -1042,6 +1345,10 @@ static void test_exec_irq()
     server(high, 30, 0x824, 0x1200);
     server(peer, 30, 0x844, 0x1300);
     server(extra, 125, 0x864, 0x1400);
+
+    test_forced_servers(cpu, low, high, peer);
+    for (ULONG source = INTB_AUD0; source <= INTB_AUD3; ++source)
+        test_wait_audio(cpu, source, high);
 
     expect("SetIntVector starts with no handler", exec_irq(cpu, 162, INTB_AUD0, low), 0);
     expect("replacement returns the previous guest Interrupt", exec_irq(cpu, 162, INTB_AUD0, high), low);
@@ -1119,7 +1426,10 @@ static void test_exec_irq()
     expect("only the unremoved node is called", cpu.a5, 0x844);
     expect("chain ends after the remaining server", return_irq(cpu, 3, 0), 0);
     exec_irq(cpu, 174, INTB_VERTB, peer);
-    expect("removing last VBlank server masks its source", cpu.read16(0xDFF01C) & INTF_VERTB, 0);
+    cpu.write16(intreq, INTF_SETCLR | INTF_VERTB);
+    poll(cpu, 0x800, 1);
+    expect("removing last VBlank server masks its source", cpu.ipl, 0);
+    cpu.write16(intreq, INTF_VERTB);
 
     for (unsigned chip = 0; chip < 2; chip++)
     {
@@ -1251,6 +1561,8 @@ static void complete_audio(unsigned ch, BYTE error = 0)
     if (auto *io = audio_pending[ch])
     {
         io->io_Error = error;
+        if (error == ADIOERR_NOALLOCATION)
+            io->io_Unit = nullptr;
         audio_pending[ch] = nullptr;
     }
 }
@@ -1397,13 +1709,61 @@ static void test_register_pcm()
     audio_poll();
     expect("a stopped channel does not raise a reload IRQ", cpu.read16(intreqr) & audio_bits, 0);
     cpu.write16(dmacon, dma_set | dma_master | dma_aud0);
-    expect("restart reuses the native allocation", audio_opens, 2);
+    expect("restart replaces the lost allocation", audio_opens, 3);
     m68k_paula_free(ctx.get());
     expect("teardown drains all remaining writes", audio_aborts, 3);
-    expect("the owned native allocation closes once", audio_closes, 1);
+    expect("each owned allocation closes once", audio_closes, 2);
 
     audio_async = false;
     m68k_chipset_close(ctx.get());
+}
+
+static void test_paula_restart(BYTE error, bool clear_first, bool stolen)
+{
+    constexpr ULONG dmacon = 0xDFF096, dmaconr = 0xDFF002, intreqr = 0xDFF01E;
+    constexpr ULONG sample = M68KEMU_HEAP_BASE;
+    auto ctx = std::make_unique<M68KEmuContext>();
+    std::vector<UBYTE> memory(M68KEMU_CHIP_END);
+    ctx->mem = audio_memory = memory.data();
+    ctx->mem_size = memory.size();
+    m68k_chipset_start(ctx.get());
+    AROSMoira cpu(ctx.get());
+    audio_async = true;
+    cpu.write16(0xDFF0A0, sample >> 16);
+    cpu.write16(0xDFF0A2, sample & 0xFFFF);
+    cpu.write16(0xDFF0A4, 4);
+    const UWORD idle = cpu.read16(dmaconr);
+    cpu.write16(dmacon, 0x8001);
+    const unsigned opens = audio_opens;
+    audio_events.clear();
+    audio_stolen = stolen;
+    complete_audio(0, error);
+    poll(cpu, 0, 1024);
+    poll(cpu, 0, 1024);
+    expect("failed AUD0 stops without an IRQ or retry",
+           !(cpu.read16(intreqr) & INTF_AUD0) && cpu.read16(dmaconr) == idle &&
+           audio_events.empty() && audio_opens == opens, 1);
+
+    if (clear_first)
+        cpu.write16(dmacon, 1);
+    cpu.write16(dmacon, 0x8001);
+    unsigned writes = 0;
+    ULONG key = 0;
+    for (const auto &event : audio_events)
+        if (event[0] == CMD_WRITE)
+        {
+            ++writes;
+            key = event[2];
+        }
+    expect("AUD0 restarts once with the current allocation",
+           writes == 1 && audio_pending[0] && key == audio_key &&
+           audio_opens == opens + stolen && !(cpu.read16(intreqr) & INTF_AUD0), 1);
+    complete_audio(0);
+    poll(cpu, 0, 1024);
+    expect("the restarted write raises AUD0", cpu.read16(intreqr) & INTF_AUD0, INTF_AUD0);
+    m68k_paula_free(ctx.get());
+    m68k_chipset_close(ctx.get());
+    audio_stolen = audio_async = false;
 }
 
 #ifdef TEST_PAULA_WAITIO
@@ -1638,6 +1998,7 @@ int main(int argc, char **argv)
     {
         test_beam(cpu, other_cpu);
 #ifdef CHIPSET_CONTROL_REGS
+        test_startup();
         test_adkcon();
 #endif
         test_cia_registers(cpu, other_cpu);
@@ -1647,10 +2008,15 @@ int main(int argc, char **argv)
 #else
         test_irq(cpu);
 #endif
+        test_vblank_clock();
         test_exec_irq();
     }
     test_paula(cpu, other_cpu);
     test_register_pcm();
+    test_paula_restart(ADIOERR_NOALLOCATION, false, true);
+    test_paula_restart(ADIOERR_NOALLOCATION, true, true);
+    test_paula_restart(IOERR_ABORTED, false, false);
+    test_paula_restart(IOERR_ABORTED, true, true);
 #ifdef TEST_PAULA_WAITIO
     test_delayed_paula_reply();
 #endif

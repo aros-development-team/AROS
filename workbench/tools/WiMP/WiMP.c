@@ -8,10 +8,11 @@
 
     NAME
 
-        WiMP
+        WiMP -- Inspect and manipulate screens and windows.
 
     SYNOPSIS
 
+        WiMP
 
     LOCATION
 
@@ -19,21 +20,30 @@
 
     FUNCTION
 
-        Manipulates screens and windows
+        Select a screen or window in the list. Update refreshes the list.
+        The information view displays the selected object's address,
+        dimensions, position, flags and other Intuition properties.
 
-    INPUTS
+        For screens and windows, Front and Back change their stacking
+        order, and Origin moves the selected object to its origin.
+        For windows, Activate gives the window input focus, Zip toggles
+        its zip state, Hide hides it, and Show makes it visible at the
+        front. WiMP cannot hide its own main window.
 
-    RESULT
+        Rescue attempts to move misplaced windows back within their
+        screen or parent window. Show All makes hidden windows visible.
+        Both actions operate across all screens, not just the selection.
+        Rethink requests an Intuition display update.
 
     NOTES
 
-    EXAMPLE
+        Close asks for confirmation before directly closing the selected
+        window or screen. This is not a request for the owning application
+        to quit normally. Unsaved data may be lost, and the application
+        may no longer operate correctly. Prefer the application's own
+        close or quit command.
 
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
+        Rescue does not guarantee that an oversized window will fit.
 
 ******************************************************************************/
 

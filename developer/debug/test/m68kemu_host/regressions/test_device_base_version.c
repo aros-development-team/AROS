@@ -1,9 +1,7 @@
 /*
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
  *
- * Behavioural regression test: OpenDevice() populates lib_Version and
- * lib_Revision on the 68k device base from the native io->io_Device that
- * OpenDevice() returned (since OpenLibrary() by device name finds nothing).
+ * Only library bases call OpenLibrary(). Device versions come from io_Device.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -33,7 +31,7 @@ typedef int       BOOL;
 #define IOERR_OPENFAIL (-1)
 #define D(x) do { } while (0)
 
-struct M68KThunkEntry { UWORD lvo; IPTR (*fn)(void *, void *); };
+struct M68KEmuContext;
 struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; const void *fields; };
 
 #include "declarations.inc"
@@ -78,7 +76,11 @@ struct M68KIoMap {
     struct IORequest *native;
     struct MsgPort *ownport;
     ULONG kind;
-    BOOL pending;
+    BOOL pending, queued, waiting, draining, close_deferred, lost_process_port;
+    BOOL retry_reply_port;
+    struct Task *submitter;
+    struct Task *departed;
+    struct M68KIoMap *audio_owner;
 };
 
 struct M68KEmuContext {
@@ -112,14 +114,17 @@ static BOOL m68k_in_mem(struct M68KEmuContext *ctx, ULONG a, ULONG n)
 { return a && a < ctx->mem_size && n <= ctx->mem_size - a; }
 static void *m68k_to_host(struct M68KEmuContext *ctx, ULONG a)
 { return (a && a < ctx->mem_size) ? ctx->mem + a : NULL; }
+#define m68k_to_host_or_shadow m68k_to_host
 static APTR AllocVec(ULONG s, ULONG f) { return (f & MEMF_CLEAR) ? calloc(1, s) : malloc(s); }
 static void FreeVec(APTR p) { free(p); }
 static struct Task *FindTask(CONST_STRPTR n) { (void)n; return &g_task; }
+static unsigned library_opens;
+static struct Library native_lib = { .lib_Version = 47, .lib_Revision = 5 };
+
 static struct Library *OpenLibrary(CONST_STRPTR name, ULONG ver)
 {
-    /* Native OpenLibrary() cannot open .device modules; always returns NULL. */
-    (void)name; (void)ver;
-    return NULL;
+    ++library_opens;
+    return (ver == 0 && !strcmp(name, "fixture.library")) ? &native_lib : NULL;
 }
 static void CloseLibrary(struct Library *lib) { (void)lib; }
 static const struct M68KStructLayout *shadow_find_layout(const char *n) { (void)n; return NULL; }
@@ -235,6 +240,30 @@ static void cleanup_ioreqs(struct M68KEmuContext *ctx)
     }
 }
 
+static void check_library_after_devices(struct M68KEmuContext *ctx)
+{
+    ULONG base = M68KEmu_SetupLibBase(ctx, ctx->num_libs, "fixture.library", 1, NULL, 0,
+                                      NULL, 0);
+    CHECK(library_opens == 1 && base &&
+          m68k_read16(ctx, base + M68K_LIB_VERSION) == native_lib.lib_Version &&
+          m68k_read16(ctx, base + M68K_LIB_REVISION) == native_lib.lib_Revision,
+          "only fixture.library called OpenLibrary and copied its native version");
+}
+
+static void check_resource(struct M68KEmuContext *ctx, ULONG addr, const char *name)
+{
+    struct FakeCpu cpu = { 0 };
+    unsigned before = library_opens;
+
+    snprintf((char *)(ctx->mem + addr), 32, "%s", name);
+    cpu.a[1] = addr;
+    ULONG base = (ULONG)thunk_exec_OpenResource(ctx, &cpu);
+    CHECK(library_opens == before && base && M68KEmu_FindLibBase(ctx, name) == base &&
+          m68k_read16(ctx, base + M68K_LIB_VERSION) == 0 &&
+          m68k_read16(ctx, base + M68K_LIB_REVISION) == 0,
+          "OpenResource returns a named CIA base at version 0.0 without OpenLibrary");
+}
+
 int main(void)
 {
     struct M68KEmuContext ctx;
@@ -259,6 +288,7 @@ int main(void)
     cpu.d[0] = (ULONG)-1;
     cpu.a[1] = io1;
     CHECK(m68k_OpenDevice(&ctx, &cpu) == 0, "OpenDevice(console.device) succeeds");
+    CHECK(library_opens == 0, "console.device does not call OpenLibrary");
     ULONG dev1 = m68k_read32(&ctx, io1 + IO_DEVICE);
     CHECK(dev1 != 0, "io_Device populated with 68k device base");
     CHECK(m68k_read16(&ctx, dev1 + M68K_LIB_VERSION) == 41,
@@ -287,6 +317,9 @@ int main(void)
           m68k_read16(&ctx, dev1 + M68K_LIB_VERSION) == 41 &&
           m68k_read16(&ctx, dev1 + M68K_LIB_REVISION) == 3,
           "re-opening console.device reuses base and preserves lib_Version/lib_Revision");
+    check_library_after_devices(&ctx);
+    check_resource(&ctx, name_addr, "ciaa.resource");
+    check_resource(&ctx, name_addr, "ciab.resource");
     cleanup_ioreqs(&ctx);
 
     /* 4. Full library table (devbase == 0): must not write to low memory */

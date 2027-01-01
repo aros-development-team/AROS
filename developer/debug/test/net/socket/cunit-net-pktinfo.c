@@ -37,8 +37,8 @@ static unsigned ifindex, ifindex2;
 
 #define GROUP "239.255.77.1"
 
-#define NEED_IF() do { if (ifaddr.s_addr == INADDR_ANY) { CU_PASS("no IPv4 address on the interface - skipping"); return; } } while (0)
-#define NEED_TWO() do { if (ifaddr.s_addr == INADDR_ANY || ifaddr2.s_addr == INADDR_ANY) { CU_PASS("no second interface with an IPv4 address - skipping"); return; } } while (0)
+#define NEED_IF() do { if (ifaddr.s_addr == INADDR_ANY) { ST_SKIP("no IPv4 address on the interface"); return; } } while (0)
+#define NEED_TWO() do { if (ifaddr.s_addr == INADDR_ANY || ifaddr2.s_addr == INADDR_ANY) { ST_SKIP("no second interface with an IPv4 address"); return; } } while (0)
 
 /* A control buffer aligned for struct cmsghdr. */
 typedef union { struct cmsghdr h; char b[256]; } ctlbuf;

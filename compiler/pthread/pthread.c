@@ -69,6 +69,8 @@ static LONG tlsslot;
 // identifier above the table instead, counted up and kept in a second slot.
 static LONG idslot;
 static pthread_t foreignids;
+// A worker's own index + 1, so GetThreadId() need not search threads[].
+static LONG selfslot;
 #endif
 
 //
@@ -158,6 +160,35 @@ ThreadInfo *GetSelfInfo(void)
     return GetThreadInfo(thread == PTHREAD_THREADS_MAX ? 0 : thread);
 }
 
+// Called with thread_sem held before the first worker starts: the slot
+// workers keep their index in. Without it GetThreadId() searches.
+void PrepareSelfSlot(void)
+{
+#if defined(__AROS__)
+    struct Library *TaskResBase;
+
+    if (selfslot)
+        return;
+    ObtainSemaphore(&tls_sem);
+    if (!tlstaskres)
+        tlstaskres = OpenResource("task.resource");
+    if ((TaskResBase = tlstaskres))
+        selfslot = AllocTaskStorageSlot();
+    ReleaseSemaphore(&tls_sem);
+#endif
+}
+
+// A starting worker records its index for GetThreadId().
+void SetSelfSlot(pthread_t thread)
+{
+#if defined(__AROS__)
+    struct Library *TaskResBase = tlstaskres;
+
+    if (selfslot && thread < PTHREAD_THREADS_MAX)
+        SetTaskStorageSlot(selfslot, thread + 1);
+#endif
+}
+
 // The identifier of a calling task that is not a pthread: the same value on
 // every call, different from every other task's and never below
 // PTHREAD_THREADS_MAX. 0 if it cannot be stored.
@@ -203,6 +234,18 @@ pthread_t GetThreadId(struct Task *task)
     pthread_t i, used = __atomic_load_n(&threads_used, __ATOMIC_ACQUIRE);
 
     DB2(bug("%s(%p)\n", __FUNCTION__, task));
+
+#if defined(__AROS__)
+    // the calling worker's slot, checked as the search below would
+    if (selfslot && task && task == GET_THIS_TASK)
+    {
+        struct Library *TaskResBase = tlstaskres;
+
+        i = (pthread_t)GetTaskStorageSlot(selfslot);
+        if (i-- && i < used && threads[i]->task == task && !threads[i]->finished)
+            return i;
+    }
+#endif
 
     // 0 is main task, First thread id will be 1 so that it is different than default value of pthread_t
     for (i = 0; i < used; i++)
@@ -251,6 +294,12 @@ static int __m68k_sync_lock_test_and_set(int *v, int n)
 #define __sync_lock_release(v) __m68k_sync_lock_test_and_set(v, 0)
 #endif
 
+#if defined(__AROS__) && !defined(__AMIGA__)
+// UNIT_MICROHZ opened once per program: timed waits copy its device and unit
+static struct timerequest timertemplate;
+static BOOL timeropen;
+#endif
+
 BOOL OpenTimerDevice(struct IORequest *io, struct MsgPort *mp, struct Task *task)
 {
     BYTE signal;
@@ -290,6 +339,11 @@ BOOL OpenTimerDevice(struct IORequest *io, struct MsgPort *mp, struct Task *task
     io->io_Unit = DOSBase->dl_TimeReq->tr_node.io_Unit;
     io->io_Error = 0;
     return TRUE;
+#elif defined(__AROS__)
+    io->io_Device = timeropen ? timertemplate.tr_node.io_Device : NULL;
+    io->io_Unit = timertemplate.tr_node.io_Unit;
+    io->io_Error = 0;
+    return timeropen;
 #else
     return !OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, io, 0);
 #endif
@@ -309,6 +363,8 @@ void CloseTimerDevice(struct IORequest *io)
 
 #if defined(__AMIGA__) && !defined(__MORPHOS__)
     io->io_Device = (struct Device *)-1;
+#elif defined(__AROS__)
+    io->io_Device = NULL;
 #else
     if (io->io_Device != NULL)
         CloseDevice(io);
@@ -520,7 +576,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
                   pthread_mutex_lock() path.
 
     RESULT
-        0 when the timed helper reports success; EINVAL for NULL mutex,
+        0 on success; EINVAL for NULL mutex,
         invalid nanoseconds, or timer-device failure; EDEADLK for detected
         nonrecursive self-lock; ETIMEDOUT if the deadline has passed. Other
         try-lock errors propagate.
@@ -532,11 +588,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
     BUGS
         A NULL deadline is treated as an unbounded lock rather than rejected.
-        An immediately successful pthread_mutex_trylock() is followed by
-        another timed semaphore acquisition instead of an immediate return.
-        This can increase the Exec semaphore nest count twice, so one
-        pthread_mutex_unlock() may not fully release the mutex. No
-        independently selected clock is supported.
+        No independently selected clock is supported.
 
     SEE ALSO
         pthread_mutex_lock()
@@ -558,14 +610,14 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     result = pthread_mutex_trylock(mutex);
-    if (result != 0)
-    {
-        // pthread_mutex_trylock returns EBUSY when a deadlock would occur
-        if (result != EBUSY)
-            return result;
-        else if (mutex->kind != PTHREAD_MUTEX_RECURSIVE && SemaphoreIsMine(&mutex->semaphore))
-            return EDEADLK;
-    }
+    if (result == 0)
+        return 0;
+
+    // pthread_mutex_trylock returns EBUSY when a deadlock would occur
+    if (result != EBUSY)
+        return result;
+    else if (mutex->kind != PTHREAD_MUTEX_RECURSIVE && SemaphoreIsMine(&mutex->semaphore))
+        return EDEADLK;
 
     return _obtain_sema_timed(&mutex->semaphore, abstime, SM_EXCLUSIVE);
 }
@@ -2760,6 +2812,10 @@ int __pthread_Init_Func(void)
 #ifdef __AROS__
     __stdc_set_taskexit(__pthread_TaskExit);
 #endif
+#if defined(__AROS__) && !defined(__AMIGA__)
+    timertemplate.tr_node.io_Message.mn_Length = sizeof(timertemplate);
+    timeropen = !OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)&timertemplate, 0);
+#endif
     return TRUE;
 }
 
@@ -2803,6 +2859,15 @@ void __pthread_Exit_Func(void)
     threads_used = 1;
     ReleaseSemaphore(&thread_sem);
 
+#if defined(__AROS__) && !defined(__AMIGA__)
+    // no thread is left to wait on it
+    if (timeropen)
+    {
+        CloseDevice((struct IORequest *)&timertemplate);
+        timeropen = FALSE;
+    }
+#endif
+
 #if defined(__AROS__)
     // Freed slots are not cleared in the tasks that used them, so give
     // back what this task holds before the slot can be handed out again.
@@ -2826,6 +2891,13 @@ void __pthread_Exit_Func(void)
         SetTaskStorageSlot(idslot, 0);
         FreeTaskStorageSlot(idslot);
         idslot = 0;
+    }
+    if (selfslot)
+    {
+        struct Library *TaskResBase = tlstaskres;
+
+        FreeTaskStorageSlot(selfslot);
+        selfslot = 0;
     }
 #endif
 }

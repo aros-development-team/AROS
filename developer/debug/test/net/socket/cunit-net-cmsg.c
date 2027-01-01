@@ -469,7 +469,7 @@ void testCMSG_V4_MCAST(void)
     if (IoctlSocket(s, SIOCGIFADDR, (char *)&ifr) != 0 ||
             ((struct sockaddr_in *)&ifr.ifr_addr)->sin_family != AF_INET) {
         CloseSocket(s);
-        CU_PASS("no IPv4 address on the interface - skipping");
+        ST_SKIP("no IPv4 address on the interface");
         return;
     }
     r = socket(AF_INET, SOCK_DGRAM, 0);     /* on the wildcard address */

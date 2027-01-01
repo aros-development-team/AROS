@@ -52,6 +52,15 @@ reports to the program's vector handler or the running task's `tc_TrapCode`
 fallback as described in `ENGINE.md`) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
+With the active FPU profile, the 68k ExecBase reports a 68040 with
+`AFF_68881`, `AFF_68882` and `AFF_FPU40`. Unsupported forms still take
+Line-F. The dedicated input handler CPU shares these flags but cannot
+execute FPU instructions.
+
+`AddTask()` leaves `tc_TrapData` and any nonzero `tc_TrapCode` untouched.
+It fills a zero `tc_TrapCode` from the current 68k ExecBase `TaskTrapCode`,
+copies the current `TaskTrapAlloc`, and clears the task's `tc_TrapAble`.
+A supplied handler address is checked at exception dispatch.
 
 **Not emulated**: Interrupts, DMA.
 
@@ -63,6 +72,10 @@ targets; where
 it is absent `jit` refuses the run and `auto` uses the interpreter. Without
 the variable the interpreter runs everything, as before. See `INTERNALS.md`,
 The Optional Engine.
+
+Only standalone aarch64, riscv64 and x86_64 builds install `ENVARC:M68KEMU_CPU`
+containing `auto` alongside `m68kjit.library`. Setting `M68KEMU_CPU` to
+`interpreter` selects the interpreter.
 
 ### Containment Memory Model
 
@@ -101,10 +114,14 @@ are served by `m68kemu_chipset.c`:
   **INTENAR/INTENA** (`$DFF01C`/`$DFF09A`), **INTREQR/INTREQ**
   (`$DFF01E`/`$DFF09C`), and **ADKCONR/ADKCON** (`$DFF010`/`$DFF09E`); writes to
   `DMACON`, `INTENA`, `INTREQ`, and `ADKCON` use bit 15 set/clear semantics,
-  while the paired read registers return stored bits or status. Startup state
-  sets `DMACON` to `$0240` (`DMAEN | BLTEN`) and `INTENA` to `$6008`
-  (`INTEN | EXTER | PORTS`). `ADKCON` stores bits 0-14 and reads them back via
-  `ADKCONR`; the stored bits have no effect yet.
+  while the paired read registers return stored bits or status. At startup
+  `DMACONR` reads `$03F0` (no audio), `ADKCONR` reads `$1100` and `INTENAR`
+  reads `$602C` (INTEN, EXTER, VERTB, PORTS and SOFTINT). VERTB and SOFTINT
+  are readback only until the program adds a server or writes the corresponding
+  `INTENA` bit. Clearing VERTB masks delivery while frames still set `INTREQ`.
+- **Vertical blank** follows a 50 Hz schedule from the native E clock.
+  Late polls preserve the next boundary, including fractional E ticks.
+  A parked program uses the same schedule when waiting for VERTB.
 - **Blitter**: **BLTDDAT** (`$DFF000`, read-only), **BLTCON0/BLTCON1/BLTCON0L**,
   **BLTAFWM/BLTALWM**, **BLTxPTH/L**, **BLTxMOD**, **BLTxDAT**, **BLTSIZE**,
   and ECS **BLTSIZV/BLTSIZH** (`$DFF040-$DFF074`). Supports area mode (ascending
@@ -115,8 +132,15 @@ are served by `m68kemu_chipset.c`:
   forwarded to native `audio.device` (either the program's allocated channels or
   a private allocation for register-only players); on the private allocation,
   single-buffer completion latches `INTF_AUD0..3` in `INTREQ`. `AUDxDAT` (PIO
-  audio) is ignored.
-- **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed).
+  audio) is ignored. A failed write clears the channel bit in `DMACONR`
+  without changing `INTREQR`. To restart, the program sets that bit again
+  in `DMACON`. On the native mixer, the interrupt marks logical
+  sample consumption. The nominal delay over direct AHI playback is 65 ms,
+  and a late handover can cause a gap.
+  The mixer requires `ahi.device` V6 or later for 32-bit stereo output.
+  With stereo panning, headroom for two channels per side and center pan
+  together lower each channel by about 12 dB compared with separate AHI voices.
+- **POTGOR** (`$DFF016`) reads `$5500` (no buttons pressed).
 - **CIA-A and CIA-B**: Port registers (`PRA/PRB/DDRA/DDRB`), 16-bit timers A and
   B scaled from native `timer.device` E-clock ticks to the 709379 Hz PAL E-clock,
   24-bit TOD counters scaled directly from native E-clock ticks (50 Hz CIA-A,
@@ -142,27 +166,40 @@ raises a Line-A exception. The exception handler:
 4. Executes the corresponding native thunk function
 5. Returns control to the m68k code via an RTE instruction
 
+After the call the program finds the result in D0 and the condition codes
+of `TST.L D0`, as it would after a 68k library function that ends by loading
+its result. A thunk that computes its own codes (the math libraries) supplies
+them instead. X is preserved. Calls answered by 68k code keep that code's
+flags.
+
 Unimplemented LVOs return 0 with a debug log message.
+
+An A-line word the dispatcher does not claim takes vector 10 in the
+program's vector table, with the stacked PC pointing at the word. If the
+slot is zero or still points at the startup RTE, the fault stub reports
+exception 10 and stops the program. Installing a handler leaves library
+calls working through the same dispatcher.
 
 ### Thunk System
 
 Thunks bridge the gap between the m68k calling convention (registers D0-D7/A0-A6)
 and native AROS C functions. There are two kinds:
 
-- **Auto-generated thunks** (810 across 17 libraries): Created by
+- **Auto-generated thunks** (785 across 17 libraries): Created by
   `m68kemu_thunkgen.py` from Amiga FD files and NDK clib prototype headers.
   The generator parses C prototypes for full type information, automatically
   emitting correct pointer translation code: `m68k_to_host_or_shadow` for
-  struct pointers (256 uses), `m68k_to_host` for string pointers (133 uses),
-  `m68k_to_native_taglist` for TagItem arrays (73 uses), `resolve_rp` for
-  RastPort resolution (63 uses), and `shadow_create_by_name` for return values
-  that need shadow wrapping (34 uses).
+  struct pointers (247 uses), `m68k_to_host` for string pointers (132 uses),
+  `m68k_to_native_taglist` for TagItem arrays (67 uses), `resolve_rp` for
+  RastPort resolution (62 uses), and `shadow_create_by_name` for return values
+  that need shadow wrapping (30 uses).
 
-- **Manual thunks** (~100) for functions needing special handling:
+- **Manual thunks** (~126) for functions needing special handling:
   - **exec**: `OpenLibrary` (fake base creation + m68k library fallback),
     `AllocMem`/`FreeMem`/`AllocVec`/`FreeVec` (containment heap),
     `CreatePool`/`AllocPooled`/`FreePooled` (fake pool handle),
     `FindTask` (Process shadow with pr_CLI), `RawDoFmt` (custom %s/%d),
+    `AddTask`/`RemTask` (start a task or stop it and wait for teardown or detachment),
     `WaitPort`/`GetMsg`/`ReplyMsg` (IDCMP shadow management),
     `Supervisor` (68020 exception frame trampoline),
     `Forbid`/`Permit`/semaphores (no-ops — single-threaded)
@@ -187,16 +224,39 @@ Device I/O is supported through the exec thunks. The full chain works:
 1. `CreateMsgPort` → native MsgPort, returns shadow address
 2. `CreateIORequest` → native IORequest, returns shadow address
 3. `OpenDevice` → resolves IORequest shadow, calls native OpenDevice
-4. `DoIO`/`SendIO`/`WaitIO`/`CheckIO`/`AbortIO` → resolve shadow, call native
+4. `DoIO`/`SendIO`/`WaitIO`/`CheckIO`/`AbortIO` operate on native requests.
+   Timer `DoIO()` calls `BeginIO()` once and returns directly on quick completion.
+   Pending `timer.device` `WaitIO()` and `DoIO()` serve interrupts between sleeps
+   using the task's private timer. A missing CPU or private timer, a missing
+   reply port or a recursive lock hold leaves the native wait in use.
+   A live polling `WaitIO()` makes one release and one obtain. A recursive
+   release can leave the lock held. When the poller sees the stop, it
+   aborts an eligible incomplete request once. The reply bound starts after
+   any native abort returns. An incomplete request at the final locked
+   sample lets the remover return while the stopped runner keeps polling.
+   The program must keep the request and buffers live until completion. On
+   collection the bridge clears pending and marks `NT_FREEMSG` if the mapping
+   still matches. A runner stopped during native `DoIO()` or `WaitIO()`
+   skips result copy-out on return.
 5. `CloseDevice`/`DeleteIORequest`/`DeleteMsgPort` → cleanup
 
 Shadow layouts exist for IORequest, IOStdReq, IOExtSer, IOExtTD, IOAudio,
 IODRPReq, IODRPTagsReq, and several printer IO structs.
 
+When the program holds the lock and waits for input.device in
+`DoSyncAction()`, its 68k input handlers pass the chain on when they detect the wait,
+including events added by Intuition. They miss that chain and cannot
+filter it later. See [Device I/O Path](INTERNALS.md#device-io-path).
+If another handler replaced the original event before the program slept,
+a bid already in progress checks for the wait on a 1 ms timer.
+
 **Known limitation**: After `DoIO`/`WaitIO` complete, the native IORequest
 fields (io_Error, io_Actual, etc.) are not synced back to the m68k shadow.
 Programs reading these fields from m68k space will see stale values. See
 [INTERNALS.md](INTERNALS.md) for details.
+
+After the task waiting in `DoIO` or `WaitIO` is removed, the program
+cannot rely on the request fields to tell when native access has ended.
 
 ### C Startup Library Auto-Open
 
@@ -289,10 +349,11 @@ This makes m68k binary execution fully transparent: no special commands needed.
 2. `RunHunk` creates a 32 MB containment buffer and heap
 3. Hunk segments are loaded into containment memory (with relocations applied)
 4. exec.library and dos.library fake bases are set up with A-line trap jump tables
-5. ExecBase shadow is initialized at address 4 (AttnFlags set to 68040, no FPU)
+5. ExecBase shadow is initialized at address 4
 6. `AutoOpenLibs` scans for C startup library tables and pre-fills them
 7. Sentinel address (`0x00DEAD00`) is pushed as return address
-8. Moira CPU starts executing at the entry point in M68LC040 mode
+8. After root CPU selection, AttnFlags is set once (0x007F with the active FPU
+   profile, 0x000F otherwise). Moira CPU starts executing at the entry point in M68LC040 mode
 9. Library calls trigger A-line traps → thunk dispatch → native AROS calls
 10. When the program does RTS to the sentinel, execution stops
 11. Context is destroyed, exit code returned to AROS
@@ -303,24 +364,24 @@ The following 17 libraries are natively thunked (m68k calls → native AROS):
 
 | Library | Auto | Manual | Total | Key Coverage |
 |---------|------|--------|-------|-------------|
-| exec.library | 78 | 36 | 114 | Memory, tasks, signals, semaphores, messages, devices, libraries |
-| dos.library | 111 | 48 | 159 | File I/O, locks, CLI, pattern matching, ReadArgs, packets |
-| intuition.library | 130 | 8 | 138 | Windows, screens, gadgets, menus, IDCMP, requesters |
-| graphics.library | 172 | 12 | 184 | Rendering, text, blitting, layers, fonts, colors |
-| layers.library | 40 | — | 40 | Layer management |
+| exec.library | 72 | 43 | 115 | Memory, tasks, signals, semaphores, messages, devices, libraries |
+| dos.library | 110 | 49 | 159 | File I/O, locks, CLI, pattern matching, ReadArgs, packets |
+| intuition.library | 127 | 11 | 138 | Windows, screens, gadgets, menus, IDCMP, requesters |
+| graphics.library | 169 | 15 | 184 | Rendering, text, blitting, layers, fonts, colors |
+| layers.library | 29 | 11 | 40 | Layer management |
 | utility.library | 42 | — | 42 | TagItem processing, hooks, date functions |
 | gadtools.library | 18 | — | 18 | GadTools gadget toolkit |
 | asl.library | 8 | 8 | 8 | File/font/screenmode requesters (the manual thunks take over all eight calls) |
 | commodities.library | 29 | — | 29 | Input event handling |
-| cybergraphics.library | 24 | — | 24 | RTG (retargetable graphics) |
+| cybergraphics.library | 22 | 16 | 24 | RTG (retargetable graphics) |
 | datatypes.library | 30 | — | 30 | Multimedia data type system |
 | diskfont.library | 3 | — | 3 | Disk-based font loading |
 | expansion.library | 22 | — | 22 | Expansion board management |
 | icon.library | 21 | — | 21 | Workbench icon handling |
 | iffparse.library | 40 | — | 40 | IFF file parsing |
 | keymap.library | 4 | — | 4 | Keyboard mapping |
-| locale.library | 34 | — | 34 | Localization |
-| **Total** | **810** | **~100** | **~910** | |
+| locale.library | 33 | 1 | 34 | Localization |
+| **Total** | **785** | **~126** | **~911** | |
 
 Libraries not in this list are loaded as m68k code and executed
 within the emulator.
@@ -342,7 +403,10 @@ within the emulator.
 
 ### CPU
 
+- The 68040 MMU registers support supervisor MOVEC readback with translation disabled.
+  PTEST leaves MMUSR intact.
 - No interrupt delivery to m68k code (INTREQR/INTENA return 0)
+- Several missed vertical blanks produce only one interrupt request.
 - Single-threaded: one m68k instruction at a time, no cycle counting
 
 ### Memory
@@ -356,14 +420,52 @@ within the emulator.
 
 - `RawDoFmt` only handles %s, %d, and %ld; other specifiers get basic fallback
 - `CreatePool` returns fake handle; pool semantics not preserved
+- An accepted `RemTask(other)` ends a task started by the program with
+  `AddTask()` and normally returns after the runner's teardown. The remover
+  abandons the wait on a program fault or its own removal. The bridge logs
+  a refusal and leaves the target's state unchanged if the caller lacks
+  task state or lock ownership at depth one, is in a callback or interrupt,
+  or has raised IPL. The bound counts 50 one-tick delays from samples under
+  the lock and resets on excluded samples. Pre-start and teardown have no
+  deadline. If a native call exceeds the bound or polling `WaitIO()` still
+  sees no reply 50 ticks after any abort returns, the remover returns
+  without faulting the program. `AddTask()` can reuse the Task address
+  immediately. The old runner executes no more 68k code and keeps the
+  context alive until it unwinds, possibly indefinitely. Late teardown
+  skips `tc_MemEntry` entirely, leaving those blocks for the program or
+  arena cleanup. A call returning at the last sample can still cause
+  detachment. Restoring `Forbid()` or `Disable()` nesting can still wait
+  for an active engine call.
+- An AddTask runner with its own task state normally uses its timer for
+  `Delay()` even without a chipset deadline, and checks for removal between
+  fallback ticks. After a full lock release and when the runner is scheduled,
+  the private signal wakes the timer wait so it can reap the request.
+  On the orphan task state, Delay can take the older native route and wait its full duration.
+- Ending an AddTask runner can leave semaphores held, including grants from
+  an unfinished `ObtainSemaphoreList()`, blit nodes queued or a native audio
+  allocation without a Paula attachment. An audio close can defer and leave
+  an existing attachment, and a Paula reclaim can lead to later native calls
+  while the runner unwinds.
 - `Forbid`/`Permit`/semaphores are no-ops (single-threaded assumption)
 - A commodities broker stays registered when its program ends. Object deletion
   can leave stale handles, a deleted parent can leave its children linked to
   freed storage, and a live object can still name a deleted port.
+- `LockBitMapTagList` with `LBMI_BASEADDRESS` returns NULL when the bitmap's
+  pixels are not in the program's memory.
 
 ### Device I/O
 
 - Endianness issues for structured (non-byte) io_Data buffers
+- A stalled native `audio.device` worker can block its caller indefinitely,
+  including during the last `CloseDevice()`.
+- `CloseDevice()`, task exit and context teardown poll eligible in-flight
+  requests for a bounded time before closing or deferring; a close that
+  defers stays deferred until a later `CloseDevice()` retry or context
+  teardown. A request retained on a departed Process port cannot be closed
+  by a surviving task. Requests a child leaves outstanding hold only that
+  child's storage until those slots are collected, released or resubmitted
+  after completion, or until teardown, and outstanding I/O at teardown can
+  keep the program's memory allocated.
 
 ### Shadow System
 
@@ -383,6 +485,8 @@ within the emulator.
   audio modulation, disk, or UART
 - Non-blitter/non-audio `DMACON` bits (copper, bitplane, sprite, disk, `BLTPRI`)
   are stored and read back in `DMACONR` with no hardware effect
+- Reopening a lost private Paula allocation interrupts other voices and
+  requires all four audio channels to be available together.
 - Blitter executes synchronously when `DMAEN | BLTEN` are set; beam advances
   only on register reads (2 color clocks per read), not per-instruction
 - CIA `SDR` serial shift register, external `CNT` pulses, TOD alarm writes/IRQs,
@@ -416,8 +520,8 @@ within the emulator.
 | File | Description |
 |------|-------------|
 | `m68kemu_thunks.h` | THUNK_D/A/PTR/DPTR/SET_D/SET_A macros, thunk entry/table structs |
-| `m68kemu_thunks.c` | ~100 manual thunks, shadow registration, OpenLibrary with auto-registration |
-| `m68kemu_thunks_gen.c` | 810 auto-generated type-aware thunks across 17 libraries |
+| `m68kemu_thunks.c` | ~126 manual thunks, shadow registration, OpenLibrary with auto-registration |
+| `m68kemu_thunks_gen.c` | 785 auto-generated type-aware thunks across 17 libraries |
 | `m68kemu_thunkgen.py` | Generator: reads FD files + NDK clib protos → emits C thunks with correct pointer translation |
 
 ### Shadow Struct System

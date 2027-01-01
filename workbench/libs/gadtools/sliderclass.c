@@ -224,7 +224,7 @@ IPTR GTSlider__GM_HANDLEINPUT(Class *cl, Object *o, struct gpInput *msg)
     /* Mousemove ? */
     if ((ie->ie_Class == IECLASS_RAWMOUSE) && (ie->ie_Code == IECODE_NOBUTTON))
     {
-        LONG top;
+        IPTR top;
         
         /* Get the PGA_Top attribute */
         DoSuperMethod(cl, o, OM_GET, PGA_Top, (IPTR) &top);

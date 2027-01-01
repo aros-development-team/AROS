@@ -43,6 +43,10 @@ typedef struct _fcb
        zero-filled when data is written there; reads at the position see
        EOF. Maintained by the __dos64 helpers under io_lock. */
     QUAD seekpastend;
+    /* Date to give the file when it is closed, NULL when none: utimes() on
+       a file that is open for writing here. DOS stamps a written file when
+       it is closed, which would replace the date that was set. */
+    struct DateStamp *closedate;
 
 } fcb;
 
@@ -53,6 +57,44 @@ typedef struct _fcb
    (which also lock). A NULL/absent handle needs no serialisation. */
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
+
+/* Count the descriptors on an fcb. io_lock is not taken for this: a Task
+   that waits in a read holds it for as long as the read takes, and a
+   descriptor must be dup'd, inherited or closed meanwhile (a child started
+   while a thread of the program reads a pipe inherits that pipe). The
+   descriptors of one fcb belong to several programs, which run on
+   different CPUs: the count is changed atomically. Where the CPU has no
+   lock-free atomic add (the 68000), the system has one CPU and Forbid()
+   is enough. Both return the new count. */
+static inline unsigned int __fcb_retain(fcb *f)
+{
+#if __GCC_ATOMIC_INT_LOCK_FREE == 2
+    return __atomic_add_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
+#else
+    unsigned int count;
+
+    Forbid();
+    count = ++f->opencount;
+    Permit();
+
+    return count;
+#endif
+}
+
+static inline unsigned int __fcb_release(fcb *f)
+{
+#if __GCC_ATOMIC_INT_LOCK_FREE == 2
+    return __atomic_sub_fetch(&f->opencount, 1, __ATOMIC_SEQ_CST);
+#else
+    unsigned int count;
+
+    Forbid();
+    count = --f->opencount;
+    Permit();
+
+    return count;
+#endif
+}
 
 /* privflags */
 #define _FCB_ISDIR        ((unsigned int)1<<0)
@@ -76,6 +118,10 @@ typedef struct _fdesc
 {
     fcb  *fcb;
     int  fdflags;
+    int  fdlocal;     /* the number is not reserved in fd.library for this
+                         descriptor: another subsystem holds it there (a
+                         socket of another process), and this descriptor
+                         stands for the number in this table only. */
     APTR allocpool;   /* pool this fdesc was allocated from; a descriptor
                          table can cross posixc.library instances during
                          vfork/launcher handoff, so free it to the allocator
@@ -89,13 +135,18 @@ void __setfdarray(APTR array, int slots);
 void __setfdarraybase(struct PosixCIntBase *PosixCBase2);
 fdesc *__getfdesc(register int fd);
 void __setfdesc(register int fd, fdesc *fdesc);
+fdesc *__take_fdesc(int fd);
+fcb *__getfcb(int fd);
+void __fcb_close(fcb *f);
 int __getfdslot(int wanted_fd);
 /* wanted_fd for __getfdslot()/__open(): the lowest free fd, picked and
    reserved under the table lock so two Tasks cannot get the same one */
 #define __FD_FIRSTFREE (-2)
 /* The same for the lowest free fd that is not below startfd */
 int __getfreefdslot(int startfd);
-int __dupfd_from(int oldfd, int minimum);
+/* Duplicate oldfd to the lowest free fd not below minimum; fdflags are the
+   descriptor flags (FD_CLOEXEC) of the new one */
+int __dupfd_from(int oldfd, int minimum, int fdflags);
 int __getfirstfd(register int startfd);
 int __open(int wanted_fd, const char *pathname, int flags, int mode);
 void __updatestdio(void);
@@ -113,5 +164,7 @@ void __flock_release(fcb *f);
    file descriptor (handled locally) or when fd.library is unavailable. */
 struct fd_hooks;
 const struct fd_hooks *__getfdhooks(int fd, APTR *datap);
+
+void __fd_thread_attach(struct Task *parent);
 
 #endif /* ___FDESC_H */

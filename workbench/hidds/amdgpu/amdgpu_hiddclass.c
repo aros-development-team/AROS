@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Class for AMD GPUs.
 */
@@ -34,7 +34,7 @@
 #include LC_LIBDEFS_FILE
 
 /* drm-aros/drm_drv.c */
-void *amdgpu_aros_pcidevice(void);
+void *amdgpu_aros_pcidevice(int card);
 
 #if (DEBUG)
 #define DINFO(x)                x
@@ -67,7 +67,7 @@ static struct OOP_ABDescr attrbases[] =
 };
 
 /* drm-compat/linux_time.c: waits spin rather than yield once this is set */
-extern int amdgpu_compat_atomic;
+#include <drm-aros/drm_aros_diag.h>
 
 /*
  * The system is going down: hand the device back the way the firmware
@@ -77,7 +77,7 @@ AROS_INTH1(ResetHandler, struct Amdgpu_KMS *, kms)
 {
     AROS_INTFUNC_INIT
 
-    amdgpu_compat_atomic = 1;
+    drm_compat_atomic = 1;
     Amdgpu_KMS_ShowCursor(kms, FALSE);
     Amdgpu_KMS_Shutdown(kms);
 
@@ -275,7 +275,7 @@ OOP_Object *Amdgpu__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
         XSD(cl)->amdgpuhidd = o;
 
         /* Tells which device this driver runs, see moHidd_AddRelation */
-        HIDD_AddRelation(o, vHidd_Relation_Device, (OOP_Object *)amdgpu_aros_pcidevice(), NULL);
+        HIDD_AddRelation(o, vHidd_Relation_Device, (OOP_Object *)amdgpu_aros_pcidevice(XSD(cl)->kms.card), NULL);
         XSD(cl)->mouse.shape = NULL;
         XSD(cl)->hwCursor = XSD(cl)->kms.cursor_ok;
 
@@ -288,12 +288,20 @@ OOP_Object *Amdgpu__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
         {
             { aHidd_Display_GfxHidd,  (IPTR)o        },
             { aHidd_Display_ModeTags, (IPTR)modetags },
+            { XSD(cl)->kms.has3d ? aHidd_Display_DecodeVectors : TAG_IGNORE, (IPTR)&HIDDAmdgpuDecodeVectors },
+            { XSD(cl)->kms.has3d ? aHidd_Display_DecodeDataSize : TAG_IGNORE, HIDDAmdgpuDecodeDataSize },
             { TAG_DONE,               0              }
         };
 
         XSD(cl)->amdgpudisplay = OOP_NewObject(XSD(cl)->amdgpudisplayclass, NULL, displaytags);
         if (XSD(cl)->amdgpudisplay)
+        {
             OOP_GetAttr(XSD(cl)->amdgpudisplay, aHidd_Display_DMEnumerator, (IPTR *)&XSD(cl)->dmenum);
+
+            /* The cards as compute devices, there from now on with or
+               without a display in use */
+            HIDDAmdgpuComputeInit(cl, o);
+        }
         else
         {
             OOP_MethodID dispose_mid = OOP_GetMethodID(IID_Root, moRoot_Dispose);

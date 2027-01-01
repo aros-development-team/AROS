@@ -21,7 +21,7 @@ struct HJCpu;
 /* The inline access check works on 4 KiB pages of guest memory. */
 #define M68KJIT_PAGE_SHIFT      12
 #define M68KJIT_PAGE_READ_HOST  0x01u   /* a READ_HOST range touches the page */
-#define M68KJIT_PAGE_WRITE_HOST 0x02u   /* a WRITE_HOST range touches the page */
+#define M68KJIT_PAGE_WRITE_HOST 0x02u   /* WRITE_HOST or translated code */
 
 /* The translator's largest block, which the engine declares as
    max_block_insns. */
@@ -48,7 +48,10 @@ struct M68KEngDomain
     struct M68KEngRange ranges[M68KENG_MAX_RANGES];
     UBYTE *pages;                 /* M68KJIT_PAGE_* of each 4 KiB page */
     ULONG npages;
-    ULONG pages_generation;       /* changes whenever pages change */
+    uint32_t epoch;               /* last possible change to translated code */
+#ifdef M68KJIT_TEST_SEAMS
+    unsigned long comparisons;    /* saved intervals compared on stale hits */
+#endif
     ULONG cpus;                   /* live CPU objects */
     int busy;                     /* inside run() or fpu_step() */
     int fpu_enabled;              /* the FPU profile: domain_create for BASE | FPU, or the host tests */
@@ -131,6 +134,7 @@ LONG mj_tr_fpu_step(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step, struct 
 LONG mj_tr_fpu_step_prefetched(struct M68KEngCPU *cpu, struct M68KEngFPUStep *step);
 int mj_tr_runs(void);
 #ifdef M68KJIT_TEST_SEAMS
+unsigned long m68kjit_test_slow_accesses(const struct M68KEngDomain *dom);
 const char *mj_tr_exec_memory_kind(void);       /* for a line of the host checks */
 int mj_tr_encoder_self_test(char *message, unsigned long size);
 #endif

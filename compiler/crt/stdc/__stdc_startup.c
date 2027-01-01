@@ -350,3 +350,49 @@
 
     StdCBase->taskexit = taskexit;
 }
+
+/*****************************************************************************
+
+    NAME */
+        struct Task *__stdc_set_exitjmp_owner(
+
+/*  SYNOPSIS */
+        struct Task *task)
+
+/*  FUNCTION
+        Set the task exit() and abort() take for the program's own: the one
+        whose stack the exit jmp_buf belongs to. Called from any other task
+        they do not jump there (see __stdc_set_taskexit()).
+
+    INPUTS
+        task - The task the exit jmp_buf belongs to.
+
+    RESULT
+        The task set before.
+
+    NOTES
+        This function is private and meant for vfork(). __stdc_set_exitjmp()
+        makes the calling task the program's task. vfork() installs a jmp_buf
+        of the task that called it, which may be a thread, and puts back the
+        program's own afterwards from that same task: it uses this function
+        to put the task back as well. Available from stdc.library 0.56.
+
+    EXAMPLE
+
+    BUGS
+
+    SEE ALSO
+        __stdc_set_exitjmp(), __stdc_jmp2exit()
+
+    INTERNALS
+
+******************************************************************************/
+{
+    struct StdCIntBase *StdCBase =
+        (struct StdCIntBase *)__aros_getbase_StdCBase();
+    struct Task *previous = StdCBase->startup_task;
+
+    StdCBase->startup_task = task;
+
+    return previous;
+}

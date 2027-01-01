@@ -11,7 +11,7 @@ include $(SRCDIR)/$(CURDIR)/../mesa.cfg
 
 ACO_GENDIR := $(top_builddir)/src/amd/compiler
 
-#MM mesa3d-linklib-aco : mesa3d-generate-aco-headers includes linklibs-galliumauxiliary mesa3d-linklib-amd-common
+#MM mesa3d-linklib-aco : workbench-libs-drm-includes mesa3d-generate-aco-headers includes linklibs-galliumauxiliary mesa3d-linklib-amd-common
 
 # C++ sources from meson.build libaco_files
 ACO_CXX_SOURCES := \
@@ -67,6 +67,7 @@ ACO_GEN_CXX_SOURCES := \
 USER_INCLUDES += \
     -I$(SRCDIR)/workbench/hidds/amdgpu/libdrm/amdgpu \
     -I$(SRCDIR)/workbench/hidds/amdgpu/include \
+    -I$(AROS_INCLUDES)/drm \
     -iquote $(top_srcdir)/$(CUR_MESADIR) \
     -iquote $(top_srcdir)/$(CUR_MESADIR)/instruction_selection \
     -iquote $(top_srcdir)/src \
@@ -101,6 +102,12 @@ USER_CPPFLAGS += \
     -DNDEBUG
 
 USER_CXXFLAGS += -U__STDC_HOSTED__ -D__STDC_HOSTED__=1 -fno-exceptions -fno-rtti $(MESA_NOWARNFLAGS)
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/amdgpu/include/% : ;
 
 %build_linklib mmake=mesa3d-linklib-aco \
     libname=aco \

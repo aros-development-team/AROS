@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     POSIX.1-2008 function dup().
 */
@@ -55,5 +55,5 @@
 
 ******************************************************************************/
 {
-    return __dupfd_from(oldfd, 0);
+    return __dupfd_from(oldfd, 0, 0);
 }

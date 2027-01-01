@@ -29,6 +29,7 @@ struct DrvInstData {
     BOOL                        DirectBus;
     IPTR                        IOBase;
     ULONG                       segment;        /* Accessed directly by PCI subsystem class */
+    UBYTE                       firstBus;       /* Accessed directly by PCI subsystem class */
 };
 
 typedef struct DeviceData {
@@ -70,7 +71,7 @@ typedef struct DeviceData {
 struct pci_staticdata {
     struct SignalSemaphore      dev_lock;
     struct MinList              devices;        /* List of devices (their tDeviceData) */
-    ULONG                       segments;       /* Number of hardware drivers created so far */
+    ULONG                       segments;       /* Lowest segment number above those in use */
 
     APTR                        kernelBase;
     struct Library              *oopBase;

@@ -1,5 +1,5 @@
 /*
-    Copyright 2011-2025, The AROS Development Team. All rights reserved.
+    Copyright 2011-2026, The AROS Development Team. All rights reserved.
 */
 
 #include "hostgl_ctx_manager.h"
@@ -129,6 +129,28 @@ static struct SignalSemaphore * GetX11SemaphoreFromBitmap(struct BitMap * bm);
         HostGL_CheckAndUpdateBufferSize(_ctx);
     }
     D(bug("[HostGL] %s: done\n", __func__));
+}
+
+/*****************************************************************************
+
+    NAME */
+
+      void glASwapBuffersRect(
+
+/*  SYNOPSIS */
+      GLAContext ctx,
+      LONG x,
+      LONG y,
+      LONG width,
+      LONG height)
+
+/*  FUNCTION
+        See gl.library/glASwapBuffersRect(). HostGL has no partial swap and
+        shows the whole buffer.
+
+*****************************************************************************/
+{
+    glASwapBuffers(ctx);
 }
 
 #if defined(RENDERER_USEBMSEMLOCK)

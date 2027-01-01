@@ -5,6 +5,8 @@ USER_INCLUDES := -I$(SRCDIR)/rom/dos
 
 #MM- kernel-dos-arm: includes
 #MM- kernel-dos-armeb: includes
+#MM kernel-dos-arm : kernel-security-includes
+#MM kernel-dos-armeb : kernel-security-includes
 
 %build_archspecific \
   mainmmake=kernel-dos maindir=rom/dos arch=arm \

@@ -12,6 +12,7 @@
 
 /* ── M68K struct sizes ───────────────────────────────────────────── */
 
+#define M68K_SIZEOF_TASK            92
 #define M68K_SIZEOF_PROCESS         228
 #define M68K_SIZEOF_CLI             64
 #define M68K_SIZEOF_WINDOW          136  /* Window struct from offsets.txt */
@@ -49,15 +50,20 @@
 
 /* ── Task struct offsets (m68k) ──────────────────────────────────── */
 
+#define M68K_TASK_TYPE              8
+#define M68K_TASK_PRI               9
+#define M68K_TASK_NAME              10
 #define M68K_TC_SPREG               54
 #define M68K_TC_SPLOWER             58
 #define M68K_TC_SPUPPER             62
+#define M68K_TC_MEMENTRY            74
 /* The program owns these fields in its Task shadow. The native
    tc_TrapAlloc and tc_TrapAble share storage with the ETask pointer. */
 #define M68K_TC_TRAPALLOC           34
 #define M68K_TC_TRAPABLE            36
 #define M68K_TC_TRAPDATA            46
 #define M68K_TC_TRAPCODE            50
+/* The 68k and native tc_UserData belong to their respective tasks. */
 #define M68K_TC_USERDATA            88
 #define M68K_DEFAULT_TRAPALLOC      0x8000  /* TRAP #15 starts allocated */
 
@@ -151,13 +157,19 @@
 #define M68K_WIN_HEIGHT             10
 #define M68K_WIN_MOUSEY             12
 #define M68K_WIN_MOUSEX             14
+#define M68K_WIN_MINWIDTH           16
+#define M68K_WIN_MINHEIGHT          18
+#define M68K_WIN_MAXWIDTH           20
+#define M68K_WIN_MAXHEIGHT          22
 #define M68K_SCR_MOUSEY             16
 #define M68K_SCR_MOUSEX             18
 #define M68K_IB_ACTIVEWINDOW        52
 #define M68K_IB_MOUSEY              68
 #define M68K_IB_MOUSEX              70
 #define M68K_WIN_FLAGS              24
+#define M68K_WIN_MENUSTRIP          28
 #define M68K_WIN_TITLE              32
+#define M68K_WIN_REQCOUNT           44
 #define M68K_WIN_FIRSTGADGET        62
 #define M68K_WIN_WSCREEN            46
 #define M68K_WIN_RPORT              50
@@ -167,9 +179,18 @@
 #define M68K_WIN_BORDERTOP          55
 #define M68K_WIN_BORDERRIGHT        56
 #define M68K_WIN_BORDERBOTTOM       57
+#define M68K_WIN_PTRHEIGHT          78
+#define M68K_WIN_PTRWIDTH           79
+#define M68K_WIN_XOFFSET            80
+#define M68K_WIN_YOFFSET            81
+#define M68K_WIN_DETAILPEN          98
+#define M68K_WIN_BLOCKPEN           99
+#define M68K_WIN_GZZMOUSEX          108
+#define M68K_WIN_GZZMOUSEY          110
 #define M68K_WIN_GZZWIDTH           112
 #define M68K_WIN_GZZHEIGHT          114
 #define M68K_WIN_WLAYER             124
+#define M68K_WIN_MOREFLAGS          132
 /* AmigaOS 3 hires window borders, what 68k programs size their windows by */
 #define M68K_CLASSIC_WBORTOP        2
 #define M68K_CLASSIC_WBORLEFT       4
@@ -298,7 +319,7 @@
 
 #define CUSTOM_BASE                 0x00DFF000
 #define CUSTOM_MASK                 0xFFFFF000u
-#define POTGOR_DEFAULT              0xFF00
+#define POTGOR_DEFAULT              0x5500
 
 /* ── Heap constants ──────────────────────────────────────────────── */
 
@@ -336,9 +357,10 @@
 
 #define M68K_VEC_LINEA              0x28  /* vector 10 * 4 */
 
-/* ── AttnFlags value for 68040+FPU ───────────────────────────────── */
+/* AttnFlags in the 68k ExecBase */
 
-#define M68K_ATTNFLAGS_040FPU      0x000F   /* AFF_68010-68040, no FPU: Moira executes no FPU instructions */
+#define M68K_ATTNFLAGS_LC040       0x000F   /* AFF_68010 through AFF_68040 */
+#define M68K_ATTNFLAGS_040FPU      0x007F   /* also AFF_68881, AFF_68882 and AFF_FPU40 */
 
 #endif /* M68KEMU_OFFSETS_H */
 

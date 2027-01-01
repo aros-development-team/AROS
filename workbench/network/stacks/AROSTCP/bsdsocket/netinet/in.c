@@ -176,7 +176,12 @@ register struct sockaddr_in *sockmask;
         else
             net = i, mask = -1;
     }
-    {
+    /*
+     * A legacy route request for INADDR_ANY means /0. A DHCP
+     * placeholder (0.0.0.0 with a class A mask) must not turn it
+     * into 0/8 while another interface already has a gateway.
+     */
+    if(in.s_addr != INADDR_ANY) {
         register struct in_ifaddr *ia;
         /*
          * Check whether network is a subnet;
@@ -290,6 +295,10 @@ struct in_addr in;
 int	in_interfaces;		/* number of external internet interfaces */
 
 static int in_control_locked(struct socket *, int, caddr_t, struct ifnet *, u_char);
+static void in_adoptprefix(u_long, u_long);
+
+/* Private ia4_flags bit, never returned by SIOCGIFAFLAG_IN. */
+#define IN_PREFIX_PENDING 0x04
 
 #ifdef ENABLE_MULTICAST
 /*
@@ -354,8 +363,10 @@ u_char origin;
     register struct ifaddr *ifa;
     struct in_ifaddr *oia;
     struct in_aliasreq *ifra = (struct in_aliasreq *)data;
-    int error, hostIsNew, maskIsNew;
-    u_long i;
+    int error, hostIsNew, maskIsNew, hadroute;
+    u_long oldnet = 0, oldmask = 0;
+    const struct sockaddr_in *dst = NULL;
+    const struct sockaddr_in *brd = NULL;
 
     /*
      * Find address for this interface, if it exists.
@@ -428,7 +439,7 @@ u_char origin;
                 break;
         if(ia == NULL || sin->sin_family != AF_INET)
             return (EADDRNOTAVAIL);
-        ifr->ifr_addrflags = ia->ia4_flags;
+        ifr->ifr_addrflags = ia->ia4_flags & ~IN_PREFIX_PENDING;
         return (0);
     }
 
@@ -468,6 +479,13 @@ u_char origin;
     default:
         return (EOPNOTSUPP);
         break;
+    }
+    /* Remember the route before an alias update can replace its mask. */
+    hadroute = ia && (ia->ia_flags & IFA_ROUTE) && ifp &&
+               !(ifp->if_flags & (IFF_LOOPBACK | IFF_POINTOPOINT));
+    if(hadroute) {
+        oldnet = ia->ia_subnet;
+        oldmask = ia->ia_subnetmask;
     }
     switch(cmd) {
 
@@ -530,17 +548,26 @@ u_char origin;
     break;
 
     case SIOCSIFADDR:
-        ia->ia_origin = IN_ORIGIN_MANUAL;
-        return (in_ifinit(ifp, ia,
-                          (struct sockaddr_in *) &ifr->ifr_addr, 1));
+        error = in_ifinit(ifp, ia, (struct sockaddr_in *)&ifr->ifr_addr,
+                          NULL, NULL, NULL, IN_ORIGIN_MANUAL);
+        goto checkprefix;
 
-    case SIOCSIFNETMASK:
-        i = ifra->ifra_addr.sin_addr.s_addr;
-        ia->ia_subnetmask = ntohl(ia->ia_sockmask.sin_addr.s_addr = i);
+    case SIOCSIFNETMASK: {
+        struct sockaddr_in mask = ia->ia_sockmask;
+
+        mask.sin_addr = ifra->ifra_addr.sin_addr;
+        if(ia->ia_addr.sin_family == AF_INET &&
+                ia->ia_subnetmask != ntohl(mask.sin_addr.s_addr)) {
+            error = in_ifinit(ifp, ia, &ia->ia_addr, &mask, NULL, NULL,
+                              ia->ia_origin);
+            goto checkprefix;
+        }
+        ia->ia_sockmask = mask;
+        ia->ia_subnetmask = ntohl(mask.sin_addr.s_addr);
         break;
+    }
 
     case SIOCAIFADDR:
-        maskIsNew = 0;
         hostIsNew = 1;
         error = 0;
         if(ia->ia_addr.sin_family == AF_INET) {
@@ -551,28 +578,30 @@ u_char origin;
                       ia->ia_addr.sin_addr.s_addr)
                 hostIsNew = 0;
         }
-        if(ifra->ifra_mask.sin_len) {
-            in_ifscrub(ifp, ia);
-            ia->ia_sockmask = ifra->ifra_mask;
-            ia->ia_subnetmask =
-                ntohl(ia->ia_sockmask.sin_addr.s_addr);
-            maskIsNew = 1;
-        }
+        maskIsNew = ifra->ifra_mask.sin_len != 0;
         if((ifp->if_flags & IFF_POINTOPOINT) &&
-                (ifra->ifra_dstaddr.sin_family == AF_INET)) {
-            in_ifscrub(ifp, ia);
-            ia->ia_dstaddr = ifra->ifra_dstaddr;
-            maskIsNew  = 1; /* We lie; but the effect's the same */
-        }
-        ia->ia_origin = origin;         /* before its probes start */
-        if(ifra->ifra_addr.sin_family == AF_INET &&
-                (hostIsNew || maskIsNew))
-            error = in_ifinit(ifp, ia, &ifra->ifra_addr, 0);
+                ifra->ifra_dstaddr.sin_family == AF_INET)
+            dst = &ifra->ifra_dstaddr;
         if((ifp->if_flags & IFF_BROADCAST) &&
-                (ifra->ifra_broadaddr.sin_family == AF_INET))
-            ia->ia_broadaddr = ifra->ifra_broadaddr;
+                ifra->ifra_broadaddr.sin_family == AF_INET)
+            brd = &ifra->ifra_broadaddr;
+        if(ifra->ifra_addr.sin_family == AF_INET &&
+                (hostIsNew || maskIsNew || dst))
+            error = in_ifinit(ifp, ia, &ifra->ifra_addr,
+                              maskIsNew ? &ifra->ifra_mask : NULL, dst, brd,
+                              origin);
+        else {
+            ia->ia_origin = origin;
+            if(brd)
+                ia->ia_broadaddr = *brd;
+        }
         if(error == 0)
             rt_newaddrmsg(RTM_NEWADDR, &ia->ia_ifa, 0, NULL);
+checkprefix:
+        /* A renewal on the same prefix must not switch interfaces. */
+        if(hadroute && (oldnet != ia->ia_subnet || oldmask != ia->ia_subnetmask ||
+                        ia->ia_addr.sin_addr.s_addr == INADDR_ANY))
+            in_adoptprefix(oldnet, oldmask);
         return (error);
 
     case SIOCDIFADDR:
@@ -602,6 +631,8 @@ u_char origin;
             else
                 log(LOG_ERR, "Didn't unlink inifadr from list\n");
         }
+        if(hadroute)
+            in_adoptprefix(oldnet, oldmask);
         (void) m_free(dtom(oia));
         break;
 
@@ -615,6 +646,77 @@ u_char origin;
 
 /* in_control() keeps an in_ifaddr in an mbuf */
 typedef char in_ifaddr_fits_an_mbuf[sizeof(struct in_ifaddr) <= MLEN ? 1 : -1];
+
+/*
+ * The address of ours, other than ia, that holds the route to the network
+ * of ia (IFA_ROUTE), or NULL. Two interfaces on the same network - a cable
+ * and a wireless link to one LAN - have one route to it between them: the
+ * first address installs it and the others share it.
+ */
+static struct in_ifaddr *
+in_prefixowner(const struct in_ifaddr *ia)
+{
+    struct in_ifaddr *other;
+
+    for(other = in_ifaddr; other; other = other->ia_next) {
+        if(other == ia || !(other->ia_flags & IFA_ROUTE))
+            continue;
+        if(other->ia_ifp == NULL ||
+                (other->ia_ifp->if_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)))
+            continue;
+        if(other->ia_subnetmask == ia->ia_subnetmask &&
+                other->ia_subnet == ia->ia_subnet)
+            return (other);
+    }
+    return (NULL);
+}
+
+/*
+ * When the owner leaves a prefix, transfer its route to a usable address.
+ * An address still being probed can retry when probing succeeds.
+ * Do not do this in in_ifscrub(): it also runs during lease renewal.
+ */
+static void
+in_adoptprefix(u_long subnet, u_long subnetmask)
+{
+    struct in_ifaddr *ia;
+
+    for(ia = in_ifaddr; ia; ia = ia->ia_next) {
+        const struct ifnet *ifp = ia->ia_ifp;
+
+        if((ia->ia_flags & IFA_ROUTE) ||
+                ia->ia_addr.sin_family != AF_INET ||
+                ia->ia_addr.sin_addr.s_addr == INADDR_ANY ||
+                ia->ia_subnetmask != subnetmask || ia->ia_subnet != subnet)
+            continue;
+        if(ifp == NULL || !(ifp->if_flags & IFF_UP) ||
+                (ifp->if_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)))
+            continue;
+        if(ia->ia4_flags & IN_IFF_NOTREADY) {
+            ia->ia4_flags |= IN_PREFIX_PENDING;
+            continue;
+        }
+        if(rtinit(&(ia->ia_ifa), (int)RTM_ADD, RTF_UP) == 0) {
+            ia->ia_flags |= IFA_ROUTE;
+            ia->ia4_flags &= ~IN_PREFIX_PENDING;
+            return;
+        }
+    }
+}
+
+/* DAD finished for an address that could not take over a shared route. */
+void
+in_prefix_address_ready(struct in_ifaddr *ia)
+{
+    spl_t s = splimp();
+
+    if(ia->ia4_flags & IN_PREFIX_PENDING) {
+        ia->ia4_flags &= ~IN_PREFIX_PENDING;
+        if(!(ia->ia_flags & IFA_ROUTE) && !in_prefixowner(ia))
+            in_adoptprefix(ia->ia_subnet, ia->ia_subnetmask);
+    }
+    splx(s);
+}
 
 /*
  * Delete any existing route for an interface.
@@ -637,33 +739,62 @@ register struct in_ifaddr *ia;
 /*
  * Initialize an interface's internet address
  * and routing table entry.
+ *
+ * mask, dst and brd (an explicit broadcast address) may be NULL. Only the
+ * driver's refusal leaves the old configuration in place; any later error
+ * (EEXIST from rtinit(), say) is returned with the address configured.
  */
 int
-in_ifinit(ifp, ia, sin, scrub)
+in_ifinit(ifp, ia, sin, mask, dst, brd, origin)
 register struct ifnet *ifp;
 register struct in_ifaddr *ia;
 struct sockaddr_in *sin;
-int scrub;
+const struct sockaddr_in *mask;
+const struct sockaddr_in *dst;
+const struct sockaddr_in *brd;
+u_char origin;
 {
     register u_long i = ntohl(sin->sin_addr.s_addr);
-    struct sockaddr_in oldaddr;
-    int error, flags = RTF_UP, newaddr;
+    struct sockaddr_in oldaddr, oldmask, olddst;
+    u_long oldsubnetmask;
+    int error = 0, flags = RTF_UP, newaddr;
     spl_t s = splimp();
 
+    /*
+     * Let the driver see the proposed configuration. Restore the old
+     * route key before removing a route, and leave it alone on failure.
+     */
     oldaddr = ia->ia_addr;
+    oldmask = ia->ia_sockmask;
+    oldsubnetmask = ia->ia_subnetmask;
+    olddst = ia->ia_dstaddr;
     newaddr = oldaddr.sin_family != AF_INET || oldaddr.sin_addr.s_addr != sin->sin_addr.s_addr;
     ia->ia_addr = *sin;
-    /*
-     * Give the interface a chance to initialize
-     * if this is its first address,
-     * and to validate the address if necessary.
-     */
-    if(ifp->if_ioctl
-            && (error = (*ifp->if_ioctl)(ifp, SIOCSIFADDR, (caddr_t)ia))) {
+    if(mask) {
+        ia->ia_sockmask = *mask;
+        ia->ia_subnetmask = ntohl(mask->sin_addr.s_addr);
+    }
+    if(dst)
+        ia->ia_dstaddr = *dst;
+    if(ifp->if_ioctl)
+        error = (*ifp->if_ioctl)(ifp, SIOCSIFADDR, (caddr_t)ia);
+    ia->ia_addr = oldaddr;
+    ia->ia_sockmask = oldmask;
+    ia->ia_subnetmask = oldsubnetmask;
+    ia->ia_dstaddr = olddst;
+    if(error) {
         splx(s);
-        ia->ia_addr = oldaddr;
         return (error);
     }
+    in_ifscrub(ifp, ia);
+    ia->ia_addr = *sin;
+    if(mask) {
+        ia->ia_sockmask = *mask;
+        ia->ia_subnetmask = ntohl(mask->sin_addr.s_addr);
+    }
+    if(dst)
+        ia->ia_dstaddr = *dst;
+    ia->ia_origin = origin;
     /*
      * What IPv4 keeps with a SANA-II interface: the copy of the address
      * that ARP requests are sent from, and the ARP table (still at splimp,
@@ -679,11 +810,7 @@ int scrub;
         }
     }
     splx(s);
-    if(scrub) {
-        ia->ia_ifa.ifa_addr = (struct sockaddr *)&oldaddr;
-        in_ifscrub(ifp, ia);
-        ia->ia_ifa.ifa_addr = (struct sockaddr *)&ia->ia_addr;
-    }
+    ia->ia4_flags &= ~IN_PREFIX_PENDING;
     if(IN_CLASSA(i))
         ia->ia_netmask = IN_CLASSA_NET;
     else if(IN_CLASSB(i))
@@ -721,6 +848,8 @@ int scrub;
     if(sin->sin_addr.s_addr == INADDR_ANY) {
         if(ifp->if_flags & IFF_BROADCAST)
             ia->ia_broadaddr.sin_addr.s_addr = INADDR_BROADCAST;
+        if(brd)
+            ia->ia_broadaddr = *brd;
         return (0);
     }
     /*
@@ -738,6 +867,8 @@ int scrub;
             htonl((u_int32_t)(ia->ia_subnet | ~ia->ia_subnetmask));
         ia->ia_netbroadcast.s_addr =
             htonl(ia->ia_net | (INADDR_BROADCAST & ~ ia->ia_netmask));
+        if(brd)                         /* the caller's own */
+            ia->ia_broadaddr = *brd;
     } else if(ifp->if_flags & IFF_LOOPBACK) {
         ia->ia_ifa.ifa_dstaddr = ia->ia_ifa.ifa_addr;
         flags |= RTF_HOST;
@@ -746,15 +877,22 @@ int scrub;
             return (0);
         flags |= RTF_HOST;
     }
-    if((error = rtinit(&(ia->ia_ifa), (int)RTM_ADD, flags)) == 0)
+    /*
+     * Check the prefix before rtinit(). DHCP and ifconfig can supply
+     * equivalent masks with different sockaddr family fields, so the
+     * routing table need not report EEXIST for the second address.
+     */
+    if(!(flags & RTF_HOST) && in_prefixowner(ia))
+        error = 0;
+    else if((error = rtinit(&(ia->ia_ifa), (int)RTM_ADD, flags)) == 0)
         ia->ia_flags |= IFA_ROUTE;
 #ifdef ENABLE_MULTICAST
     in_join_allhosts(ifp);
 #endif
     /* a new address on an ARP interface is probed before it is used (RFC
      * 5227); a new mask on the same address is not a new address. EEXIST:
-     * another interface has the network's route, the address is here all
-     * the same (two links with 169.254/16, RFC 3927 section 3.2) */
+     * the network has a route that no address of ours holds (one added by
+     * hand), the address is here all the same */
     if((error == 0 || error == EEXIST) && newaddr)
         arp_dad_start(ia);
     return (error);

@@ -36,6 +36,11 @@ CleanUpMixroutine(struct AHIPrivAudioCtrl *audioctrl);
 
 
 void
+ApplyDelayedChanges(struct AHIChannelData    *cd,
+                    struct AHIPrivAudioCtrl  *audioctrl);
+
+
+void
 SelectAddRoutine(Fixed     VolumeLeft,
                  Fixed     VolumeRight,
                  ULONG     SampleType,

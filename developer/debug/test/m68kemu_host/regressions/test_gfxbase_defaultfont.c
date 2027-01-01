@@ -111,6 +111,7 @@ struct M68KShadowEntry {
     ULONG m68k_addr;
     void *native_ptr;
     UWORD type;
+    UBYTE saved_addr_only;
 };
 
 struct M68KEmuContext {

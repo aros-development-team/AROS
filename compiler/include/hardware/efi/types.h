@@ -2,7 +2,7 @@
 #define HARDWARE_EFI_TYPES_H
 
 /*
-    Copyright © 2025, The AROS Development Team. All rights reserved.
+    Copyright © 2025-2026, The AROS Development Team. All rights reserved.
     $Id$
 
     Desc: EFI type definitions
@@ -88,6 +88,6 @@ typedef enum {
 #define EFI_UNSUPPORTED           ((EFI_STATUS)0x8000000000000003ULL)
 #define EFI_BAD_BUFFER_SIZE       ((EFI_STATUS)0x8000000000000004ULL)
 #define EFI_BUFFER_TOO_SMALL      ((EFI_STATUS)0x8000000000000005ULL)
-#define EFI_NOT_FOUND             ((EFI_STATUS)0x8000000000000014ULL)
+#define EFI_NOT_FOUND             ((EFI_STATUS)0x800000000000000eULL)
 
 #endif /* HARDWARE_EFI_TYPES_H */

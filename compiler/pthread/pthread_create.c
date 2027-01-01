@@ -122,6 +122,9 @@ static void StarterFunc(void)
     ObtainSemaphore(&thread_sem);
     ReleaseSemaphore(&thread_sem);
 
+    // one search now, so later GetThreadId() calls need none
+    SetSelfSlot(GetThreadId(inf->task));
+
     // trim the name
     //inf->task->tc_Node.ln_Name[inf->oldlen];
 
@@ -320,6 +323,8 @@ static void StarterFunc(void)
 
     ObtainSemaphore(&thread_sem);
 
+    PrepareSelfSlot();
+
     // grab an empty thread slot
     threadnew = GetThreadId(NULL);
     if (threadnew == PTHREAD_THREADS_MAX)
@@ -332,7 +337,9 @@ static void StarterFunc(void)
     if (threadnew == threads_used)
     {
         // AllocVec: memory from a thread's C runtime goes away with the thread
-        if (!(threads[threadnew] = AllocVec(sizeof(ThreadInfo), MEMF_ANY)))
+        // cleared before the slot counts: other threads read every slot
+        // below threads_used without the semaphore (GetThreadId())
+        if (!(threads[threadnew] = AllocVec(sizeof(ThreadInfo), MEMF_ANY | MEMF_CLEAR)))
         {
             ReleaseSemaphore(&thread_sem);
             _pthread_free_affinity(affinity);

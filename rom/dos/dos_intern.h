@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Internal types and stuff for dos
 */
@@ -55,6 +55,9 @@ struct IntDosBase
     struct ErrorString          errors  __attribute__((aligned(4)));
     struct SignalSemaphore      segsem;
     struct List                 segdata;
+    struct SignalSemaphore      devprocsem;
+    struct DevProcUse           *devprocs;      /* DevProcs that refer to an assign (devproc.c) */
+    struct MinList              running;        /* struct RunningCommand, protected by segsem */
     struct Library              *securityBase;  /* security.library, only when resident in ROM */
 #ifdef __arm__
     ULONG                       arm_Arch; /* ARM-specific info for ELF loader */
@@ -125,6 +128,13 @@ typedef LONG (*SoftlinkFunc)(CONST_STRPTR name, LONG accessMode, APTR handle, LO
 LONG FollowSoftlink(BPTR cur, struct DevProc *dvp, CONST_STRPTR name, SoftlinkFunc func,
     LONG accessMode, APTR handle, LONG soft_nesting, struct DosLibrary *DOSBase);
 
+/* DevProcs and the assigns they refer to (devproc.c) */
+BOOL devproc_use(const struct DevProc *dp, struct DosList *dl, struct DosLibrary *DOSBase);
+BPTR devproc_setlock(const struct DevProc *dp, BPTR lock, struct DosLibrary *DOSBase);
+void devproc_free(struct DevProc *dp, struct DosLibrary *DOSBase);
+void assign_unlock(BPTR lock, struct DosLibrary *DOSBase);
+void assign_free(struct DosList *dl, struct DosLibrary *DOSBase);
+
 /* Packet I/O */
 struct DosPacket *allocdospacket(void);
 void freedospacket(struct DosPacket *dp);
@@ -158,6 +168,29 @@ extern struct DosPacket *BCPL_WaitPkt(struct Process *me);
 #endif
 
 ULONG CallEntry(STRPTR argptr, ULONG argsize, LONG_FUNC entry, struct Process *me);
+
+/*
+ * A RunCommand() that has not returned yet. The command can give its own
+ * seglist to a new process (NP_Seglist with NP_Entry), as a program does that
+ * detaches itself. When that process ends first, RunCommand() unloads the
+ * seglist, because the command still runs code of it.
+ */
+struct RunningCommand
+{
+    struct MinNode  rc_Node;
+    struct Process *rc_Process;
+    struct MinList  rc_Held;    /* struct HeldSegList */
+};
+
+struct HeldSegList
+{
+    struct MinNode  hs_Node;
+    BPTR            hs_SegList;
+    BOOL            hs_Unload;  /* the process that owned it has ended */
+};
+
+BOOL internal_HoldSegList(BPTR seglist, struct DosLibrary *DOSBase);
+void internal_UnLoadProcessSeg(BPTR seglist, struct DosLibrary *DOSBase);
 
 struct MsgPort *RunHandler(struct DeviceNode *deviceNode, const char *path, struct DosLibrary *DOSBase);
 BOOL namefrom_internal(struct DosLibrary *DOSBase, BPTR lock, STRPTR buffer, LONG length);

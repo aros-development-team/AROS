@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -19,53 +19,8 @@
 #include "vmwgfx_bo.h"
 
 /*
- * What the shared compatibility layer expects the hidd to supply, and the
- * few pieces of the driver that reach across to the hidd.
+ * The few pieces of the driver that reach across to the hidd.
  */
-
-/* --- allocator behind kmalloc ------------------------------------------- */
-
-/*
- * Straight exec allocations: the drm code allocates under its "spinlocks"
- * (Forbid sections), where a pool semaphore could not wait. The 16-byte
- * header keeps the size and the alignment kmalloc callers expect. These
- * carry the names the shared linux_mem.c calls them by.
- */
-#define VMWGFX_ALLOC_HEADER    16
-
-APTR HIDDVMWareSVGAAlloc(ULONG size)
-{
-    IPTR total = (IPTR)size + VMWGFX_ALLOC_HEADER;
-    IPTR *memory = AllocMem(total, MEMF_PUBLIC | MEMF_CLEAR);
-
-    if (memory == NULL)
-        return NULL;
-
-    memory[0] = total;
-    return (APTR)((UBYTE *)memory + VMWGFX_ALLOC_HEADER);
-}
-
-VOID HIDDVMWareSVGAFree(APTR memory)
-{
-    if (memory != NULL)
-    {
-        IPTR *real = (IPTR *)((UBYTE *)memory - VMWGFX_ALLOC_HEADER);
-        FreeMem(real, real[0]);
-    }
-}
-
-IPTR HIDDVMWareSVGAAllocSize(CONST_APTR memory)
-{
-    if (memory != NULL)
-    {
-        IPTR *real = (IPTR *)((UBYTE *)memory - VMWGFX_ALLOC_HEADER);
-        return real[0] - VMWGFX_ALLOC_HEADER;
-    }
-    return 0;
-}
-
-/* a statistic the shared fence code reports; nothing feeds it here */
-unsigned long vmwgfx_fence_uevent_irqs;
 
 /* --- dma pools ------------------------------------------------------------ */
 

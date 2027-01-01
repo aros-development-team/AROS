@@ -60,6 +60,16 @@ test-native-returns-sanitize:
 
 .PHONY: test-native-returns test-native-returns-sanitize
 
+test: test-readargs
+
+test-readargs:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_readargs.py"
+
+test-readargs-sanitize:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_readargs.py" --sanitize
+
+.PHONY: test-readargs test-readargs-sanitize
+
 # input.device guest handler registration, event chains and teardown.
 INPUT_HANDLERS_ARGS ?=
 test: test-input-handlers
@@ -426,6 +436,18 @@ test-cgx-bitmap-attr-sanitize:
 
 .PHONY: test-cgx-bitmap-attr test-cgx-bitmap-attr-sanitize
 
+CGX_BITMAP_LOCK_ARGS ?=
+test: test-cgx-bitmap-lock
+
+test-cgx-bitmap-lock:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_bitmap_lock.py" --cc "$(CC)" $(CGX_BITMAP_LOCK_ARGS)
+
+test-cgx-bitmap-lock-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_cgx_bitmap_lock.py" --cc "$(CC)" \
+		--sanitize $(CGX_BITMAP_LOCK_ARGS)
+
+.PHONY: test-cgx-bitmap-lock test-cgx-bitmap-lock-sanitize
+
 test: test-bitmap-result
 
 test-bitmap-result:
@@ -593,6 +615,18 @@ test-windowptr-sanitize:
 
 .PHONY: test-windowptr test-windowptr-sanitize
 
+# Exec tasks created from 68k code.
+EXEC_ADDTASK_ARGS ?=
+test: test-exec-addtask
+
+test-exec-addtask:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_addtask.py" --cxx "$(CXX)" $(EXEC_ADDTASK_ARGS)
+
+test-exec-addtask-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_exec_addtask.py" --cxx "$(CXX)" --sanitize $(EXEC_ADDTASK_ARGS)
+
+.PHONY: test-exec-addtask test-exec-addtask-sanitize
+
 # ExecBase lists and scheduler fields kept out of the native SysBase: ordinary fixture in test, sanitizer optional.
 EXECBASE_PRIVATE_ARGS ?=
 test: test-execbase-private
@@ -706,6 +740,28 @@ test-gtlv-labels-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_gtlv_labels.py" --cc "$(CC)" --sanitize $(GTLV_LABELS_ARGS)
 
 .PHONY: test-gtlv-labels test-gtlv-labels-sanitize
+
+# GadTools slider display functions on the input callback CPU.
+test: test-gtsl-dispfunc test-gtsl-dispfunc-sanitize
+
+test-gtsl-dispfunc:
+	CXX="$(CXX)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gtsl_dispfunc.py"
+
+test-gtsl-dispfunc-sanitize:
+	CXX="$(CXX)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gtsl_dispfunc.py" --sanitize
+
+.PHONY: test-gtsl-dispfunc test-gtsl-dispfunc-sanitize
+
+# GadTools native children and Intuition list counts and positions.
+test: test-gadtools-children test-gadtools-children-sanitize
+
+test-gadtools-children:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gadtools_children.py"
+
+test-gadtools-children-sanitize:
+	CC="$(CC)" $(PYTHON) -B "$(TEST_DIR)/regressions/run_gadtools_children.py" --sanitize
+
+.PHONY: test-gadtools-children test-gadtools-children-sanitize
 
 # GadTools INTEGER_KIND and STRING_KIND StringInfo mirroring.
 GADTOOLS_STRINGINFO_ARGS ?=
@@ -1060,7 +1116,7 @@ test-audio-native-stop-start-sanitize:
 
 .PHONY: test-audio-native-stop-start test-audio-native-stop-start-sanitize
 
-# audio.device cycles played as short linked AHI writes.
+# audio.device mixer and linked AHI output.
 AUDIO_NATIVE_PERVOL_ARGS ?=
 test: test-audio-native-pervol
 
@@ -1562,3 +1618,82 @@ test-trapalloc-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_trapalloc.py" --cc "$(CC)" --sanitize $(TRAPALLOC_ARGS)
 
 .PHONY: test-trapalloc test-trapalloc-sanitize
+
+# Device IORequest task-end drain and context cleanup.
+DEVICE_IOREQS_CLEANUP_ARGS ?=
+test: test-device-ioreqs-cleanup
+
+test-device-ioreqs-cleanup:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_device_ioreqs_cleanup.py" --cc "$(CC)" $(DEVICE_IOREQS_CLEANUP_ARGS)
+
+test-device-ioreqs-cleanup-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_device_ioreqs_cleanup.py" --cc "$(CC)" --sanitize $(DEVICE_IOREQS_CLEANUP_ARGS)
+
+.PHONY: test-device-ioreqs-cleanup test-device-ioreqs-cleanup-sanitize
+
+# input.device CloseDevice() checks its request again after removing its handlers.
+INPUT_CLOSE_DRAIN_RACE_ARGS ?=
+test: test-input-close-drain-race
+
+test-input-close-drain-race:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_input_close_drain_race.py" --cc "$(CC)" $(INPUT_CLOSE_DRAIN_RACE_ARGS)
+
+test-input-close-drain-race-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_input_close_drain_race.py" --cc "$(CC)" --sanitize $(INPUT_CLOSE_DRAIN_RACE_ARGS)
+
+.PHONY: test-input-close-drain-race test-input-close-drain-race-sanitize
+
+# Intuition window, screen and prop hooks.
+test: test-intuition-callbacks
+
+test-intuition-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)"
+
+test-intuition-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" intuition --cc "$(CC)" --sanitize
+
+.PHONY: test-intuition-callbacks test-intuition-callbacks-sanitize
+
+# Layer backfill and shape hooks.
+test: test-layers-callbacks
+
+test-layers-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)"
+
+test-layers-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" layers --cc "$(CC)" --sanitize
+
+.PHONY: test-layers-callbacks test-layers-callbacks-sanitize
+
+# DOS shell exit and scan hooks and locale date input.
+test: test-dos-callbacks
+
+test-dos-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)"
+
+test-dos-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" dos --cc "$(CC)" --sanitize
+
+.PHONY: test-dos-callbacks test-dos-callbacks-sanitize
+
+# Exec task entry points and AVL comparisons.
+test: test-exec-callbacks
+
+test-exec-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)"
+
+test-exec-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" exec --cc "$(CC)" --sanitize
+
+.PHONY: test-exec-callbacks test-exec-callbacks-sanitize
+
+# Graphics and cybergraphics callbacks.
+test: test-graphics-callbacks
+
+test-graphics-callbacks:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" graphics --cc "$(CC)"
+
+test-graphics-callbacks-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_callbacks.py" graphics --cc "$(CC)" --sanitize
+
+.PHONY: test-graphics-callbacks test-graphics-callbacks-sanitize

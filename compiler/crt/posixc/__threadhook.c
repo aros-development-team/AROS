@@ -104,6 +104,25 @@ static void posixc_thread_leave(void)
         CloseLibrary(base);
 }
 
+/* The base the calling task opened as a pthread worker, or NULL if it is not
+   one. */
+struct PosixCIntBase *__posixc_thread_base(void)
+{
+    IPTR base = 0;
+
+    if (__posixc_threadbase_slot > 0)
+        base = GetTaskStorageSlot(__posixc_threadbase_slot);
+
+    return (base == POSIXC_THREAD_OPENING) ? NULL : (struct PosixCIntBase *)base;
+}
+
+/* Whether the calling task is a pthread worker opening its base. */
+int __posixc_thread_opening(void)
+{
+    return __posixc_threadbase_slot > 0
+        && GetTaskStorageSlot(__posixc_threadbase_slot) == POSIXC_THREAD_OPENING;
+}
+
 static struct CRTThreadHooks *__get_threadhooks(BOOL create)
 {
     struct CRTThreadHooks *reg, *newreg;

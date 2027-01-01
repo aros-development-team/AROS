@@ -2,92 +2,18 @@
 
 AROS_LIBDRM_CORE_SOURCES = \
             libdrm/arosdrm \
-            libdrm/arosdrmmode \
 
 # Mesa 26 carries the libdrm_nouveau API in one file; this is that copy with
 # the AROS mapping hooks applied.
 AROS_LIBDRM_NVIDIA_SOURCES = \
             libdrm/nouveau/nouveau \
 
-AROS_DRM_CORE_SOURCES = \
-            drm/display/drm_dp_helper \
-            drm/display/drm_dp_mst_topology \
-            drm/display/drm_hdmi_helper \
-            drm/display/drm_scdc_helper \
-            drm/drm_atomic \
-            drm/drm_atomic_helper \
-            drm/drm_atomic_state_helper \
-            drm/drm_atomic_uapi \
-            drm/drm_blend \
-            drm/drm_bridge \
-            drm/drm_color_mgmt \
-            drm/drm_connector \
-            drm/drm_crtc \
-            drm/drm_crtc_helper \
-            drm/drm_damage_helper \
-            drm/drm_displayid \
-            drm/drm_edid \
-            drm/drm_eld \
-            drm/drm_encoder \
-            drm/drm_exec \
-            drm/drm_fourcc \
-            drm/drm_framebuffer \
-            drm/drm_gem \
-            drm/drm_gpuvm \
-            drm/drm_mode_config \
-            drm/drm_mode_object \
-            drm/drm_modes \
-            drm/drm_modeset_helper \
-            drm/drm_modeset_lock \
-            drm/drm_plane \
-            drm/drm_plane_helper \
-            drm/drm_print \
-            drm/drm_probe_helper \
-            drm/drm_property \
-            drm/drm_rect \
-            drm/drm_self_refresh_helper \
-            drm/drm_syncobj \
-            drm/drm_vblank \
-            drm/drm_vblank_work \
-            drm/scheduler/sched_entity \
-            drm/scheduler/sched_fence \
-            drm/scheduler/sched_main \
-            drm/ttm/ttm_bo \
-            drm/ttm/ttm_bo_util \
-            drm/ttm/ttm_device \
-            drm/ttm/ttm_module \
-            drm/ttm/ttm_execbuf_util \
-            drm/ttm/ttm_resource \
-            drm/ttm/ttm_sys_manager \
-            drm/ttm/ttm_tt \
-            drm-compat/linux_agp \
-            drm-compat/linux_compat \
-            drm-compat/linux_dma \
-            drm-compat/linux_dma_fence \
-            drm-compat/linux_dma_fence_array \
-            drm-compat/linux_dma_fence_chain \
-            drm-compat/linux_dma_fence_poll \
-            drm-compat/linux_dma_resv \
-            drm-compat/linux_firmware \
-            drm-compat/linux_hdmi \
-            drm-compat/linux_i2c \
-            drm-compat/linux_idr \
-            drm-compat/linux_mmio \
-            drm-compat/linux_irq \
-            drm-compat/linux_maple_tree \
-            drm-compat/linux_mem \
-            drm-compat/linux_pci \
-            drm-compat/linux_printk \
-            drm-compat/linux_sched \
-            drm-compat/linux_string \
-            drm-compat/linux_time \
-            drm-compat/linux_workqueue \
-            drm-compat/linux_rcu \
-            drm-aros/drm_drv \
-            drm-aros/drm_aros_pci \
-            drm-aros/drm_stubs \
-            drm-aros/ttm_pool_aros \
+# The DRM core, TTM, the scheduler and the Linux compatibility layer are
+# drm.library (workbench/libs/drm). What is left here is the AROS side of
+# the nouveau driver: bring-up, and the glue for the file and PCI layers.
+AROS_DRM_GLUE_SOURCES = \
             drm-aros/nouveau/nouveau_aros_drm \
+            drm-aros/nouveau/nouveau_aros_init \
             drm-aros/nouveau/nouveau_aros_stubs \
 
 AROS_DRM_NVIDIA_SOURCES = \

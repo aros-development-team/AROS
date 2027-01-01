@@ -21,13 +21,16 @@ def function(source, name):
     return source[start.start():end]
 
 
+def device_prelude(intern):
+    names = r'SIGB_M68KEMU|IO_DRAIN_TICKS|EXEC_REMOVE_WAIT_TICKS'
+    return ''.join(line + '\n' for line in re.findall(rf'^#define (?:{names}) [^\n]+', intern, re.M))
+
+
 def audio_device_bridge(source, intern):
     # The stubs supply the host Exec calls. Keep the device map, dispatch
     # table and the audio request paths wired together as in production.
     bridge = source[source.index('void *shadow_lookup'):]
-    signal = re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)
-    if signal:
-        bridge = signal[0] + '\n' + bridge
+    bridge = device_prelude(intern) + bridge
     if 'struct M68KInputHandler\n{' not in bridge:
         return bridge
     start = bridge.index('/* The m68k InputEvent union')

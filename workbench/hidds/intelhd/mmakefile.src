@@ -1,0 +1,98 @@
+#
+#   IntelHD HIDD - ABIv1 2D display/composition (no gallium)
+#
+#   Gfx + Display + BitMap + I2C classes over the i915 libdrm glue; PCI access,
+#   I/O mapping and the log are drm.library's.
+#
+
+include $(SRCDIR)/config/aros.cfg
+
+include $(SRCDIR)/$(CURDIR)/sources.drm.mak
+
+# PCI access, ioremap and the log come from drm.library; its headers are
+# the shared DRM headers it installs
+DRM_INCLUDE_DIR := $(AROS_INCLUDES)/drm
+
+# Diagnostic tracing (verbose driver logs): make hidd-intelhd INTELHD_TRACE=1
+USER_CPPFLAGS += -DINTEL_TRACE=$(if $(INTELHD_TRACE),$(INTELHD_TRACE),0)
+# 3D/gallium is not built in this driver.
+USER_CPPFLAGS += -DINTEL_NO_GALLIUM=1
+# 2D/3D present diagnostics: make hidd-intelhd INTELHD_DIAG=1
+USER_CPPFLAGS += -DINTELHD_DIAG=$(if $(INTELHD_DIAG),$(INTELHD_DIAG),0)
+
+#MM- workbench-hidds-intelhd : hidd-intelhd-$(AROS_TARGET_CPU)
+#MM- hidd-intelhd-x86_64 : hidd-intelhd
+#MM- hidd-intelhd-i386 : hidd-intelhd
+#MM hidd-intelhd : hidd-intelhd-libdrm workbench-libs-drm
+#MM hidd-intelhd-libdrm : workbench-libs-drm-includes
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/$(CURDIR)/include/% : ;
+$(SRCDIR)/$(CURDIR)/drm/% : ;
+$(SRCDIR)/$(CURDIR)/drm-compat/% : ;
+$(SRCDIR)/$(CURDIR)/drm-aros/% : ;
+$(SRCDIR)/$(CURDIR)/libdrm/% : ;
+
+###############################################
+# libdrm wrapper functions -> libdrm_intel.a
+###############################################
+
+USER_INCLUDES := \
+            -I$(SRCDIR)/$(CURDIR)/include/libdrm \
+            -I$(SRCDIR)/$(CURDIR)/include \
+            -I$(SRCDIR)/$(CURDIR)/include/uapi/drm \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
+            -I$(SRCDIR)/$(CURDIR)/libdrm \
+            -I$(SRCDIR)/$(CURDIR)/libdrm/intel \
+            -I$(top_srcdir)/include \
+
+INTELHD_LIBDRM_C_SOURCES := \
+            $(AROS_LIBDRM_CORE_SOURCES) \
+            $(AROS_LIBDRM_INTEL_SOURCES)
+
+%build_linklib mmake=hidd-intelhd-libdrm libname=drm_intel \
+    files="$(INTELHD_LIBDRM_C_SOURCES)" srcdir="$(SRCDIR)/$(CURDIR)" usetree=yes
+
+#################################################
+# hidd classes -> intelhd.hidd
+#################################################
+
+INTELHD_HIDD_C_SOURCES := \
+            intelhd_hiddclass \
+            intelhd_init \
+            intelhd_bitmapclass \
+            intelhd_accel \
+            intelhd_batch \
+            intelhd_show \
+            intelhd_modeset \
+            intelhd_ring \
+            drm-aros/drm_i915_probe \
+            drm-aros/intelhd_aros_init \
+            arosc_emul \
+
+USER_INCLUDES := \
+            -I$(SRCDIR)/$(CURDIR)/include \
+            -I$(SRCDIR)/$(CURDIR)/include/libdrm/intel \
+            -I$(SRCDIR)/$(CURDIR)/include/libdrm \
+            -I$(SRCDIR)/$(CURDIR)/include/uapi/drm \
+            -I$(DRM_INCLUDE_DIR) \
+            -I$(DRM_INCLUDE_DIR)/uapi \
+            -I$(DRM_INCLUDE_DIR)/uapi/drm \
+            -I$(SRCDIR)/$(CURDIR)/include/sys \
+            -I$(SRCDIR)/$(CURDIR)/libdrm/intel \
+            -I$(SRCDIR)/$(CURDIR)/libdrm \
+
+NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING)
+USER_CFLAGS += $(NOWARN_FLAGS) -std=gnu99 -include aros/posixc/time.h
+USER_CPPFLAGS += -DHAVE_PTHREAD -DDRM_COMPAT_NAME=\"i915\"
+
+%build_module mmake=hidd-intelhd modname=intelhd modtype=hidd \
+    files="$(INTELHD_HIDD_C_SOURCES)" alwayscxxlink=no \
+    uselibs="oop drm_intel drm hiddstubs stdcio stdc"
+
+%common

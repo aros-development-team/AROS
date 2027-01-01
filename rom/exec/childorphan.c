@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Make any children of this task orphans.
 */
@@ -67,8 +67,27 @@
                 {
                         Forbid();
 #if defined(__AROSEXEC_SMP__)
+                /*
+                 * et_Parent of a task is written under that task's own lock.
+                 * A child that exits meanwhile holds it and waits for this
+                 * task's lock, to leave the list: only try for the child's
+                 * lock, and let go of this one when the child has it.
+                 */
                 EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
+                while ((child = (struct ETask *)GetHead(&et->et_Children)) != NULL)
+                {
+                        if (!KrnSpinTryLock(&IntETask(child)->iet_TaskLock, SPINLOCK_MODE_WRITE))
+                        {
+                                EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
+                                EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
+                                continue;
+                        }
+                        Remove((struct Node *)child);
+                        child->et_Parent = NULL;
+                        EXEC_SPINLOCK_UNLOCK(&IntETask(child)->iet_TaskLock);
+                }
+                EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
+#else
                 ForeachNode(&et->et_Children, child)
                 {
                         /*
@@ -78,8 +97,6 @@
                         child->et_Parent = NULL;
                 }
                 NEWLIST(&et->et_Children);
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
 #endif
                         Permit();
                 }
@@ -88,8 +105,33 @@
                         Forbid();
                 found = FALSE;
 #if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
+                /* As above: the child's own lock is needed, and only tried for. */
+                for (;;)
+                {
+                        BOOL busy = FALSE;
+
+                        EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
+                        ForeachNode(&et->et_Children, child)
+                        {
+                                if (child->et_UniqueID == tid)
+                                {
+                                        if (KrnSpinTryLock(&IntETask(child)->iet_TaskLock, SPINLOCK_MODE_WRITE))
+                                        {
+                                                child->et_Parent = NULL;
+                                                Remove((struct Node *)child);
+                                                EXEC_SPINLOCK_UNLOCK(&IntETask(child)->iet_TaskLock);
+                                                found = TRUE;
+                                        }
+                                        else
+                                                busy = TRUE;
+                                        break;
+                                }
+                        }
+                        EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
+                        if (!busy)
+                                break;
+                }
+#else
                 ForeachNode(&et->et_Children, child)
                 {
                         if (child->et_UniqueID == tid)
@@ -100,8 +142,6 @@
                                 break;
                         }
                 }
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
 #endif
                 if (!found)
                 {

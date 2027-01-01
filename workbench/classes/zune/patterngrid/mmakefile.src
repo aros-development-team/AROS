@@ -1,0 +1,22 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+USER_CFLAGS := $(PARANOIA_CFLAGS)
+USER_LDFLAGS := -static
+
+FILES         := patterngrid patterngrid_clipboard
+INCLUDE_FILES := patterngrid.h
+
+#MM- workbench-classes-zune : workbench-classes-zune-patterngrid
+#MM  workbench-classes-zune-patterngrid : includes
+
+%build_module \
+    mmake=workbench-classes-zune-patterngrid \
+    modname=PatternGrid modtype=mcc \
+    conffile=patterngrid.conf
+
+%copy_includes path=zune
+
+%common
+%include_deps

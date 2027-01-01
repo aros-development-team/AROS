@@ -168,7 +168,6 @@ struct WBStartup {
 /* the mapping record of an Open() FileHandle (m68kemu_intern.h) */
 struct M68KFileHandle { struct M68KFileHandle *next; BPTR native; ULONG guest, token; BOOL busy; };
 
-#define M68KEMU_MAX_TASKS 8
 /* exec lists, for the task states past tasks[] */
 struct List;
 #define IsListEmpty(l) (((struct MinList *)(l))->mlh_TailPred == (struct MinNode *)(l))
@@ -188,6 +187,13 @@ static void AddTailMin(struct MinList *l, struct MinNode *n)
     l->mlh_TailPred->mln_Succ = n;
     l->mlh_TailPred = n;
 }
+static void AddTail(struct List *list, struct Node *node)
+{ AddTailMin((struct MinList *)list, (struct MinNode *)node); }
+
+struct M68KHoldWaiter {
+    struct M68KHoldWaiter *next;
+    struct Task *task;
+};
 
 struct M68KEmuContext {
     UBYTE *mem;
@@ -199,6 +205,7 @@ struct M68KEmuContext {
     ULONG entry_point;
     ULONG m68k_argptr;
     struct Task *emu_task;
+    BOOL main_task_reused;
     BPTR home_kept;
     BPTR curdir_kept;
     struct Task *curdir_caller_task;
@@ -208,15 +215,18 @@ struct M68KEmuContext {
     BOOL trace_end;
     BOOL faulted;
     LONG num_children;
+    struct M68KChild *held_children;
+    struct M68KHoldWaiter *hold_exiting;
     APTR native_procs[8];
     struct {
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
+        UBYTE saved_addr_only;
         UBYTE streams_valid;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
-        UBYTE curdir_valid;
+        UBYTE curdir_valid, exec_task;
         BPTR  curdir_native;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
@@ -234,6 +244,7 @@ struct M68KEmuContext {
     UWORD pc_ring_pos;
     char program_name[64];
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
+    struct M68KTaskState orphan;
     struct MinList more_tasks;
 };
 
@@ -317,9 +328,10 @@ static void m68k_gil_release(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_input_task_end(struct M68KEmuContext *ctx) { (void)ctx; }
+static BOOL m68k_devices_take_hold(struct M68KEmuContext *ctx, struct Task *task,
+                                   ULONG slots[2])
+{ (void)ctx; (void)task; slots[0] = 0; slots[1] = 0; return FALSE; }
 static void m68k_native_proc_exit(IPTR rc, IPTR data) { (void)rc; (void)data; }
-static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *task)
-{ (void)ctx; (void)task; }
 static void m68k_set_child_stack(struct M68KEmuContext *ctx, ULONG mproc, struct Task *task,
                                  ULONG lo, ULONG hi)
 { (void)ctx; (void)mproc; (void)task; (void)lo; (void)hi; }
@@ -432,6 +444,7 @@ static void dos_entry_end(struct Process *p)
    PRF_FREECURRDIR; explicit NP_CurrentDir=0 sets pr_CurrentDir=0 and clears
    PRF_FREECURRDIR. */
 static struct Process g_spawned_pool[8];
+static struct Process *g_recycle_process;
 static int g_spawned_count;
 static struct {
     BOOL curdir_given, homedir_given, input_given, output_given;
@@ -480,6 +493,8 @@ static struct Process *CreateNewProc(const struct TagItem *t)
         return NULL;
     }
     p = &g_spawned_pool[g_spawned_count++];
+    if (g_recycle_process)
+        p = g_recycle_process;
     memset(p, 0, sizeof(*p));
     p->pr_Task.tc_Node.ln_Type = NT_PROCESS;
     for (int i = 0; t && t[i].ti_Tag != TAG_DONE; i++)
@@ -511,7 +526,7 @@ static ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stac
 
 static void m68k_ts_drop(struct M68KEmuContext *ctx)
 {
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < M68KEMU_MAX_TASKS; i++)
         if (ctx->tasks[i].task == g_current_task)
         {
             ctx->tasks[i].task = NULL;
@@ -531,30 +546,6 @@ static ULONG M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG fla
 
 static void M68KEmu_HeapFree(struct M68KEmuContext *ctx, ULONG a, ULONG s)
 { (void)ctx; (void)a; (void)s; }
-
-static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
-{
-    for (int i = 0; i < 8; i++)
-        if (ctx->tasks[i].task == task)
-            return &ctx->tasks[i];
-    return NULL;
-}
-
-static struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
-{
-    struct M68KTaskState *ts = m68k_ts_find(ctx, g_current_task);
-    if (ts)
-        return ts;
-    for (int i = 1; i < 8; i++)
-        if (!ctx->tasks[i].task)
-        {
-            memset(&ctx->tasks[i], 0, sizeof(ctx->tasks[i]));
-            ctx->tasks[i].task = g_current_task;
-            ctx->tasks[i].running = TRUE;
-            return &ctx->tasks[i];
-        }
-    return &ctx->tasks[0];
-}
 
 /* Minimal stubs for unused branches of extracted thunk_dos_DoPkt */
 #define ACTION_DISK_INFO      25
@@ -2227,6 +2218,48 @@ static void test_shared_process_in_more_tasks(void)
     shared_end(&ctx, &parent);
 }
 
+static void test_reused_first_task_curdir(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process first, creator = {0};
+    ULONG saved, child, next;
+    BPTR lock;
+    BOOL ok;
+
+    shared_start(&ctx, &first, &saved, NULL);
+    g_shared_locks = FALSE;
+    (void)m68k_process_of(&ctx, &first.pr_Task);
+    m68k_ts_drop(&ctx);
+    m68k_home_done(&ctx, BNULL);
+    dos_entry_end(&first);
+
+    creator.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+    creator.pr_CurrentDir = tracked_lock_alloc();
+    creator.pr_Flags = PRF_FREECURRDIR;
+    g_current_task = &creator.pr_Task;
+    g_recycle_process = &first;
+    child = shared_spawn(&ctx, 0x2600, 0, 0);
+    g_recycle_process = NULL;
+
+    g_current_task = &first.pr_Task;
+    struct M68KTaskState *ts = m68k_ts(&ctx);   /* as the GIL acquire does before child_entry */
+    ts->process = TRUE;
+    lock = tracked_lock_alloc();
+    next = m68k_lock_out(&ctx, lock);
+    call_unlock(&ctx, call_currentdir(&ctx, next));
+    CHECK(child && child != ctx.m68k_proc && !ctx.tasks[0].task && ts->task == &first.pr_Task &&
+          m68k_lock_read(&ctx, m68k_read32(&ctx, child + M68K_PR_CURRENTDIR), &ok) == lock && ok &&
+          m68k_read32(&ctx, ctx.m68k_proc + M68K_PR_CURRENTDIR) == saved,
+          "CurrentDir updates the replacement and preserves the first Process's bytes");
+    child_entry();
+    dos_entry_end(&first);
+    CHECK(child != ctx.m68k_proc && !g_double_unlock &&
+          g_lock_holders[tracked_lock_idx(lock)] == 0,
+          "the replacement's directory is released exactly once");
+    dos_entry_end(&creator);
+    free(ctx.handles);
+}
+
 int main(void)
 {
     test_spawned_curdir_and_foreign_isolation();
@@ -2250,6 +2283,7 @@ int main(void)
     test_shared_start_dir_is_argument();
     test_shared_parent_ends_first();
     test_shared_process_in_more_tasks();
+    test_reused_first_task_curdir();
     printf("process_curdir: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

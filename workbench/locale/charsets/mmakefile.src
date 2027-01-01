@@ -24,7 +24,14 @@ workbench-locale-charsets-quick : $(CTBLS) $(UCTBL) $(CSPREFS)
 $(UCD) :
 	%mkdirs_q $@
 
-# The Unicode character database files come from the ports sources
+# The Unicode character database files come from the ports sources. They are
+# fetched there when the tool that reads them is built; one that is missing
+# is fetched by that tool's rules
+$(PORTSSOURCEDIR)/%.txt :
+	@$(MAKE) -C $(SRCDIR)/tools/genctbl SRCDIR=$(SRCDIR) TOP=$(TOP) $@
+
+.PRECIOUS : $(PORTSSOURCEDIR)/%.txt
+
 $(UCD)/%.txt : $(PORTSSOURCEDIR)/%.txt | $(UCD)
 	@$(CP) $< $@
 

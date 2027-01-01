@@ -11,6 +11,7 @@ import shlex
 import subprocess  # nosec B404 - the developer selects the host compiler
 import tempfile
 
+from run_math_order import prepare as prepare_math
 from run_openlibrary_versions import extract_function
 
 
@@ -54,6 +55,7 @@ def run(args, output):
     if len(flags) != 6:
         raise ValueError('Missing AROS library flags')
     (output / 'library_fields.inc').write_text('\n'.join(flags) + '\n')
+    prepare_math(bridge / 'm68kemu_math.c', output)
     if args.prepare_only:
         return
 

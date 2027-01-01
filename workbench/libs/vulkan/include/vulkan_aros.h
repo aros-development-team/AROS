@@ -10,6 +10,15 @@
     VK_AROS_surface instance extension (vkCreateAROSSurfaceAROS), the form
     ported code expects, or through the tag based vkACreateSurface().
 
+    An application that draws does not choose its device: the display its
+    window is on decides it. It creates its instance with VK_KHR_surface
+    and VK_AROS_surface, then its surface, and only then enumerates the
+    physical devices, taking one vkGetPhysicalDeviceSurfaceSupportKHR
+    accepts for the surface. Before the surface exists such an instance
+    has no physical device. An instance created without VK_KHR_surface is
+    for computing and has the system's compute devices to choose from.
+    See Vulkan_ABI in the library's sources.
+
     VK_AROS_surface is not registered with Khronos yet: the extension
     number and the structure type below are PROVISIONAL and will change
     when it is. Use the names, never the values.

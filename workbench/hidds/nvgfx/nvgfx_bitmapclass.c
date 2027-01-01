@@ -1,12 +1,12 @@
 /*
-    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
 */
 
 #include "nvgfx_intern.h"
 #include "nvgfx_decode.h"
 
-unsigned long nouveau_compat_irq_count(void);
-unsigned long nouveau_compat_usecs(void);
+unsigned long drm_compat_irq_count(void);
+unsigned long drm_compat_usecs(void);
 
 #define DEBUG 0
 #include <aros/debug.h>

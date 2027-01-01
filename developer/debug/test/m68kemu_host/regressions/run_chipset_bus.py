@@ -80,7 +80,7 @@ def prepare(root, output, test_cia=False, paula_only=False):
                           '#define M68KEMU_CIA_RTE 32'))
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
     methods = ('beamAdvance ciaTrace ciaDecode ciaRead ciaWrite ' if baseline else '')
-    methods += 'customRead16 customWrite16 read8 read16 write8 write16'
+    methods += 'taskRemoved customRead16 customWrite16 read8 read16 write8 write16'
     methods += input_guards(moira_source)
     if c2:
         methods += ' didJumpToVector'
@@ -98,7 +98,7 @@ def prepare(root, output, test_cia=False, paula_only=False):
                       '            if (m68k_read32(ctx, 4) != ctx->m68k_sysbase').split('\n', 1)[1]
     (output / 'irq.inc').write_text(irq)
     thunk_names = ('cia_vector cia_able ' if baseline else 'cia_vector ') + (
-        'thunk_exec_AddIntServer thunk_exec_RemIntServer ciaa_AddICRVector '
+        'thunk_exec_AddIntServer thunk_exec_RemIntServer thunk_exec_Cause ciaa_AddICRVector '
         'ciaa_RemICRVector ciaa_AbleICR ciab_AddICRVector ciab_AbleICR'
     )
     thunk_names += ' ciaa_SetICR ciab_SetICR' if c3 else ' cia_SetICR'

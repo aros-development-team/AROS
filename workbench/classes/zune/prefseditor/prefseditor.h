@@ -2,7 +2,7 @@
 #define ZUNE_PREFSEDITOR_H
 
 /*
-    Copyright © 2004-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 2004-2013, The AROS Development Team. All rights reserved.
     This file is part of the PrefsEditor class, which is distributed under
     the terms of version 2.1 of the GNU Lesser General Public License.
     

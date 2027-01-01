@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -38,10 +38,12 @@
         
         int myPutCh(int char, void *KernelBase)
 
-        It is expected to return 1 on success and 0 on failure.
+        It reports a failure by returning EOF, which ends the output. Any
+        other value, including 0, continues with the next character.
 
     RESULT
-        Number of successfully printed characters
+        Number of printed characters, or EOF if the output function reported
+        a failure.
 
     NOTES
 

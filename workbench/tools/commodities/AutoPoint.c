@@ -4,50 +4,34 @@
     AutoPoint commodity -- activates the window under the mouse pointer.
 */
 
-/******************************************************************************
-
+/****** AutoPoint
     NAME
-
-        AutoPoint
+        AutoPoint -- Activate the window under the pointer.
 
     SYNOPSIS
-
-        CX_PRIORITY/N/K, LAG/S
+        AutoPoint [CX_PRIORITY <n>] [LAG] [MIDMOUSEPREVENTSACTIVATION]
 
     LOCATION
-
         SYS:Tools/Commodities
 
     FUNCTION
-
-        Automatically activates the window under the mouse pointer.
+        Move the pointer over a window to activate it without clicking.
+        Activation does not bring the window to the front. Activation is
+        suppressed while the left or right mouse button is held down.
+        The commodity checks the screen of the active window, or the active
+        screen if no window is active.
+        Use Exchange to enable, disable or remove the commodity.
 
     INPUTS
-
-        CX_PRIORITY  --  The priority of the commodity
-
-        LAG  --  Wait for the next timer event to activate the window
-
-        MIDMOUSEPREVENTSACTIVATION  --  Don't activate the window under the
-                                        mouse if middle mouse button is pressed
-
-    RESULT
-
-    NOTES
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-
-    INTERNALS
+        CX_PRIORITY - Commodity priority (default 0).
+        LAG - Wait for two timer events without pointer movement before activation.
+        MIDMOUSEPREVENTSACTIVATION - Suppress activation while the middle
+            mouse button is held down.
+        Both switches are off by default. The Shell also accepts PRI and MMPA.
 
     HISTORY
-
-    05.03.2000  SDuvan   implemented
-
-******************************************************************************/
+        05.03.2000  SDuvan   implemented
+*******/
 
 #include <aros/symbolsets.h>
 #include <intuition/intuition.h>

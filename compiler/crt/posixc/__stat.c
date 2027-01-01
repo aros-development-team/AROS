@@ -2,6 +2,7 @@
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
+#include <unistd.h>
 #include <dos/dos.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
@@ -20,7 +21,7 @@
 
 
 static mode_t __prot_a2u(ULONG protect);
-static uid_t  __id_a2u(UWORD id);
+static uid_t  __id_a2u(UWORD id, uid_t self);
 static void hashlittle2(const void *key, size_t length,
                                    uint32_t *pc, uint32_t *pb);
 static void __fill_statbuffer(
@@ -82,6 +83,13 @@ int __stat(BPTR lock, struct stat *sb, BOOL filehandle)
             errno = ENOMEM;
             FreeVec(fib);
             return -1;
+        }
+
+        /* A file handle on NIL: belongs to no handler and has no name */
+        if (filehandle && ((struct FileHandle *)BADDR(lock))->fh_Type == BNULL)
+        {
+            buffer[0] = '\0';
+            break;
         }
 
         GotName = filehandle
@@ -177,6 +185,13 @@ int __stat64(BPTR lock, struct stat64 *sb, BOOL filehandle)
             errno = ENOMEM;
             FreeVec(fib);
             return -1;
+        }
+
+        /* A file handle on NIL: belongs to no handler and has no name */
+        if (filehandle && ((struct FileHandle *)BADDR(lock))->fh_Type == BNULL)
+        {
+            buffer[0] = '\0';
+            break;
         }
 
         GotName = filehandle
@@ -575,7 +590,10 @@ static mode_t __prot_a2u(ULONG protect)
 }
 
 
-static uid_t __id_a2u(UWORD id)
+/* self: the id of the calling process. An object without owner (id 0)
+   gives everybody the rights of its owner; programs that look at st_uid
+   and the mode bits themselves get that from an object they own. */
+static uid_t __id_a2u(UWORD id, uid_t self)
 {
     switch(id)
     {
@@ -586,7 +604,7 @@ static uid_t __id_a2u(UWORD id)
             return (UWORD)-1;
 
         case 0:
-            return (UWORD)-2;
+            return self;
 
         default:
             return id;
@@ -857,8 +875,8 @@ static void __fill_statbuffer(
     sb->st_atim.tv_nsec =
     sb->st_ctim.tv_nsec =
     sb->st_mtim.tv_nsec = 0;
-    sb->st_uid     = __id_a2u(fib->fib_OwnerUID);
-    sb->st_gid     = __id_a2u(fib->fib_OwnerGID);
+    sb->st_uid     = __id_a2u(fib->fib_OwnerUID, geteuid());
+    sb->st_gid     = __id_a2u(fib->fib_OwnerGID, getegid());
     sb->st_mode    = __prot_a2u(fib->fib_Protection);
 
     {
@@ -951,8 +969,8 @@ static void __fill_stat64buffer(
     sb->st_ctim.tv_nsec =
     sb->st_mtim.tv_nsec = 0;
 
-    sb->st_uid     = __id_a2u(fib->fib_OwnerUID);
-    sb->st_gid     = __id_a2u(fib->fib_OwnerGID);
+    sb->st_uid     = __id_a2u(fib->fib_OwnerUID, geteuid());
+    sb->st_gid     = __id_a2u(fib->fib_OwnerGID, getegid());
     sb->st_mode    = __prot_a2u(fib->fib_Protection);
 
     {

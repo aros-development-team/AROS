@@ -83,7 +83,9 @@ LONG GetCommand(struct ClassBase *cb,
    while(cmdptr->agc_Id != -1)
    {
       int cmdlen = strlen(cmdptr->agc_Name);
-      if(!Strnicmp(cmdptr->agc_Name, cmd, cmdlen))
+      if(!Strnicmp(cmdptr->agc_Name, cmd, cmdlen) &&
+         (cmd[cmdlen] == ' ' || cmd[cmdlen] == '\t' ||
+          cmd[cmdlen] == '\n' || cmd[cmdlen] == '\0'))
       {
 	 STRPTR ptr = cmd + cmdlen;
 	 ptr = eatws(ptr);
@@ -106,6 +108,37 @@ LONG GetNodeCommand(struct ClassBase *cb,
 		    STRPTR cmd, STRPTR *args)
 {
    return GetCommand(cb, nodecmds, cmd, args);
+}
+
+
+/* Resolve a node command in the half-open source range [cmd, end). Return
+ * its identifier and set args to the argument start, or return -1 without
+ * changing args on no match.
+ */
+LONG GetNodeCommandBounded(struct ClassBase *cb,
+                           STRPTR cmd, STRPTR end, STRPTR *args)
+{
+   const struct AmigaGuideCmd *entry = nodecmds;
+
+   (void)cb;
+   while(entry->agc_Id != -1)
+   {
+      /* nodecmds contains only NUL-terminated string literals. */
+      LONG len = strlen(entry->agc_Name); /* Flawfinder: ignore */
+      if(end - cmd >= len &&
+         !Strnicmp(entry->agc_Name, cmd, len) &&
+         (cmd + len == end || cmd[len] == ' ' || cmd[len] == '\t' ||
+          cmd[len] == '\n' || cmd[len] == '\0'))
+      {
+         STRPTR ptr = cmd + len;
+         while(ptr < end && (*ptr == ' ' || *ptr == '\t'))
+            ++ptr;
+         *args = ptr;
+         return (LONG) entry->agc_Id;
+      }
+      ++entry;
+   }
+   return -1;
 }
 
 /* ----------------------- memory support functions ----------------------- */
@@ -340,6 +373,10 @@ ULONG GotoObject(Class *cl, Object *obj, struct GadgetInfo *ginfo, STRPTR name, 
       msg.dtg_AttrList = attrs;
 
       rv = DoMethodA(obj, (Msg) &msg);
+      /* No successful navigation means no pending goto-line adjustment.
+       * The layout callback only consumes this flag after activation. */
+      if(rv != 1)
+         data->ag_Flags.GotoLine = FALSE;
    }
    return rv;
 }
@@ -454,34 +491,61 @@ void FreeAGObject(Class *cl, Object *obj, struct AmigaGuideObject *agobj)
    }
 }
 
-void ParseFontLine(Class *cl, Object *obj, STRPTR args, struct TextAttr *ta)
+/* Parse a Guide font description into caller-provided storage.
+ * Return FALSE without changing ta or the target buffer for invalid or
+ * oversized inputs. nameCapacity includes the terminating NUL.
+ */
+BOOL ParseFontLine(Class *cl, Object *obj, STRPTR args,
+                   struct TextAttr *ta, ULONG nameCapacity)
 {
-   STRPTR ptr  = args;
-   STRPTR tmp;
-   LONG size;
-   STRPTR fontname = ta->ta_Name;
-   LONG fontlen;
+   STRPTR fontname;
+   ULONG nameLength = 0;
+   ULONG suffixLength;
+   STRPTR ptr;
+   LONG size = 8;
 
-   tmp = fontname;
+   if(args == NULL || ta == NULL || ta->ta_Name == NULL || nameCapacity == 0)
+      return FALSE;
 
-   while(*ptr != ' ' && *ptr != '\t' && *ptr != '\n')
-      *tmp++ = *ptr++;
-   *tmp = '\0';
-   fontlen = tmp - fontname;
+   fontname = ta->ta_Name;
+   ptr = args;
+   while(*ptr != '\0' && *ptr != ' ' && *ptr != '\t' &&
+         *ptr != '\n' && *ptr != '\r')
+   {
+      if(nameLength == nameCapacity - 1)
+         return FALSE;
+      ++nameLength;
+      ++ptr;
+   }
+   if(nameLength == 0)
+      return FALSE;
 
-   if(fontlen > 5 && strcmp(&fontname[fontlen-5],".font"))
-      strcat(fontname,".font");
-   ptr=eatws(ptr);
+   /* Preserve the original >5-character rule for adding .font. */
+   suffixLength = (nameLength > 5 &&
+                   strncmp(args + nameLength - 5, ".font", 5)) ? 5 : 0;
+   if(nameCapacity <= suffixLength ||
+      nameLength > nameCapacity - suffixLength - 1)
+      return FALSE;
 
-   if(*ptr == '\n')
-      size = 8;
-   else
-      StrToLong(ptr,&size);
+   ptr = eatws(ptr);
+   if(*ptr != '\0' && *ptr != '\n' && *ptr != '\r')
+   {
+      if(StrToLong(ptr, &size) <= 0 || size <= 0 || size > 65535)
+         return FALSE;
+   }
 
-   ta->ta_Name  = fontname;
+   /* nameLength, the optional suffix and NUL were checked against
+    * nameCapacity; all callers provide separate input and output buffers.
+    */
+   memcpy(fontname, args, nameLength); /* Flawfinder: ignore */
+   if(suffixLength != 0)
+      /* The suffix occupies only bytes reserved by the capacity check. */
+      memcpy(fontname + nameLength, ".font", suffixLength); /* Flawfinder: ignore */
+   fontname[nameLength + suffixLength] = '\0';
    ta->ta_YSize = size;
    ta->ta_Style = FS_NORMAL;
    ta->ta_Flags = 0;
+   return TRUE;
 }
 
 /* ------------------------- locate file functions ------------------------- */
@@ -836,14 +900,15 @@ BOOL GetFontDimension(Class *cl, Object *obj, STRPTR font, WORD *x, WORD *y)
    }
 
    ta.ta_Name = fontname;
-   ParseFontLine(cl, obj, font, &ta);
-
-   if((tf = OpenDiskFont(&ta)) != NULL)
+   if(ParseFontLine(cl, obj, font, &ta, sizeof(fontname)))
    {
-      *x = tf->tf_XSize;
-      *y = tf->tf_YSize;
-      CloseFont(tf);
-      return TRUE;
+      if((tf = OpenDiskFont(&ta)) != NULL)
+      {
+         *x = tf->tf_XSize;
+         *y = tf->tf_YSize;
+         CloseFont(tf);
+         return TRUE;
+      }
    }
 
    ta.ta_Name = "topaz";

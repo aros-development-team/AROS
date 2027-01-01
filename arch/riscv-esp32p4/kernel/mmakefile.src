@@ -116,7 +116,7 @@ BSP_KOBJS := \
 ELFCORELIBS := -L$(AROS_LIB) -lexec -larossupport -lautoinit -llibinit \
                -lamiga -lstdc.static
 ifeq ("$(AROS_TOOLCHAIN)","gnu")
-ELFCORELIBS += -L$(CROSSTOOLSDIR)/lib/gcc/$(AROS_TARGET_CPU)-aros/$(TARGET_GCC_VER) -lgcc
+ELFCORELIBS += $(shell $(TARGET_CC) -print-libgcc-file-name)
 endif
 
 # The image declares the silicon it will run on: the pre-v3 revisions

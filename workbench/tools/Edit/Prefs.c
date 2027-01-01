@@ -488,6 +488,9 @@ void update_prefs( Project edit )
 
 	/* Text font has changed, no shutting required */
 	if( prefs.txtfont != tmpprefs.txtfont ) flags |= EDIT_AREA;
+	/* A loaded visibility preference also changes the text geometry. */
+	if( prefs.hide_line_numbers != tmpprefs.hide_line_numbers )
+		flags |= EDIT_AREA;
 	    
 	/* Tabstop changed, need to recompute precomputed tab */
 	if(edit->tabsize != tmpprefs.tabsize)

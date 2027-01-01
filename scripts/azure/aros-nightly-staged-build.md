@@ -287,6 +287,23 @@ This is **Option A** (recommended), mirroring legacy `pkg/contrib`:
   would have placed in the base — see §5.4.)
 * Package + publish `contrib-$(arosbuild.name)`.
 
+**As implemented, the stage builds contrib in parts.** A job on a
+Microsoft-hosted agent is cancelled after 360 minutes whatever
+`timeoutInMinutes` says, and contrib as a whole takes longer than that to
+build. The stage therefore has two build jobs that run in parallel on an agent
+each, and a packaging job:
+
+* `contrib (development)` builds `contrib-development`; `contrib (other)`
+  builds every other dependency of the `contrib` metatarget. Both first build
+  the dependencies of the first `contrib` rule (`includes`, `linklibs`, ...).
+  `scripts/azure/contrib-split.sh` derives the two metatargets from
+  `contrib/mmakefile.src` and the job appends them to its copy of that file.
+* Each build job selects the files it added with the base manifest, as above,
+  and publishes them as a part archive (`contrib-<part>-$(arosbuild.name)`).
+* `contrib (package)` unpacks the part archives into one tree, adds `LICENSE`
+  and `ACKNOWLEDGEMENTS`, and packages, publishes and deploys
+  `contrib-$(arosbuild.name)`. It makes no package unless every part was built.
+
 Peak disk here = toolchain + includes/linklibs + extracted port sources +
 contrib objects. No base distfiles, no boot ISO, no duplicate core tree.
 
@@ -684,7 +701,7 @@ staging still bounds the peak *provided each stage cleans up its work tree*
 |------|-----------|
 | Toolchain not relocatable (abs paths baked in) | Always restore to the same `Build.BinariesDirectory/toolchain` path and re‑run `configure --with-aros-toolchain-install=` in B/C (§4.2). |
 | Cache key too loose → stale toolchain | Include family + version + `hashFiles('tools/crosstools/**')` (§5.3). |
-| Contrib recompiles includes/linklibs each run (extra CPU) | Accepted trade vs. disk; 360‑min timeout is ample. If it ever binds, switch that flavour to Option B (§4.8). |
+| Contrib recompiles includes/linklibs in each build job (extra CPU) | Accepted trade vs. disk. The 360-minute limit of a hosted job is met by building contrib in parts (4.4); if a part comes close to it, move targets between the parts or add a part. |
 | Manifest diff misses in‑place‑modified files | Rare in contrib; extend the snapshot to include mtime if needed (§5.4). |
 | Parallel B+C exhaust the agent **pool** (not disk) | Run B then C serially (`Contrib.dependsOn: Core`) on constrained pools. |
 | `/mnt` absent on some images | §5.5 picker falls back to the OS disk automatically. |

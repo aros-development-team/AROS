@@ -3052,10 +3052,6 @@
 
 # /workbench/utilities/More/
 /workbench/utilities/More/mmakefile
-/workbench/utilities/More/strings.h
-
-# /workbench/utilities/More/catalogs/
-/workbench/utilities/More/catalogs/mmakefile
 
 # /workbench/utilities/MultiView/
 /workbench/utilities/MultiView/mmakefile

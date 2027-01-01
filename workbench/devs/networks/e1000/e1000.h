@@ -167,6 +167,8 @@ struct Opener
     BOOL            (*tx_function)(APTR, APTR, ULONG);
     struct Hook     *filter_hook;
     struct MinList  initial_stats;
+    ULONG           last_carrier;
+    ULONG           carrier_session;
 };
 
 struct TypeStats

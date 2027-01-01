@@ -47,19 +47,35 @@ struct WBStartup {
 struct IntuiMessage { struct Message ExecMessage; ULONG Class; UWORD Code; };
 struct NotifyMessage { ULONG nm_Class; UWORD nm_Code; };
 struct M68KStructLayout { UWORD shadow_type; };
+struct M68KTaskState {
+    struct Task *task;
+    BOOL running, process;
+    UWORD nstash;
+    APTR stash[1];
+    ULONG handler_port[2];
+};
 struct M68KEmuContext {
     UBYTE mem[16384]; ULONG mem_size, bump, m68k_proc, seg_start, m68k_argptr;
-    struct Task *emu_task;
-    struct { struct Task *task; BOOL running, process; } tasks[1];
-    BOOL running, trace_calls, trace_end, wb_queued;
+    struct Task *emu_task, *this_task;
+    BOOL main_task_reused;
+    struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
+    BPTR *handles;
+    ULONG num_handles;
+    BOOL running, faulted, trace_calls, trace_end, wb_queued;
     struct Message *wb_startup;
     ULONG wb_m68k, wb_args, wb_argsize;
     unsigned num_shadows;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; } shadow_map[16];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only, exec_task;
+    } shadow_map[16];
     char program_name[108];
 };
 static struct Process kid, child2, mainp, setup;
 static struct Node queued;
+static struct Message inline_reply;
+static ULONG inline_signals;
+enum { INLINE_REPLY = 0x800 };
 static struct Task *current;
 static const struct M68KStructLayout task_layout = {1}, port_layout = {2}, startup_layout = {3};
 static unsigned checks, failures;
@@ -130,6 +146,12 @@ static void m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task,
 /* The guest pr_WindowPtr is checked by the windowptr regression. */
 static void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG mproc, struct Process *proc)
 { (void)ctx; (void)mproc; (void)proc; }
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
 #include "port.inc"
 #include "initial.inc"
 #include "process.inc"
@@ -181,8 +203,8 @@ static void m68k_gil_release(struct M68KEmuContext *ctx) { (void)ctx; abort(); }
 static void m68k_gil_obtain(struct M68KEmuContext *ctx) { (void)ctx; abort(); }
 static ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, struct Message *msg)
 { (void)ctx; (void)msg; return 0; }
-static ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
-{ (void)ctx; (void)msg; return 0; }
+static ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, const struct Message *msg)
+{ (void)ctx; return (msg == &inline_reply) ? INLINE_REPLY : 0; }
 static ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *msg)
 { (void)ctx; (void)msg; return 0; }
 static ULONG imsg_to_m68k(struct M68KEmuContext *ctx, struct IntuiMessage *msg)
@@ -197,6 +219,37 @@ static UWORD m68k_read16(struct M68KEmuContext *ctx, ULONG addr)
 #define bug(...) ((void)0)
 #include "startup.inc"
 #undef bug
+#undef THUNK_A
+
+static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, const struct Task *task)
+{ return (ctx->tasks[0].task == task) ? &ctx->tasks[0] : NULL; }
+static void m68k_chipset_irq_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; (void)task; }
+static void m68k_blitter_task_drop(struct M68KEmuContext *ctx, struct Task *task)
+{ (void)ctx; (void)task; }
+static void m68k_ts_timers_free(struct M68KTaskState *ts) { (void)ts; }
+static void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
+                                  struct MsgPort *proc_port)
+{ (void)ctx; (void)task; (void)proc_port; }
+static void m68k_socket_task_end(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{ (void)ctx; (void)ts; }
+static void M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts)
+{ (void)ctx; (void)ts; }
+static void FreeVec(APTR ptr) { (void)ptr; abort(); }
+static void Forbid(void) { abort(); }
+static void Permit(void) { abort(); }
+static void Remove(struct Node *node) { (void)node; abort(); }
+static void FreeMem(APTR ptr, ULONG bytes) { (void)ptr; (void)bytes; abort(); }
+static void Signal(const struct Task *task, ULONG mask)
+{
+    if (task == &mainp.pr_Task)
+        inline_signals |= mask;
+}
+
+#define THUNK_A(n) (((const ULONG *)cpu)[n])
+#define THUNK_D(n) (((const ULONG *)cpu)[2 + (n)])
+#include "inline-caller.inc"
+#undef THUNK_D
 #undef THUNK_A
 
 static void native_process(struct Process *p, UBYTE flags, UBYTE sigbit)
@@ -371,10 +424,40 @@ static void test_workbench_startup(void)
     free(ctx);
 }
 
+static void test_inline_caller(void)
+{
+    struct M68KEmuContext *ctx = calloc(1, sizeof(*ctx));
+    ULONG regs[3], proc, port;
+
+    assert(ctx);
+    reset(ctx);
+    initial_process_projection(ctx, 0x100);
+    m68k_ts_main(ctx);
+    proc = m68k_process_of(ctx, current);
+    port = proc + M68K_PR_MSGPORT;
+    mainp.pr_MsgPort.mp_MsgList.lh_Head = NULL;
+    inline_reply.mn_ReplyPort = &mainp.pr_MsgPort;
+    ReplyMsg(&inline_reply);
+    m68k_ts_drop(ctx);
+
+    current = &kid.pr_Task;
+    const unsigned rows = ctx->num_shadows;
+    regs[0] = port;
+    regs[1] = proc;
+    regs[2] = 1U << 13;
+    thunk_exec_Signal(ctx, regs);
+    check(inline_signals == regs[2] && thunk_exec_GetMsg(ctx, regs) == INLINE_REPLY &&
+          !mainp.pr_MsgPort.mp_MsgList.lh_Head && m68k_process_of(ctx, &mainp.pr_Task) == proc &&
+          ctx->num_shadows == rows && shadow_lookup(ctx, port) == &mainp.pr_MsgPort,
+          "the live inline caller keeps its saved Task and queued reply after slot drop");
+    free(ctx);
+}
+
 int main(void)
 {
     test_child(); test_main();
     test_workbench_startup();
+    test_inline_caller();
     printf("process port: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;
 }

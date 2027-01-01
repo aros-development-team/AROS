@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2010-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
 */
 
 #include "nvgfx_intern.h"
@@ -32,7 +32,6 @@ static ULONG NVGfx_Init(LIBBASETYPEPTR LIBBASE)
     { IID_Hidd_DMEnum,          &LIBBASE->sd.dmenumAttrBase },
     { IID_Hidd_Gfx_NVGfx,     &LIBBASE->sd.gfxNVGfxAttrBase },
     { IID_Hidd_PlanarBM,        &LIBBASE->sd.planarAttrBase },
-    { IID_Hidd_I2C_NVGfx,       &LIBBASE->sd.i2cNVGfxAttrBase },
     { IID_Hidd_GC,              &LIBBASE->sd.gcAttrBase },
     { IID_Hidd_BitMap_NVGfx,  &LIBBASE->sd.bitMapNVGfxAttrBase },
     { NULL, NULL }

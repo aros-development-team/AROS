@@ -96,6 +96,8 @@ void bRekeyDevice(struct BtBase *BluetoothBase, struct BtDevice *bd, const UBYTE
 void bReplyChannel(struct BtBase *BluetoothBase, struct BtChannel *bch, LONG error, ULONG actual);
 BOOL bSubmitCtrl(struct BtBase *BluetoothBase, struct BtHardware *bth, struct BtDevice *bd,
                  UWORD request, UWORD val, UWORD idx, APTR data, ULONG len, LONG *error);
+void bApplyLocalName(struct BtBase *BluetoothBase, struct BtHardware *bth);
+void bApplyLocalNameAll(struct BtBase *BluetoothBase);
 
 /* Protos (config.c) */
 

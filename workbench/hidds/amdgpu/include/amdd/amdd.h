@@ -4,12 +4,12 @@
     Copyright 2026, The AROS Development Team. All rights reserved.
 
     The interface between the amdgpu display driver and its on-demand 3D
-    driver library (radeonsi.amdd: gallium).
+    driver libraries (radeonsi.amdd: gallium, radv.amdd: Vulkan).
 
-    amdgpu.hidd OpenLibrary()s the .amdd the first time its display is asked
-    for a gallium object (CreateObject), and hands it the base class the
-    caller asked for - the .amdd never opens gallium.hidd itself - plus the
-    services it needs from the driver (struct amdd_host).
+    amdgpu.hidd OpenLibrary()s an .amdd the first time its display is asked
+    for an object of its kind (CreateObject), and hands it the base class
+    the caller asked for - an .amdd never opens gallium.hidd or vulkan.hidd
+    itself - plus the services it needs from the driver (struct amdd_host).
 */
 
 #include <exec/types.h>
@@ -17,6 +17,7 @@
 #include <aros/libcall.h>
 #include <oop/oop.h>
 #include <utility/tagitem.h>
+#include <utility/hooks.h>
 
 #define AMDD_INTERFACE_VERSION  1
 
@@ -44,6 +45,12 @@ struct amdd_host
     /* Wait for the next vertical blank when `bm` is the bitmap on screen;
      * FALSE at once when it is not */
     BOOL        (*wait_vblank)(OOP_Object *bm);
+    /* The decode target (struct amdd_interface target_alloc) behind buffer
+     * `buffer` of a decode-target video bitmap; NULL when `bm` is none */
+    APTR        (*decode_target)(OOP_Object *bm, ULONG buffer);
+    /* The bus ID of the card the driver's display is on (the DRM entry
+     * table's open_busid): the driver may run more than one */
+    const char  *(*display_busid)(void);
 };
 
 /* A shared buffer of the driver (struct amdd_host bitmap_buffer) */
@@ -62,8 +69,8 @@ struct amdd_buffer
  * there are.
  *
  * init_class(base, host): make (once) and return the .amdd's class, a
- *     subclass of `base` - the gallium base class the display's caller
- *     asked for. NULL when the interface does not fit.
+ *     subclass of `base` - the gallium or Vulkan base class the display's
+ *     caller asked for. NULL when the interface does not fit.
  * new_object(display, attrs): a new object of that class (the caller's
  *     CreateObject attributes), NULL when the driver cannot serve the card.
  * free_class(): drop the class when no object is left; FALSE (class
@@ -74,6 +81,23 @@ struct amdd_buffer
  *     and coded size width x height, and returns the decode vector table
  *     with the size of its per-session data in *datasize; NULL when it
  *     cannot decode the stream.
+ * init(host): hand the library the driver's services before any other
+ *     call that needs them; FALSE when the interface does not fit.
+ * decoder_open(data, iface, profile, width, height, resolve): start a
+ *     decode session in `data` (zeroed, the size decoder() gave). `iface`
+ *     is the object of the resolve hook.
+ * decoder_close(data): end the session; its decodes have finished when
+ *     this returns.
+ * target_alloc(videofmt, width, height): a buffer the decoder writes
+ *     (vHidd_VideoFmt_*), for a decode-target video bitmap; NULL when it
+ *     cannot be made. target_free(target) waits for a decode into it.
+ * new_object_on(busid, display, attrs): new_object() for the card of that
+ *     bus ID (the DRM entry table's card_busid), where the driver runs
+ *     more than one; `display` may be NULL.
+ * target_lock(target, addr, pitch, offsets): the CPU's linear view of the
+ *     buffer, as moHidd_BitMap_LockBuffer returns it, after the decode into
+ *     it has finished; target_unlock(target, written) ends it, `written`
+ *     when the CPU changed the pixels.
  */
 struct amdd_interface
 {
@@ -84,6 +108,15 @@ struct amdd_interface
     BOOL        (*free_class)(void);
     const struct HIDD_DecodeInterface *(*decoder)(LONG profile, ULONG width, ULONG height,
                                                   struct HIDD_DecodeCaps *caps, ULONG *datasize);
+    BOOL        (*init)(const struct amdd_host *host);
+    BOOL        (*decoder_open)(APTR data, APTR iface, LONG profile, ULONG width, ULONG height,
+                                struct Hook *resolve);
+    void        (*decoder_close)(APTR data);
+    APTR        (*target_alloc)(ULONG videofmt, ULONG width, ULONG height);
+    void        (*target_free)(APTR target);
+    BOOL        (*target_lock)(APTR target, UBYTE **addr, ULONG *pitch, ULONG *offsets);
+    void        (*target_unlock)(APTR target, BOOL written);
+    OOP_Object  *(*new_object_on)(const char *busid, OOP_Object *display, struct TagItem *attrs);
 };
 
 #define AMDD_Interface(lib) \

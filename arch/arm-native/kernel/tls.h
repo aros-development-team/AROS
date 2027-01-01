@@ -1,6 +1,8 @@
 #ifndef ASM_TLS_H
 #define ASM_TLS_H
 
+#include <aros/config.h>
+
 typedef struct tls
 {
     struct ExecBase     *SysBase;
@@ -34,6 +36,33 @@ typedef struct tls
         __tls;  \
     })
 
+#if defined(__AROSEXEC_SMP__)
+/* Tasks run in USER mode and cannot mask interrupts. The word holding the
+ * field is read exclusively, with the TLS pointer read again in between:
+ * strex fails if an exception (a migration) came in, as the vectors clear
+ * the monitor, and a changed pointer means the read was another CPU's. */
+#define TLS_GET(name) \
+    ({ \
+        tls_t *__tls, *__now; \
+        ULONG __w, __a, __fail; \
+        _Static_assert((__builtin_offsetof(tls_t, name) & 3) + sizeof(__tls -> name) <= 4, \
+                       "TLS_GET: " #name " must fit in one aligned word"); \
+        asm volatile( \
+            "1: mrc     p15, 0, %0, c13, c0, 3\n\t" \
+            "   add     %3, %0, %5\n\t" \
+            "   ldrex   %2, [%3]\n\t" \
+            "   mrc     p15, 0, %1, c13, c0, 3\n\t" \
+            "   strex   %4, %2, [%3]\n\t" \
+            "   cmp     %4, #0\n\t" \
+            "   cmpeq   %1, %0\n\t" \
+            "   bne     1b" \
+            : "=&r"(__tls), "=&r"(__now), "=&r"(__w), "=&r"(__a), "=&r"(__fail) \
+            : "I"(TLS_OFFSET(name) & ~3) : "memory", "cc"); \
+        typeof(__tls -> name) __ret; \
+        __builtin_memcpy(&__ret, (char *)&__w + (TLS_OFFSET(name) & 3), sizeof(__ret)); \
+        __ret;  \
+    })
+#else
 #define TLS_GET(name) \
     ({ \
         tls_t *__tls; \
@@ -41,6 +70,7 @@ typedef struct tls
         typeof(__tls -> name) __ret = (__tls -> name); \
         __ret;  \
     })
+#endif
 
 #define TLS_SET(name, val) \
     do { \

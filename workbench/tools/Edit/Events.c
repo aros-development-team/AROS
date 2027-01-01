@@ -272,7 +272,9 @@ void handle_kbd(Project p)
 }
 
 /*** Close one document through the normal save/discard/cancel contract.
-     Closing an inactive tab does not select it or change the editor content. ***/
+     Closing an inactive tab keeps the active document selected while
+     multiple tabs remain. If only one document remains, reshape and
+     reactivate it; a paginated document that fails to load is removed. ***/
 void close_panel(Project p)
 {
 	BOOL active = p == edit;
@@ -435,6 +437,8 @@ void handle_menu( LONG MenuID )
 		case 501:  ask_new_screen();        break; /* Change screen mode */
 		case 502:  ask_new_font();          break; /* Change text font */
 		case 503:  setup_winpref();         break; /* General prefs */
+		case 507:  prefs.hide_line_numbers = !prefs.hide_line_numbers;
+		           new_size(EDIT_AREA); break; /* Show line numbers */
 		case 505:  save_prefs(&prefs);      break; /* Save prefs */
 
 		case 504:  ask_prefs(edit,0,GetMenuText(504)); break; /* Load prefs */

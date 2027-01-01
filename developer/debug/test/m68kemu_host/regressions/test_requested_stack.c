@@ -44,10 +44,15 @@ struct M68KEmuContext {
     UWORD num_port_twins;
     ULONG m68k_proc;
     struct Task *emu_task;
+    BOOL main_task_reused;
     BOOL eng_active;
     struct Task *eng_caller;
     UWORD num_shadows;
-    struct { struct Task *native_ptr; ULONG child_stack_lower,child_stack_upper; } shadow_map[1];
+    struct {
+        struct Task *native_ptr;
+        ULONG child_stack_lower, child_stack_upper;
+        UBYTE saved_addr_only;
+    } shadow_map[1];
 };
 static struct { struct { UWORD lib_Version,lib_Revision; } LibNode; } execbase={{50,7}};
 #define SysBase (&execbase)
@@ -87,6 +92,8 @@ static void m68k_low_write_trap(struct M68KEmuContext *c,ULONG a,const char *s){
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
 static void m68k_own_rps_freed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
 static void m68k_port_twins_freed(struct M68KEmuContext *c,ULONG s,ULONG e){(void)c;(void)s;(void)e;}
+static void m68k_heap_track_add(struct M68KEmuContext *c,ULONG b,ULONG a,ULONG s){(void)c;(void)b;(void)a;(void)s;}
+static void m68k_heap_track_del(struct M68KEmuContext *c,ULONG b){(void)c;(void)b;}
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *c,struct Task *t){
     (void)c;for(unsigned i=0;i<2;i++)if(states[i].task==t)return &states[i];return NULL;
 }

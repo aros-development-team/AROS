@@ -29,7 +29,7 @@ include $(SRCDIR)/$(CURDIR)/../mesa.cfg
 #MM- mesa3dgl-linklibs : mesa3d-linklib-nak-$(TARGET_RUST)
 #MM- mesa3d-linklib-nak-yes : mesa3d-linklib-nak
 
-#MM mesa3d-linklib-nak : includes mesa3d-linklib-compiler mesa3d-linklib-mesautil \
+#MM mesa3d-linklib-nak : workbench-libs-drm-includes includes mesa3d-linklib-compiler mesa3d-linklib-mesautil \
 #MM     tools-crosstools-rust tools-crosstools-rust-bindgen tools-crosstools-rust-cbindgen \
 #MM     mesa3d-nak-crates-fetch \
 #MM     mesa3d-linklib-nil-c mesa3d-linklib-nil-rs mesa3d-linklib-nak-c mesa3d-linklib-nak-rs
@@ -85,7 +85,8 @@ USER_INCLUDES += \
             -I$(top_srcdir)/src/nouveau/winsys \
             -I$(top_srcdir)/src/nouveau \
             -I$(top_srcdir)/include/drm-uapi \
-            -I$(SRCDIR)/workbench/hidds/nvgfx/include
+            -I$(SRCDIR)/workbench/hidds/nvgfx/include \
+            -I$(AROS_INCLUDES)/drm
 
 USER_CPPFLAGS += -DNDEBUG
 USER_CFLAGS += $(MESA_NOWARNFLAGS) $(NOWARN_UNUSED_FUNCTION)
@@ -311,6 +312,12 @@ $(top_libdir)/libnil_rs.a : $(NAK_TGTDIR)/libnil_rs.a
 #MM mesa3d-linklib-nil-c : mesa3d-nil-generate-c
 #MM
 mesa3d-nil-generate-c : $(NIL_GENDIR)/nil_format_table.c $(NIL_GENDIR)/nil.h
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/nvgfx/include/% : ;
 
 %build_linklib mmake=mesa3d-linklib-nil-c \
     libname=nil \

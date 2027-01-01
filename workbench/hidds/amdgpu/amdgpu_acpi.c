@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -13,7 +13,7 @@
 
 struct Library *ACPICABase;
 
-int amdgpu_aros_acpi_get_table(const char *sig, unsigned int instance, void **table)
+int drm_compat_acpi_get_table(const char *sig, unsigned int instance, void **table)
 {
     ACPI_TABLE_HEADER *hdr = NULL;
     char name[5];

@@ -1,0 +1,61 @@
+drm.library
+===========
+
+The Linux DRM core for the graphics drivers that are ports of Linux DRM
+drivers (nvgfx, amdgpu, vmwaresvga; intelhd uses its PCI, mapping and log
+services). One instance serves every driver that opens it: one set of work
+queues and timers, one log, one table of claimed cards and of DRM files.
+
+    drm/, gpu/   Linux drivers/gpu/drm core, display helpers, TTM, scheduler
+    compat/      the Linux kernel interfaces that code is written against
+    aros/        the AROS side of the core: device and file objects, card
+                 claiming (pci.hidd), the allocator, the i2c bus class
+                 (hidd.i2c.drm), library init, data accessors
+    libdrm/      the in-process libdrm (drmOpen, drmIoctl, drmMode* ...)
+    include/     the headers of all of it
+
+Headers
+-------
+The build copies include/ to the "drm" folder of the SDK includes. A driver
+compiles its Linux code with
+
+    -I$(AROS_INCLUDES)/drm -I$(AROS_INCLUDES)/drm/uapi
+
+ahead of its own include directories, and passes its Linux module name as
+-DDRM_COMPAT_NAME=\"name\". Headers of one driver only (its uapi header,
+its own libdrm) stay with the driver.
+
+Functions
+---------
+The functions keep their Linux names and prototypes; drm.conf only assigns
+their vectors. A driver links the stubs with uselibs="drm" (or -ldrm).
+
+drm.conf lists the functions in groups, one per area of the source, and
+every group ends with reserved vectors (.skip). To export another function,
+add it at the end of its group and lower that group's .skip by one; the
+vectors of all other functions stay where they are. When a group has no
+reserve left, continue it in a new group at the end of the list.
+
+Data
+----
+A library exports no data. An object of the Linux side that code outside
+the library names (system_wq, __drm_debug, ttm_glob, dma_fence_chain_ops
+...) has an accessor in aros/drm_data.c, and the header that declares the
+object maps its name to the accessor unless __DRM_LIBRARY__ is defined,
+which only the library's own build does. Such a name cannot be used in a
+static initialiser outside the library.
+
+What a driver provides
+----------------------
+- KernelBase: the spinlocks in linux/spinlock.h lock through
+  kernel.resource, so each module that uses them defines KernelBase and
+  opens the resource before its first lock.
+- Its cards: drm_aros_pci_claim() with the vendor and the set-up its devices
+  need (drm-aros/drm_aros_pci.h), drm_aros_pci_release() to give one back.
+- workqueue_init() before the first use of the Linux code; it starts the
+  shared work queues, timers and log on first call.
+- Optionally, its say in the libdrm requests on its devices
+  (drm-aros/drm_aros_libdrm.h).
+
+The log is DRM_LOGFILE (default SYS:drm.log, T:drm.log when SYS: cannot be
+written); DRM_SERIAL=all sends every line to the debug output as well.

@@ -139,6 +139,7 @@ static SIPTR fdh_sock_read(APTR data, LONG fd, APTR buf, IPTR nbytes, LONG *perr
     auio.uio_iovcnt = 1;
     auio.uio_procp = p;
     auio.uio_resid = nbytes;
+    auio.uio_done = 0;
     len = nbytes;
 
     ObtainSyscallSemaphore(p);
@@ -185,6 +186,7 @@ static SIPTR fdh_sock_write(APTR data, LONG fd, CONST_APTR buf, IPTR nbytes, LON
     auio.uio_iovcnt = 1;
     auio.uio_procp = p;
     auio.uio_resid = nbytes;
+    auio.uio_done = 0;
     len = nbytes;
 
     ObtainSyscallSemaphore(p);

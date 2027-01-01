@@ -55,8 +55,31 @@ void EClockSet(struct TimerBase *TimerBase)
 }
 
 /*
- * Arm the tick compare for whichever comes first: the next periodic tick or
- * the head MICROHZ request. Without this a request only completes on the
+ * Microseconds until the head EClock request is due, if that is sooner
+ * than delay. ReadEClock() scales the counter second by second, so the
+ * target is turned back into microseconds from the start of this second.
+ * Looking two seconds ahead covers the periodic tick across a second
+ * boundary and keeps the multiplication small for distant targets.
+ */
+static ULONG eclockDelay(struct TimerBase *TimerBase, ULONG delay)
+{
+    ULONG rate = TimerBase->tb_eclock_rate;
+    UQUAD now = SysTimer_Read(TimerBase);
+    UQUAD base = (now / SYSTIMER_RATE) * rate;
+    UQUAD ticks = TimerEClockDelay(TimerBase, base, 2 * rate);
+    ULONG usec = (ULONG)((ticks * SYSTIMER_RATE + rate - 1) / rate);
+    ULONG fraction = now % SYSTIMER_RATE;
+
+    if (usec <= fraction)
+        return 0;
+    if (usec - fraction < delay)
+        return usec - fraction;
+    return delay;
+}
+
+/*
+ * Arm the tick compare for the next periodic tick or the earliest MICROHZ
+ * or EClock request. Without this a request only completes on the
  * 100Hz tick, so a 1ms delay took 0..10ms (measured 6-9ms on RPi3).
  */
 #define TIMER_MIN_DELAY_US 10
@@ -91,6 +114,8 @@ void Timer_Reprogram(struct TimerBase *TimerBase)
                 delay = left.tv_micro;
         }
     }
+    if (TimerEClockPending(TimerBase))
+        delay = eclockDelay(TimerBase, delay);
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase)
         ReleaseLock(TimerBase->tb_ListLock, 0);

@@ -24,6 +24,7 @@
 #include <exec/memory.h>
 #include <exec/ports.h>
 #include <exec/semaphores.h>
+#include <exec/tasks.h>
 #include <devices/timer.h>
 #include <dos/dos.h>
 #include <dos/dostags.h>
@@ -39,6 +40,7 @@
 #include "m68kemu_offsets.h"
 #include "m68kemu_chipset.h"
 
+ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
 void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 
@@ -70,7 +72,7 @@ struct M68KTaskState *m68k_ts(struct M68KEmuContext *ctx)
 
     /* before the program runs, its setup (the libraries its startup opens)
        is done on behalf of its main task, whatever task does it */
-    if (!ctx->emu_task)
+    if (!ctx->emu_task && !ctx->main_task_reused)
         return &ctx->tasks[0];
     if ((ts = m68k_ts_find(ctx, me)))
         return ts;
@@ -178,6 +180,9 @@ static BOOL cia_wait_req(struct M68KTaskState *ts)
         ts->cia_port = NULL;
         return FALSE;
     }
+    /* The device's open leaves the request marked as replied although it was
+       never sent. timer_reap() takes a zero type for a request not in flight. */
+    ts->cia_req->tr_node.io_Message.mn_Node.ln_Type = 0;
     ts->delay_req->tr_node.io_Device = ts->cia_req->tr_node.io_Device;
     ts->delay_req->tr_node.io_Unit = ts->cia_req->tr_node.io_Unit;
     return TRUE;
@@ -213,6 +218,85 @@ BOOL m68k_chipset_wait_armed(struct M68KEmuContext *ctx, void *cpu)
     return m68k_chipset_wait_us(ctx, M68KEmu_GetVBR(cpu), (M68KEmu_GetSR(cpu) >> 8) & 7) != 0xFFFFFFFFu;
 }
 
+BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    const BOOL *stop = m68k_task_stop_flag(ctx);
+
+    return stop && __atomic_load_n(stop, __ATOMIC_RELAXED);
+}
+
+/* One sleep with the waiter linked across the entire unlocked interval. */
+static ULONG wait_cycle(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                        ULONG sigs, ULONG us)
+{
+    struct M68KChipsetWaiter waiter;
+    BOOL timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
+
+    if (timed)
+    {
+        /* Even a pending IRQ goes through Wait so a reasserting source
+           cannot spin with the program lock or starve a requested signal. */
+        if (us == 0) us = 1;
+        if (us > 2000000) us = 2000000;
+        ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
+        ts->cia_req->tr_time.tv_secs = us / 1000000;
+        ts->cia_req->tr_time.tv_micro = us % 1000000;
+        SendIO(&ts->cia_req->tr_node);
+    }
+    chipset_wait_begin(ctx, &waiter);
+    m68k_gil_release_wait(ctx);
+    ULONG r = Wait(sigs | SIGF_M68KEMU);
+    if (timed)
+        timer_reap(&ts->cia_req->tr_node, TRUE);
+    SetSignal(0, SIGF_M68KEMU);
+    m68k_gil_obtain(ctx);
+    BOOL changed = chipset_wait_end(ctx, &waiter);
+    if (!ctx->faulted && !m68k_task_removed(ctx) && (timed || changed))
+        M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
+    return r;
+}
+
+/* The device owns this request. Only the private deadline goes to timer_reap().
+   Return FALSE to leave native collection and stopped waits to the device bridge. */
+BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
+    struct MsgPort *port = io->io_Message.mn_ReplyPort;
+    ULONG consumed = 0;
+
+    if (!port || !ts->cur_cpu || ctx->gil.depth > 1 || ctx->faulted ||
+        m68k_task_removed(ctx) || CheckIO(io) || !cia_wait_req(ts))
+        return FALSE;
+
+    ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
+    while (!ctx->faulted && !m68k_task_removed(ctx) && !CheckIO(io))
+    {
+        ULONG sigs = 0;
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+
+        if ((port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task &&
+            port->mp_SigBit < 32)
+            sigs = 1UL << port->mp_SigBit;
+        /* Even a signalling twin can be disarmed during the lock drop. */
+        if (us > 20000)
+            us = 20000;
+        consumed |= wait_cycle(ctx, ts, sigs, us) & sigs & ~SIGF_M68KEMU;
+        /* DOS can reclaim an embedded Process port during the sleep. */
+        if (m->native != io || m->m68k != addr || m->lost_process_port)
+            return FALSE;
+    }
+    BOOL done = CheckIO(io) != NULL && !m68k_task_removed(ctx);
+    if (done)
+        WaitIO(io);
+    if (consumed && !IsListEmpty(&port->mp_MsgList) &&
+        (port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task)
+        SetSignal(consumed, consumed);
+    return done;
+}
+
 /* Wait() for sigs, or until the request completes, serving the timers */
 static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest *until)
 {
@@ -220,44 +304,25 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
     unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
 
+    if (ctx->faulted || m68k_task_removed(ctx))
+    {
+        if (until)
+            timer_reap(until, TRUE);
+        SetSignal(0, SIGF_M68KEMU);
+        return 0;
+    }
     sigs &= ~SIGF_M68KEMU;
     for (;;)
     {
-        struct M68KChipsetWaiter waiter;
-        ULONG us;
-        BOOL timed, changed;
-
         if (until && CheckIO(until))
         {
             timer_reap(until, FALSE);
             SetSignal(0, SIGF_M68KEMU);
             return 0;
         }
-        us = m68k_chipset_wait_us(ctx, vbr, ipl);
-        timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
-
-        if (timed)
-        {
-            /* Even a pending IRQ goes through Wait so a reasserting source
-               cannot spin with the guest lock or starve a requested signal. */
-            if (us == 0) us = 1;
-            if (us > 2000000) us = 2000000;
-            ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
-            ts->cia_req->tr_time.tv_secs = us / 1000000;
-            ts->cia_req->tr_time.tv_micro = us % 1000000;
-            SendIO(&ts->cia_req->tr_node);
-        }
-        chipset_wait_begin(ctx, &waiter);
-        m68k_gil_release(ctx);
-        ULONG r = Wait(sigs | SIGF_M68KEMU);
-        if (timed)
-            timer_reap(&ts->cia_req->tr_node, TRUE);
-        SetSignal(0, SIGF_M68KEMU);
-        m68k_gil_obtain(ctx);
-        changed = chipset_wait_end(ctx, &waiter);
-        if (timed || changed)
-            M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
-        if (ctx->faulted)
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+        ULONG r = wait_cycle(ctx, ts, sigs, us);
+        if (ctx->faulted || m68k_task_removed(ctx))
         {
             if (until)
                 timer_reap(until, TRUE);
@@ -273,17 +338,30 @@ ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs)
     return wait_core(ctx, sigs, NULL);
 }
 
+static void delay_native(struct M68KEmuContext *ctx, ULONG ticks, BOOL removable)
+{
+    do
+    {
+        m68k_gil_release_wait(ctx);
+        if (removable && ticks)
+            Delay(1);
+        else
+            Delay(ticks);
+        m68k_gil_obtain(ctx);
+    } while (removable && ticks && --ticks && !ctx->faulted && !m68k_task_removed(ctx));
+}
+
 void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
 {
     struct M68KTaskState *ts = m68k_ts(ctx);
     struct timerequest *req;
     BOOL nested = FALSE;
 
-    if (!m68k_chipset_wait_armed(ctx, ts->cur_cpu) || !cia_wait_req(ts))
+    if (m68k_task_removed(ctx))
+        return;
+    if ((!ts->exec_task && !m68k_chipset_wait_armed(ctx, ts->cur_cpu)) || !cia_wait_req(ts))
     {
-        m68k_gil_release(ctx);
-        Delay(ticks);
-        m68k_gil_obtain(ctx);
+        delay_native(ctx, ticks, ts->exec_task);
         return;
     }
     /* An outer wait may already have ts->delay_req in flight when an
@@ -294,9 +372,7 @@ void m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks)
         req = (struct timerequest *)CreateIORequest(ts->cia_port, sizeof(*req));
         if (!req)
         {
-            m68k_gil_release(ctx);
-            Delay(ticks);
-            m68k_gil_obtain(ctx);
+            delay_native(ctx, ticks, ts->exec_task);
             return;
         }
         req->tr_node.io_Device = ts->cia_req->tr_node.io_Device;
@@ -338,6 +414,8 @@ void m68k_ts_drop(struct M68KEmuContext *ctx)
     struct Task *me = FindTask(NULL);
     struct M68KTaskState *ts = m68k_ts_find(ctx, me);
 
+    m68k_devices_task_end(ctx, me, (me && me->tc_Node.ln_Type == NT_PROCESS)
+                                   ? &((struct Process *)me)->pr_MsgPort : NULL);
     if (ctx->this_task == me)
         m68k_gil_publish_task(ctx, NULL, 0);
     m68k_chipset_irq_task_drop(ctx, me);
@@ -391,7 +469,10 @@ void m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)
 {
     ctx->running = FALSE;
     if (fault)
+    {
         ctx->faulted = TRUE;
+        m68k_chipset_wake_waiters(ctx);
+    }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -449,8 +530,10 @@ ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task)
         return ctx->m68k_proc;
     const struct M68KStructLayout *layout = shadow_find_layout("Task");
     for (UWORD i = 0; layout && i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == layout->shadow_type &&
-            (!ctx->emu_task || ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == task &&
+            ctx->shadow_map[i].type == layout->shadow_type &&
+            ((!ctx->emu_task && !ctx->main_task_reused) ||
+             ctx->shadow_map[i].m68k_addr != ctx->m68k_proc))
             return ctx->shadow_map[i].m68k_addr;
     return 0;
 }
@@ -586,10 +669,11 @@ static void gil_wait_engine_raw(struct M68KEmuContext *ctx, struct Task *me)
     struct M68KGil *gil = &ctx->gil;
     ULONG depth = gil->depth;
 
-    while (ctx->eng_active && ctx->eng_caller != me)
+    while (ctx->eng_active && ctx->eng_caller != me && !m68k_task_removed(ctx))
     {
         struct M68KEngWaiter waiter = { .gil = { .task = me } };
 
+        m68k_exec_wait_progress(ctx, me, TRUE);
         eng_waiter_add(ctx, &waiter);
         ctx->eng_yield_needed = FALSE;
         gil->depth = 0;
@@ -617,6 +701,7 @@ void m68k_gil_obtain(struct M68KEmuContext *ctx)
     ts = m68k_ts(ctx);
     if ((ts->forbid || ts->disable) && ctx->eng_active && ctx->eng_caller != me)
         gil_wait_engine_raw(ctx, me);
+    m68k_exec_wait_progress(ctx, me, TRUE);
     ctx->forbid = ts->forbid;
     ctx->disable = ts->disable;
     ts->forbid = ts->disable = 0;
@@ -624,7 +709,7 @@ void m68k_gil_obtain(struct M68KEmuContext *ctx)
     m68k_nest_counts(ctx);      /* the program's ExecBase shows the nesting of the task that runs */
 }
 
-void m68k_gil_release(struct M68KEmuContext *ctx)
+static void gil_release(struct M68KEmuContext *ctx, BOOL bridge_wait)
 {
     struct M68KGil *gil = &ctx->gil;
     struct Task *me = FindTask(NULL);
@@ -634,6 +719,7 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
         return;
     if (--gil->depth)
         return;
+    m68k_exec_wait_progress(ctx, me, bridge_wait);
     ctx->eng_yield_needed = FALSE;
     if ((ts = m68k_ts_find(ctx, me)))     /* none once the task has left */
     {
@@ -644,12 +730,23 @@ void m68k_gil_release(struct M68KEmuContext *ctx)
     gil_give(gil);
 }
 
+void m68k_gil_release(struct M68KEmuContext *ctx)
+{
+    gil_release(ctx, FALSE);
+}
+
+/* A bridge wait can finish once its native task runs and retakes the GIL. */
+void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    gil_release(ctx, TRUE);
+}
+
 /* Wait until no other task is inside an engine call (run() or fpu_step()).
    The task inside the engine call takes the lock back before it leaves the
    engine and moves this list onto ctx->gil, so this wait gives up the full
    GIL depth. In a handler this is only a fallback after the handler has
    itself dropped the lock, or when guest code set its own IPL. Returns TRUE
-   when idle, this task holds the GIL, and the program has not faulted. */
+   when idle, this task holds the GIL, and neither a fault nor removal is pending. */
 BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx)
 {
     struct Task *me = FindTask(NULL);
@@ -658,7 +755,7 @@ BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx)
     if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != me)
         return FALSE;
     if (!ctx->eng_active)
-        return !ctx->faulted;
+        return !ctx->faulted && !m68k_task_removed(ctx);
     if (ctx->eng_caller == me)
         return FALSE;
     ts = m68k_ts(ctx);
@@ -666,12 +763,13 @@ BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx)
     ts->disable = ctx->disable;
     ctx->forbid = ctx->disable = 0;
     gil_wait_engine_raw(ctx, me);
+    m68k_exec_wait_progress(ctx, me, TRUE);
     ctx->forbid = ts->forbid;
     ctx->disable = ts->disable;
     ts->forbid = ts->disable = 0;
     gil_switch_task(ctx);
     m68k_nest_counts(ctx);
-    return !ctx->faulted;
+    return !ctx->faulted && !m68k_task_removed(ctx);
 }
 
 /* The lock alone, for a task that is leaving the program: no Forbid() or
@@ -696,13 +794,25 @@ void m68k_gil_unhold(struct M68KEmuContext *ctx)
     }
 }
 
+/* The queue guard keeps the owner alive. Wait leaves tc_SigWait set.
+   Count a ready task only while its wakeup is still pending. */
+static BOOL gil_waiting_for_input(const struct Task *task)
+{
+    UBYTE state = __atomic_load_n(&task->tc_State, __ATOMIC_ACQUIRE);
+    ULONG mask = __atomic_load_n(&task->tc_SigWait, __ATOMIC_RELAXED);
+    BOOL waking = state == TS_READY &&
+                  (__atomic_load_n(&task->tc_SigRecvd, __ATOMIC_RELAXED) & SIGF_INTUITION);
+
+    return mask == SIGF_INTUITION && (state == TS_WAIT || waking);
+}
+
 /* The lock alone for a native task outside the program, such as the one of
    input.device, that runs 68k code briefly on its behalf, only if the lock
    is free: TRUE when it is now held, to be given back with m68k_gil_unhold.
    A free lock has no waiters, as a release hands it to the first one. Never
    nested: a task that already holds it is also refused, as the callback it
    would run is already running. */
-BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx)
+BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx, struct M68KInputOwner *owner)
 {
     struct M68KGil *gil = &ctx->gil;
     BOOL taken = FALSE;
@@ -713,6 +823,14 @@ BOOL m68k_gil_try_hold(struct M68KEmuContext *ctx)
         __atomic_store_n(&gil->owner, FindTask(NULL), __ATOMIC_RELAXED);
         gil->depth = 1;
         taken = TRUE;
+    }
+    else
+    {
+        const struct Task *task = gil->owner;
+
+        owner->waiting = gil_waiting_for_input(task);
+        owner->lower = (IPTR)__atomic_load_n(&task->tc_SPLower, __ATOMIC_RELAXED);
+        owner->upper = (IPTR)__atomic_load_n(&task->tc_SPUpper, __ATOMIC_RELAXED);
     }
     gil_unlock(gil);
     return taken;
@@ -734,9 +852,33 @@ static void gil_withdraw(struct M68KGil *gil, struct M68KGilWaiter *waiter)
         gil->tail = prev;
 }
 
+/* Wake the input task to sample the owner again without moving the deadline.
+   Share the timer open and reply port. A stray signal can leave a poll pending. */
+static void gil_input_poll(struct timerequest *poll, const struct IORequest *until)
+{
+    struct IORequest *io = &poll->tr_node;
+
+    if (!io->io_Device)
+    {
+        io->io_Device = until->io_Device;
+        io->io_Unit = until->io_Unit;
+        io->io_Message.mn_ReplyPort = until->io_Message.mn_ReplyPort;
+        io->io_Message.mn_Length = sizeof(*poll);
+        io->io_Command = TR_ADDREQUEST;
+    }
+    else if (!CheckIO(io))
+        return;
+    else
+        WaitIO(io);
+    poll->tr_time.tv_secs = 0;
+    poll->tr_time.tv_micro = 1000;
+    SendIO(io);
+}
+
 /* As m68k_gil_try_hold, but a busy lock is waited for in its FIFO queue, so
    the owner's next m68k_gil_yield hands it over, until the request `until`
-   completes. The caller has sent `until` with a reply port that signals
+   completes or the owner waits for input. The caller has sent a UNIT_MICROHZ
+   request `until` with a reply port that signals
    SIGB_M68KEMU on this task. TRUE when the lock is held. A grant that
    races the completion is handed on to the next waiter, as a release
    would: the bid either holds the lock or has left the queue, never both. */
@@ -745,6 +887,7 @@ BOOL m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until)
     struct M68KGil *gil = &ctx->gil;
     struct Task *me = FindTask(NULL);
     struct M68KGilWaiter waiter = { .task = me };
+    struct timerequest poll = {0};
     BOOL late;
 
     gil_lock(gil);
@@ -765,18 +908,22 @@ BOOL m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until)
        it too, so the two cannot cross unseen */
     while (!(late = CheckIO(until) != NULL) && !waiter.granted)
     {
+        /* input.device can preempt the sender in PutMsg before WaitIO. */
+        if (gil->owner && gil_waiting_for_input(gil->owner))
+            break;
         gil_unlock(gil);
+        gil_input_poll(&poll, until);
         Wait(SIGF_M68KEMU);
         gil_lock(gil);
     }
-    if (!waiter.granted)
-    {
+    if (waiter.granted)
+        gil->depth = 1;
+    else
         gil_withdraw(gil, &waiter);
-        gil_unlock(gil);
-        return FALSE;
-    }
-    gil->depth = 1;
     gil_unlock(gil);
+    timer_reap(&poll.tr_node, TRUE);
+    if (!waiter.granted)
+        return FALSE;
     if (late)
     {
         ctx->eng_yield_needed = FALSE;
@@ -800,7 +947,7 @@ void m68k_gil_yield(struct M68KEmuContext *ctx)
     gil_unlock(&ctx->gil);
     if (!queued)
         return;
-    m68k_gil_release(ctx);
+    m68k_gil_release_wait(ctx);
     m68k_gil_obtain(ctx);
 }
 
@@ -913,23 +1060,46 @@ static void sem_handover(struct M68KEmuContext *ctx, ULONG ss)
     m68k_write16(ctx, ss + SS_NESTCOUNT, (UWORD)granted);
 }
 
+static void sem_withdraw(struct M68KEmuContext *ctx, ULONG ss, ULONG req)
+{
+    ULONG next = m68k_read32(ctx, req);
+    ULONG prev = m68k_read32(ctx, req + 4);
+
+    m68k_write32(ctx, prev, next);
+    m68k_write32(ctx, next + 4, prev);
+    sem_count(ctx, ss, SS_QUEUECOUNT, -1);
+}
+
 /* queue a request and wait, letting the program's other tasks run */
-static void sem_wait(struct M68KEmuContext *ctx, ULONG ss, BOOL shared)
+static BOOL sem_wait(struct M68KEmuContext *ctx, ULONG ss, BOOL shared)
 {
     ULONG req = M68KEmu_HeapAlloc(ctx, SR_SIZE, MEMF_CLEAR);
+    BOOL acquired;
 
     if (!req)
-        return;
+        return TRUE;
     m68k_write32(ctx, req + SR_WAITER, sem_me(ctx) | (shared ? 1 : 0));
     list_addtail(ctx, ss + SS_WAITQUEUE, req);
-    while (m68k_read32(ctx, req + SR_WAITER))
+    while (m68k_read32(ctx, req + SR_WAITER) && !m68k_task_removed(ctx))
     {
-        m68k_gil_release(ctx);
+        m68k_gil_release_wait(ctx);
         /* A timer reply can share this wake bit. The field is the grant. */
         Wait(SIGF_M68KEMU);
         m68k_gil_obtain(ctx);
     }
+    acquired = !m68k_read32(ctx, req + SR_WAITER);
+    if (!acquired)
+        sem_withdraw(ctx, ss, req);
+    else if (m68k_task_removed(ctx))
+    {
+        /* A grant raced the stop, and was never returned to the program. */
+        sem_count(ctx, ss, SS_QUEUECOUNT, -1);
+        if (sem_count(ctx, ss, SS_NESTCOUNT, -1) == 0)
+            sem_handover(ctx, ss);
+        acquired = FALSE;
+    }
     M68KEmu_HeapFree(ctx, req, SR_SIZE);
+    return acquired;
 }
 
 /* the address of a BOOPSI object or class the program holds: the shadow
@@ -984,6 +1154,11 @@ BOOL m68k_sem_obtain(struct M68KEmuContext *ctx, ULONG ss, BOOL shared, BOOL att
         m68k_gil_release(ctx);
         if (shared) ObtainSemaphoreShared(nss); else ObtainSemaphore(nss);
         m68k_gil_obtain(ctx);
+        if (m68k_task_removed(ctx))
+        {
+            ReleaseSemaphore(nss);
+            return FALSE;
+        }
         return TRUE;
     }
     me = sem_me(ctx);
@@ -1002,8 +1177,7 @@ BOOL m68k_sem_obtain(struct M68KEmuContext *ctx, ULONG ss, BOOL shared, BOOL att
     if (attempt)
         return FALSE;
     sem_count(ctx, ss, SS_QUEUECOUNT, 1);
-    sem_wait(ctx, ss, shared);
-    return TRUE;
+    return sem_wait(ctx, ss, shared);
 }
 
 void m68k_sem_release(struct M68KEmuContext *ctx, ULONG ss)
@@ -1032,7 +1206,9 @@ void m68k_sem_list(struct M68KEmuContext *ctx, ULONG list, BOOL obtain)
 
     if (!m68k_in_mem(ctx, list, 12))
         return;
-    for (n = m68k_read32(ctx, list); m68k_in_mem(ctx, n, 46) && m68k_read32(ctx, n) && guard++ < 1024; n = m68k_read32(ctx, n))
+    for (n = m68k_read32(ctx, list);
+         (!obtain || !m68k_task_removed(ctx)) && m68k_in_mem(ctx, n, 46) &&
+         m68k_read32(ctx, n) && guard++ < 1024; n = m68k_read32(ctx, n))
         if (obtain)
             m68k_sem_obtain(ctx, n, FALSE, FALSE);
         else
@@ -1085,14 +1261,15 @@ ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport)
 /* WaitPort on a port in the program's memory */
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport)
 {
-    ULONG head;
-
-    while (!(head = m68k_read32(ctx, mport + MP_LIST)) || !m68k_read32(ctx, head))
+    while (!ctx->faulted && !m68k_task_removed(ctx))
     {
+        ULONG head = m68k_read32(ctx, mport + MP_LIST);
+        if (head && m68k_read32(ctx, head))
+            return head;
         UBYTE bit = ctx->mem[mport + MP_SIGBIT];
         m68k_wait_sigs(ctx, 1UL << (bit & 31));
     }
-    return head;
+    return 0;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1168,6 +1345,20 @@ static BOOL deliver_wbstartup(struct M68KEmuContext *ctx, struct MsgPort *port, 
     return TRUE;
 }
 
+static BOOL deliver_carrier(struct MsgPort *port, ULONG mmsg, UBYTE type, ULONG flags)
+{
+    struct M68KCarrier *c = AllocVec(sizeof(*c), MEMF_PUBLIC | MEMF_CLEAR | flags);
+
+    if (!c)
+        return FALSE;
+    c->msg.mn_Node.ln_Name = (STRPTR)carrier_name;
+    c->msg.mn_Length = sizeof(*c);
+    c->mmsg = mmsg;
+    c->type = type;
+    PutMsg(port, &c->msg);
+    return TRUE;
+}
+
 void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type)
 {
     struct MsgPort *port;
@@ -1177,18 +1368,8 @@ void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE typ
     ctx->mem[mmsg + LN_TYPE] = type;
     if ((port = (struct MsgPort *)shadow_lookup(ctx, mport)))
     {
-        struct M68KCarrier *c;
-
-        if (type == NT_MESSAGE && deliver_wbstartup(ctx, port, mmsg))
-            return;
-        c = AllocVec(sizeof(*c), MEMF_PUBLIC | MEMF_CLEAR);
-        if (!c)
-            return;
-        c->msg.mn_Node.ln_Name = (STRPTR)carrier_name;
-        c->msg.mn_Length = sizeof(*c);
-        c->mmsg = mmsg;
-        c->type = type;
-        PutMsg(port, &c->msg);
+        if (type != NT_MESSAGE || !deliver_wbstartup(ctx, port, mmsg))
+            deliver_carrier(port, mmsg, type, 0);
         return;
     }
     if (!m68k_in_mem(ctx, mport, 34))
@@ -1375,6 +1556,46 @@ static BOOL sendpkt_port_owned(struct M68KEmuContext *ctx, ULONG port, struct Ms
         if (ctx->owned_ports[i] == native)
             return TRUE;
     return FALSE;
+}
+
+/* Match Signal's task and private-bit restrictions before touching a queue. */
+static BOOL input_port_signal(struct M68KEmuContext *ctx, struct Task *task, UBYTE bit)
+{
+    return bit < 32 && bit != SIGB_M68KEMU && task && m68k_ts_find(ctx, task);
+}
+
+BOOL m68k_input_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    if (!sendpkt_span_valid(ctx, msg, M68K_SIZEOF_MESSAGE) || shadow_lookup(ctx, msg) ||
+        !sendpkt_span_valid(ctx, port, M68K_SIZEOF_MSGPORT) || m68k_fh_port(ctx, port) ||
+        sendpkt_overlap(msg, M68K_SIZEOF_MESSAGE, port, M68K_SIZEOF_MSGPORT))
+        return FALSE;
+
+    struct MsgPort *native = shadow_lookup(ctx, port);
+    if (native)
+    {
+        if (!sendpkt_port_owned(ctx, port, native) || (native->mp_Flags & PF_ACTION) != PA_SIGNAL ||
+            !input_port_signal(ctx, native->mp_SigTask, native->mp_SigBit) ||
+            !deliver_carrier(native, msg, NT_MESSAGE, MEMF_NO_EXPUNGE))
+            return FALSE;
+        ctx->mem[msg + LN_TYPE] = NT_MESSAGE;
+        return TRUE;
+    }
+
+    struct Task *task = shadow_lookup(ctx, m68k_read32(ctx, port + MP_SIGTASK));
+    UBYTE bit = ctx->mem[port + MP_SIGBIT];
+    ULONG list = port + MP_LIST, pred = m68k_read32(ctx, list + 8);
+
+    if ((ctx->mem[port + MP_FLAGS] & PF_ACTION) != PA_SIGNAL ||
+        !input_port_signal(ctx, task, bit) || !sendpkt_span_valid(ctx, pred, 4) ||
+        sendpkt_overlap(pred, 4, msg, M68K_SIZEOF_MESSAGE) ||
+        (pred != list && sendpkt_overlap(pred, 4, port, M68K_SIZEOF_MSGPORT)) ||
+        m68k_read32(ctx, pred) != list + 4)
+        return FALSE;
+    ctx->mem[msg + LN_TYPE] = NT_MESSAGE;
+    list_addtail(ctx, list, msg);
+    Signal(task, 1UL << bit);
+    return TRUE;
 }
 
 /* SendPkt() of a packet in program memory. Everything read from the
@@ -1752,6 +1973,8 @@ void m68k_reply(struct M68KEmuContext *ctx, ULONG mmsg)
 struct M68KChild
 {
     struct M68KEmuContext *ctx;
+    struct M68KChild *next;     /* ctx->held_children while this child's own I/O is outstanding */
+    ULONG hold_slots[2];        /* ctx->ioreqs[] bits keeping this child's storage alive */
     ULONG entry, stack, stacksize, exitcode, exitdata;
     ULONG copy;         /* a seglist copied for this child that it gives back at its end, or 0 */
     struct M68KGuestSeg seg;   /* a LoadSeg() copy it took with NP_FreeSeglist, given back at its end by its record */
@@ -1759,6 +1982,56 @@ struct M68KChild
     ULONG handler_port[2];              /* the creator's pair (M68KTaskState), which native copies with pr_ConsoleTask and pr_FileSystemTask */
     struct MsgPort *handler_native[2];
 };
+
+static void child_free_storage(struct M68KEmuContext *ctx,
+                               struct M68KChild *ch, BOOL free_mem)
+{
+    if (free_mem)
+    {
+        if (ch->copy)
+            M68KEmu_FreeHunks(ctx, ch->copy);
+        M68KEmu_SegListFreeOwned(ctx, &ch->seg);
+        M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
+    }
+    else if (ch->seg.blocks)
+    {
+        FreeVec(ch->seg.blocks);
+        UnLoadSeg(ch->seg.native);
+    }
+    FreeVec(ch);
+}
+
+void m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot)
+{
+    ULONG word = slot / 32;
+    ULONG mask = ~(1UL << (slot & 31));
+    struct M68KChild **link = &ctx->held_children;
+
+    while (*link)
+    {
+        struct M68KChild *ch = *link;
+
+        ch->hold_slots[word] &= mask;
+        if (!ch->hold_slots[0] && !ch->hold_slots[1])
+        {
+            *link = ch->next;
+            child_free_storage(ctx, ch, TRUE);
+        }
+        else
+            link = &ch->next;
+    }
+}
+
+void m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem)
+{
+    while (ctx->held_children)
+    {
+        struct M68KChild *ch = ctx->held_children;
+
+        ctx->held_children = ch->next;
+        child_free_storage(ctx, ch, free_mem);
+    }
+}
 
 static LONG child_entry(void)
 {
@@ -1794,26 +2067,44 @@ static LONG child_entry(void)
         }
     }
     m68k_input_task_end(ctx);
-    /* A copy this child owns: its entry and its exit code have returned,
-       nothing of it runs any more. Given back while the lock is held,
-       before the stack and the rest. */
-    if (ch->copy)
-    {
-        M68KEmu_FreeHunks(ctx, ch->copy);
-        ch->copy = 0;
-    }
-    M68KEmu_SegListFreeOwned(ctx, &ch->seg);
-    m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
-    M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
     ctx->num_children--;
     {
         struct M68KTaskState *ts = m68k_ts_find(ctx, FindTask(NULL));
 
         m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);   /* DosEntry frees this child's pr_HomeDir (and pr_CurrentDir) next */
     }
-    m68k_ts_drop(ctx);
+    {
+        struct M68KHoldWaiter hw = { ctx->hold_exiting, &me->pr_Task };
+        struct M68KHoldWaiter **hw_link;
+
+        m68k_set_child_stack(ctx, mproc, &me->pr_Task, 0, 0);
+        ctx->hold_exiting = &hw;
+        m68k_ts_drop(ctx);
+        for (hw_link = &ctx->hold_exiting; *hw_link; hw_link = &(*hw_link)->next)
+            if (*hw_link == &hw)
+            {
+                *hw_link = hw.next;
+                break;
+            }
+    }
+    /* Hold this child's code, owned seglist and stack only while requests
+       it left outstanding can still use them. */
+    if (m68k_devices_take_hold(ctx, &me->pr_Task, ch->hold_slots))
+    {
+        ch->next = ctx->held_children;
+        ctx->held_children = ch;
+        ch = NULL;
+    }
+    else
+    {
+        if (ch->copy)
+            M68KEmu_FreeHunks(ctx, ch->copy);
+        M68KEmu_SegListFreeOwned(ctx, &ch->seg);
+        M68KEmu_HeapFree(ctx, ch->stack, ch->stacksize);
+    }
     m68k_gil_release(ctx);
-    FreeVec(ch);
+    if (ch)
+        FreeVec(ch);
     m68k_context_release(ctx);
     return rc;
 }
@@ -1849,42 +2140,530 @@ static char *proc_name(struct M68KEmuContext *ctx, ULONG data)
 
 /* shadow_remove() takes the first entry with a guest address: only when
    that is the entry meant, by its native pointer and its type */
-static void m68k_forget_entry(struct M68KEmuContext *ctx, ULONG addr, void *native, UWORD type)
+static void m68k_forget_entry(struct M68KEmuContext *ctx, ULONG addr, void *native,
+                              UWORD type, BOOL saved_addr_only)
 {
     for (UWORD i = 0; i < ctx->num_shadows; i++)
         if (ctx->shadow_map[i].m68k_addr == addr)
         {
             if (ctx->shadow_map[i].native_ptr == native && ctx->shadow_map[i].type == type)
-                shadow_remove(ctx, addr);
+            {
+                if (saved_addr_only)
+                    ctx->shadow_map[i].saved_addr_only = TRUE;
+                else
+                    shadow_remove(ctx, addr);
+            }
             return;
         }
 }
 
 /* A process just created has nothing in the registry yet. What is there
    for its native address was left by an ended process that had the same
-   one: its Process and its port. They are forgotten, so that the new
-   process gets a guest Process of its own, with nothing of the other's.
-   The ended one's guest structure stays in the program's memory. */
+   one: its Process and its port. Keep the first pair for saved 68k
+   addresses only. Forget later pairs so native lookup finds the new
+   process's own shadows. The ended structures stay in the program's memory. */
 static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *task)
 {
+    BOOL reused = task == ctx->emu_task;
+
+    if (!task || (reused && ctx->tasks[0].task))
+        return;
+    if (reused)
+    {
+        ctx->emu_task = NULL;
+        ctx->main_task_reused = TRUE;
+    }
+
     const struct M68KStructLayout *tl = shadow_find_layout("Task");
     const struct M68KStructLayout *pl = shadow_find_layout("MsgPort");
 
-    if (!task || !tl || !pl || task == ctx->emu_task)
-        return;
-    for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].type == tl->shadow_type)
-        {
-            ULONG old = ctx->shadow_map[i].m68k_addr;
+    for (UWORD i = 0; tl && i < ctx->num_shadows; i++)
+    {
+        if (ctx->shadow_map[i].saved_addr_only || ctx->shadow_map[i].native_ptr != task ||
+            ctx->shadow_map[i].type != tl->shadow_type)
+            continue;
 
-            if (old != ctx->m68k_proc)
+        ULONG old = ctx->shadow_map[i].m68k_addr;
+        if (!reused && (!pl || old == ctx->m68k_proc))
+            return;
+        if (pl)
+            m68k_forget_entry(ctx, old + M68K_PR_MSGPORT,
+                              &((struct Process *)task)->pr_MsgPort, pl->shadow_type, reused);
+        m68k_forget_entry(ctx, old, task, tl->shadow_type, reused);
+        return;
+    }
+}
+
+/* A native child cannot be cancelled if projection fails. Keep the first
+   Process as the result unless there is room for the fresh pair. The program
+   lock keeps the registry and heap stable until the projection. */
+static void m68k_native_process_forget(struct M68KEmuContext *ctx, struct Task *task)
+{
+    if (task == ctx->emu_task && !ctx->tasks[0].task)
+    {
+        if (ctx->num_shadows > M68KEMU_MAX_SHADOWS - 2)
+            return;
+        ULONG block = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_PROCESS, 0);
+        if (!block)
+            return;
+        M68KEmu_HeapFree(ctx, block, M68K_SIZEOF_PROCESS);
+    }
+    m68k_process_forget(ctx, task);
+}
+
+struct M68KExecTask
+{
+    struct M68KEmuContext *ctx;
+    ULONG task, entry, final, sp;
+    BOOL stopped;                       /* read atomically by the unlocked I/O poller */
+    BOOL entered, removal_safe, done;   /* under the program lock */
+    ULONG removers;
+    struct Task *native;               /* set on detachment until teardown */
+    struct M68KExecTask *next;
+};
+
+static struct M68KExecTask *exec_task_record(struct M68KEmuContext *ctx, struct Task *task)
+{
+    struct M68KTaskState *ts;
+
+    if (!task || task == ctx->emu_task || !task->tc_UserData)
+        return NULL;
+    ts = m68k_ts_find(ctx, task);
+    if (ts && ts->exec_task)
+        return (struct M68KExecTask *)task->tc_UserData;
+
+    /* The CPU can still be running with the orphan state. */
+    for (struct M68KExecTask *run = ctx->detached; run; run = run->next)
+        if (run->native == task)
+            return run;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].exec_task && ctx->shadow_map[i].native_ptr == task)
+            return (struct M68KExecTask *)task->tc_UserData;
+    return NULL;
+}
+
+/* The current runner owns this record until its entry wrapper tears it down. */
+const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx)
+{
+    struct M68KExecTask *run = exec_task_record(ctx, FindTask(NULL));
+
+    if (run)
+        return &run->stopped;
+    return NULL;
+}
+
+/* Safe while holding the lock or in a wait the bridge can finish. */
+void m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL safe)
+{
+    struct M68KExecTask *run = exec_task_record(ctx, task);
+
+    if (run)
+        run->removal_safe = safe;
+}
+
+struct M68KExecMemSpan
+{
+    ULONG addr;
+    ULONG len;
+};
+
+static BOOL exec_mementry_push(struct M68KExecMemSpan **spans, ULONG *nspans, ULONG *cap,
+                               struct M68KExecMemSpan *local_spans, ULONG max_spans,
+                               ULONG addr, ULONG len)
+{
+    if (*nspans >= max_spans)
+        return FALSE;
+    if (*nspans == *cap)
+    {
+        ULONG next_cap = *cap * 2;
+        struct M68KExecMemSpan *grown;
+
+        if (next_cap > max_spans)
+            next_cap = max_spans;
+        grown = (struct M68KExecMemSpan *)AllocVec(next_cap * sizeof(**spans), MEMF_ANY);
+        if (!grown)
+            return FALSE;
+        memcpy(grown, *spans, *nspans * sizeof(**spans));
+        if (*spans != local_spans)
+            FreeVec(*spans);
+        *spans = grown;
+        *cap = next_cap;
+    }
+    (*spans)[*nspans].addr = addr;
+    (*spans)[*nspans].len = len;
+    (*nspans)++;
+    return TRUE;
+}
+
+/* Free validated tc_MemEntry spans for an exiting AddTask runner.
+   Two-phase snapshot-then-free so the Task structure and stack (which
+   typically live in tc_MemEntry) are never read after being freed, and
+   host-verified exact heap lookup rejects forged counts, interior pointers,
+   and non-heap blocks. Any structural list corruption or cycle (caught by
+   the ln_Pred back-link check) aborts without freeing anything. On a
+   structurally valid Exec List, an individual MemList that fails count or
+   exact-allocation validation is skipped without discarding other valid
+   MemLists; once EXEC_MEMENTRY_MAX_SPANS is reached, collection stops and
+   the collected spans are still freed after the rest of the list validates. */
+static void exec_task_free_mementry(struct M68KEmuContext *ctx, ULONG task_addr)
+{
+    enum {
+        EXEC_MEMENTRY_MAX_LISTS = 64,
+        EXEC_MEMENTRY_MAX_ENTRIES = 256,
+        EXEC_MEMENTRY_MAX_SPANS = 512
+    };
+    struct M68KExecMemSpan local_spans[32];
+    struct M68KExecMemSpan *spans = local_spans;
+    ULONG cap = 32, nspans = 0, nlists = 0;
+    ULONG list, head, tail, tail_addr, tailpred, prev, ml;
+    BOOL valid_list = FALSE, span_capped = FALSE;
+
+    if (!m68k_in_mem(ctx, task_addr, M68K_SIZEOF_TASK))
+        return;
+    list = task_addr + M68K_TC_MEMENTRY;
+    head = m68k_read32(ctx, list + 0);
+    tail = m68k_read32(ctx, list + 4);
+    tailpred = m68k_read32(ctx, list + 8);
+    tail_addr = list + 4;
+    if (tail != 0 || !head || head == tail_addr)
+        return;
+    if (!tailpred || (tailpred & 1) || !m68k_in_mem(ctx, tailpred, 16))
+        return;
+
+    prev = list;
+    ml = head;
+    for (;;)
+    {
+        ULONG succ, n, ml_size;
+
+        if (ml == tail_addr)
+        {
+            valid_list = (prev == tailpred);
+            break;
+        }
+        if (nlists >= EXEC_MEMENTRY_MAX_LISTS || !ml || (ml & 1) ||
+            !m68k_in_mem(ctx, ml, 16))
+            break;
+        if (m68k_read32(ctx, ml + 4) != prev)
+            break;
+        nlists++;
+
+        succ = m68k_read32(ctx, ml + 0);
+        n = m68k_read16(ctx, ml + 14);
+        ml_size = 16u + n * 8u;
+        if (n <= EXEC_MEMENTRY_MAX_ENTRIES && m68k_in_mem(ctx, ml, ml_size) &&
+            M68KEmu_HeapIsExact(ctx, ml, ml_size))
+        {
+            for (ULONG i = 0; i < n && !span_capped; i++)
             {
-                m68k_forget_entry(ctx, old + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
-                                  pl->shadow_type);
-                m68k_forget_entry(ctx, old, task, tl->shadow_type);
+                ULONG e = ml + 16u + i * 8u;
+                ULONG addr = m68k_read32(ctx, e);
+                ULONG len = m68k_read32(ctx, e + 4);
+
+                if (!addr || !len || !M68KEmu_HeapIsExact(ctx, addr, len))
+                    continue;
+                if (!exec_mementry_push(&spans, &nspans, &cap, local_spans,
+                                        EXEC_MEMENTRY_MAX_SPANS, addr, len))
+                    span_capped = TRUE;
             }
+            if (!span_capped &&
+                !exec_mementry_push(&spans, &nspans, &cap, local_spans,
+                                    EXEC_MEMENTRY_MAX_SPANS, ml, ml_size))
+                span_capped = TRUE;
+        }
+
+        prev = ml;
+        ml = succ;
+    }
+
+    if (valid_list)
+        for (ULONG i = 0; i < nspans; i++)
+            M68KEmu_HeapFreeExact(ctx, spans[i].addr, spans[i].len);
+    if (spans != local_spans)
+        FreeVec(spans);
+}
+
+static void exec_task_forget(struct M68KEmuContext *ctx, ULONG addr, struct Task *task)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].exec_task && ctx->shadow_map[i].m68k_addr == addr &&
+            ctx->shadow_map[i].native_ptr == task)
+        {
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
             return;
         }
+}
+
+/* Both deadlines expire under the program lock. Keep the native identity
+   for stop checks, but give up all claims on the Task and its MemLists. */
+void m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task)
+{
+    struct M68KExecTask *run = exec_task_record(ctx, task);
+
+    if (!run || !run->task)
+        return;
+    exec_task_forget(ctx, run->task, task);
+    run->task = 0;
+    run->native = task;
+    run->next = ctx->detached;
+    ctx->detached = run;
+}
+
+static void exec_task_unlink(struct M68KEmuContext *ctx, struct M68KExecTask *run)
+{
+    struct M68KExecTask **link = &ctx->detached;
+
+    while (*link && *link != run)
+        link = &(*link)->next;
+    if (*link)
+        *link = run->next;
+}
+
+static LONG exec_task_entry(void)
+{
+    struct Task *me = FindTask(NULL);
+    struct M68KExecTask *run = (struct M68KExecTask *)me->tc_UserData;
+    struct M68KEmuContext *ctx = run->ctx;
+    struct M68KTaskState *ts;
+    ULONG regs[15] = { 0 };
+
+    m68k_gil_obtain(ctx);
+    regs[14] = ctx->m68k_sysbase;   /* A6, as for DOS children */
+    ts = m68k_ts_find(ctx, me);
+    if (ts && run->task)
+        ts->exec_task = TRUE;
+    if (run->task && !__atomic_load_n(&run->stopped, __ATOMIC_RELAXED) && !ctx->faulted)
+    {
+        run->entered = TRUE;
+        M68KEmu_RunExecTask(ctx, run->entry, run->final, run->sp, regs);
+        run->entered = FALSE;
+    }
+    m68k_input_task_end(ctx);
+    m68k_home_done(ctx, ts ? ts->home_borrowed : BNULL);
+    m68k_ts_drop(ctx);
+    if (run->task)
+    {
+        exec_task_forget(ctx, run->task, me);
+        exec_task_free_mementry(ctx, run->task);
+    }
+    else if (run->native)
+        exec_task_unlink(ctx, run);
+    ctx->num_children--;
+    me->tc_UserData = NULL;
+    run->done = TRUE;
+    if (!run->removers)
+        FreeVec(run);
+    m68k_gil_release(ctx);
+    m68k_context_release(ctx);
+    return 0;
+}
+
+/* An engine waiter normally joins the GIL queue when the engine returns.
+   Move a stopped runner there now so it can unwind without the engine. */
+static void exec_task_wake(struct M68KEmuContext *ctx, struct Task *task)
+{
+    struct M68KEngWaiter **at = &ctx->eng_waiters;
+
+    while (*at && (*at)->gil.task != task)
+        at = &(*at)->next;
+    if (*at)
+    {
+        struct M68KEngWaiter *waiter = *at;
+
+        *at = waiter->next;
+        gil_lock(&ctx->gil);
+        gil_enqueue(&ctx->gil, &waiter->gil);
+        gil_unlock(&ctx->gil);
+    }
+    Signal(task, SIGF_M68KEMU);
+}
+
+/* A native call can have returned while its runner is queued for the GIL. */
+static BOOL exec_task_waiting_for_gil(struct M68KEmuContext *ctx, struct Task *target)
+{
+    struct M68KGil *gil = &ctx->gil;
+    struct M68KGilWaiter *waiter;
+
+    gil_lock(gil);
+    for (waiter = gil->head; waiter && waiter->task != target; waiter = waiter->next)
+        ;
+    gil_unlock(gil);
+    return waiter != NULL;
+}
+
+/* Pin the runner, not its address. Another remover or the I/O poller
+   can detach it while the lock is released. */
+static void exec_task_wait_removal(struct M68KEmuContext *ctx, struct M68KExecTask *run,
+                                  struct Task *target)
+{
+    LONG forbid = ctx->forbid, disable = ctx->disable;
+    unsigned ticks = 0;
+
+    /* Saved nesting must not park the remover behind an active engine call. */
+    ctx->forbid = ctx->disable = 0;
+    run->removers++;
+    while (!run->done && run->task && !ctx->faulted && !m68k_task_removed(ctx))
+    {
+        if (!run->entered || run->removal_safe ||
+            exec_task_waiting_for_gil(ctx, target))
+            ticks = 0;
+        else if (ticks++ == EXEC_REMOVE_WAIT_TICKS)
+        {
+            m68k_log(ctx, "%s: AddTask runner %08lx did not leave a native call, detaching",
+                     (ctx->program_name[0]) ? ctx->program_name : "68k program",
+                     (unsigned long)run->task);
+            m68k_exec_detach(ctx, target);
+            break;
+        }
+        m68k_gil_release_wait(ctx);
+        Delay(1);
+        m68k_gil_obtain(ctx);
+    }
+    if (!--run->removers && run->done)
+        FreeVec(run);
+    if ((forbid || disable) && !ctx->faulted && !m68k_task_removed(ctx))
+        m68k_eng_wait_idle(ctx);
+    ctx->forbid = forbid;
+    ctx->disable = disable;
+    m68k_nest_counts(ctx);
+}
+
+/* With the program lock held, the registry identifies the native Task.
+   Stopping is ordered before the next 68k instruction. */
+BOOL m68k_exec_RemTask(struct M68KEmuContext *ctx, void *cpu, ULONG addr)
+{
+    struct Task *me = FindTask(NULL);
+    struct M68KTaskState *ts = m68k_ts_find(ctx, me);
+    struct Task *target = m68k_exec_task_at(ctx, addr);
+    struct M68KExecTask *run;
+
+    if (!target)
+        return FALSE;
+    if (!ts || ts->nest_depth || __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != me ||
+        ctx->gil.depth != 1 || (M68KEmu_GetSR(cpu) & 0x0700) ||
+        m68k_chipset_irq_active_for(&ctx->chipset, me))
+    {
+        m68k_log(ctx, "%s: RemTask of another AddTask task refused. The target is left as it is",
+                 (ctx->program_name[0]) ? ctx->program_name : "68k program");
+        return TRUE;
+    }
+
+    run = (struct M68KExecTask *)target->tc_UserData;
+
+    __atomic_store_n(&run->stopped, TRUE, __ATOMIC_RELAXED);
+    ts = m68k_ts_find(ctx, target);
+    if (ts)
+        ts->running = FALSE;
+    exec_task_wake(ctx, target);
+    exec_task_wait_removal(ctx, run, target);
+    return TRUE;
+}
+
+/* The task and stack must occupy RAM, including the space for the
+   return address. The end of the range is exclusive. */
+static BOOL exec_task_ram(struct M68KEmuContext *ctx, ULONG addr, ULONG end)
+{
+    return addr >= M68KEMU_VECTORS_SIZE && end > addr &&
+        m68k_in_mem(ctx, addr, end - addr) &&
+        (end <= M68KEMU_CIA_BASE || addr >= M68KEMU_CIA_END) &&
+        (end <= M68KEMU_CUSTOM_BASE || addr >= M68KEMU_CUSTOM_END) &&
+        (end <= M68KEMU_ROM_BASE || addr >= M68KEMU_ROM_END);
+}
+
+/* The caller holds the program's lock. The new process waits for it
+   before executing 68k code, so the parent publishes the task first. */
+IPTR m68k_exec_AddTask(struct M68KEmuContext *ctx, ULONG task, ULONG entry, ULONG final)
+{
+    const struct M68KStructLayout *layout = shadow_find_layout("Task");
+    struct M68KExecTask *run;
+    struct Process *p;
+    ULONG lower, upper, sp, name;
+
+    UBYTE type;
+
+    if (!layout || ctx->faulted || (task & 1) || (entry & 1) || (final & 1) ||
+        !exec_task_ram(ctx, task, task + M68K_SIZEOF_TASK) ||
+        !m68k_in_mem(ctx, entry, 2) || (final && !m68k_in_mem(ctx, final, 2)) ||
+        ctx->num_shadows >= M68KEMU_MAX_SHADOWS)
+        return 0;
+    /* Native NewAddTask() defaults a cleared ln_Type (0) to NT_TASK; keep
+       refusing NT_PROCESS and other node types so a Process is not run as a Task. */
+    type = ctx->mem[task + M68K_TASK_TYPE];
+    if (type != 0 && type != NT_TASK)
+        return 0;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == task)
+            return 0;
+
+    lower = m68k_read32(ctx, task + M68K_TC_SPLOWER);
+    upper = m68k_read32(ctx, task + M68K_TC_SPUPPER);
+    sp = m68k_read32(ctx, task + M68K_TC_SPREG);
+    name = m68k_read32(ctx, task + M68K_TASK_NAME);
+    if (!exec_task_ram(ctx, lower, upper))
+    {
+        m68k_log(ctx, "%s: AddTask refused: invalid tc_SPLower/tc_SPUpper (%08lx..%08lx)",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 (unsigned long)lower, (unsigned long)upper);
+        return 0;
+    }
+    if ((sp & 1) || sp > upper || sp < lower || sp - lower < 4)
+    {
+        m68k_log(ctx, "%s: AddTask refused: invalid tc_SPReg (%08lx for stack %08lx..%08lx)",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 (unsigned long)sp, (unsigned long)lower, (unsigned long)upper);
+        return 0;
+    }
+    if (task < upper && lower < task + M68K_SIZEOF_TASK)
+    {
+        m68k_log(ctx, "%s: AddTask refused: stack %08lx..%08lx overlaps Task %08lx",
+                 ctx->program_name[0] ? ctx->program_name : "68k program",
+                 (unsigned long)lower, (unsigned long)upper, (unsigned long)task);
+        return 0;
+    }
+    if (name && (!m68k_in_mem(ctx, name, 1) ||
+                 !memchr(ctx->mem + name, 0, ctx->mem_size - name)))
+        return 0;
+
+    run = (struct M68KExecTask *)AllocVec(sizeof(*run), MEMF_CLEAR);
+    if (!run)
+        return 0;
+    run->ctx = ctx;
+    run->entry = entry;
+    run->final = final;
+    run->sp = sp;
+
+    /* FindTask resolves the 68k task name through the registry. The wrapper
+       keeps a DOS name through its own exit, after the registry is gone. */
+    struct TagItem tags[] = {
+        { NP_Entry, (IPTR)exec_task_entry },
+        { NP_UserData, (IPTR)run },
+        { NP_Name, (IPTR)"68k Exec task" },
+        { NP_Priority, (IPTR)(LONG)(BYTE)ctx->mem[task + M68K_TASK_PRI] },
+        { NP_StackSize, 65536 },
+        { TAG_DONE, 0 }
+    };
+    ctx->num_children++;
+    m68k_context_hold(ctx);
+    p = CreateNewProc(tags);
+    if (!p)
+    {
+        ctx->num_children--;
+        FreeVec(run);
+        m68k_context_release(ctx);
+        return 0;
+    }
+    m68k_process_forget(ctx, &p->pr_Task);
+    ULONG trap_code_addr = task + M68K_TC_TRAPCODE, eb = ctx->m68k_sysbase;
+    if (!m68k_read32(ctx, trap_code_addr))
+        m68k_write32(ctx, trap_code_addr, m68k_read32(ctx, eb + M68K_EXECBASE_TASKTRAPCODE));
+    m68k_write16(ctx, task + M68K_TC_TRAPALLOC, m68k_read16(ctx, eb + M68K_EXECBASE_TASKTRAPALLOC));
+    m68k_write16(ctx, task + M68K_TC_TRAPABLE, 0);
+    if (!shadow_register(ctx, task, &p->pr_Task, layout->shadow_type))
+        return 0;
+    ctx->mem[task + M68K_TASK_TYPE] = NT_TASK;
+    run->task = task;
+    ctx->shadow_map[ctx->num_shadows - 1].exec_task = TRUE;
+    return task;
 }
 
 /* A process of the program: from CreateNewProc tags, or CreateProc's name,
@@ -2060,7 +2839,7 @@ static IPTR create_proc(struct M68KEmuContext *ctx, void *cpu, ULONG state,
                 m68k_bptr_drop_native(ctx, home_b);
                 ctx->native_procs[k] = p;
                 /* while nothing else runs: it does not wait for the lock */
-                m68k_process_forget(ctx, &p->pr_Task);
+                m68k_native_process_forget(ctx, &p->pr_Task);
             }
             Permit();
             FreeVec(name);
@@ -2191,5 +2970,5 @@ IPTR m68k_dos_Cli(struct M68KEmuContext *ctx, void *cpu)
 {
     ULONG mp = m68k_process_of(ctx, FindTask(NULL));
     (void)cpu;
-    return mp ? m68k_read32(ctx, mp + M68K_PR_CLI) << 2 : 0;
+    return (mp && !m68k_is_exec_task(ctx, mp)) ? m68k_read32(ctx, mp + M68K_PR_CLI) << 2 : 0;
 }

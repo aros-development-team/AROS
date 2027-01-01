@@ -22,9 +22,11 @@
 #define M68KEMU_HOST_CUSTOM_IO
 #define M68KEMU_HOST_CUSTOM_PORT_TWINS
 #define M68KEMU_HOST_CUSTOM_TASK_STATE
+#define M68KEMU_HOST_CUSTOM_TASK_REMOVED
 #include "m68kemu_host_stubs.inc"
 #include "m68kemu_memory.c"
 #include "m68kemu_moira.cpp"
+#include "timer_layout.inc"
 
 extern "C" {
 ULONG M68KEmu_OpenLibrary(struct M68KEmuContext *, const char *) { return 0; }
@@ -47,6 +49,11 @@ static auto *const child_task = &child_storage;
 
 enum class ArmInWait { none, vblank, intena, cia, earlier_cia };
 
+enum class TimerCase { none, single, shared, abort, ignored, foreign };
+static constexpr ULONG TIMER_IO = 0x3800;
+static constexpr ULONG REPLY_SIG = 1u << 17;
+static constexpr ULONG TIMER_US = 3 * VBL_US + 5000;
+
 struct PendingTimer
 {
     struct IORequest *io;
@@ -60,6 +67,12 @@ struct TestHost
     ULONG app_signal_at = CLOCK_START + 45000;
     struct M68KTaskState *child = nullptr;
     std::vector<PendingTimer> timers;
+    TimerCase timer_case = TimerCase::none;
+    struct IORequest *program = nullptr;
+    struct Message other = {};
+    unsigned submissions = 0, collections = 0;
+    bool returned = false, synchronous = false;
+    unsigned begins = 0;
     struct IORequest *console = nullptr, *console_pending = nullptr;
     unsigned console_opens = 0, console_closes = 0, console_sleeps = 0;
     bool console_signalless = false;
@@ -187,19 +200,82 @@ struct IORequest *CheckIO(struct IORequest *io)
     return timer_is_pending(io) || io == host.console_pending ? nullptr : io;
 }
 
+static void enqueue_reply(struct List &list, struct Node &node)
+{
+    node.ln_Pred = list.lh_TailPred;
+    node.ln_Succ = reinterpret_cast<struct Node *>(&list.lh_Tail);
+    list.lh_TailPred->ln_Succ = &node;
+    list.lh_TailPred = &node;
+}
+
+static void timer_reply(struct IORequest *io)
+{
+    io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    if (io != host.program)
+        return;
+
+    auto &list = io->io_Message.mn_ReplyPort->mp_MsgList;
+    if (host.timer_case == TimerCase::shared && host.submissions)
+        enqueue_reply(list, host.other.mn_Node);
+    enqueue_reply(list, io->io_Message.mn_Node);
+    reinterpret_cast<struct timerequest *>(io)->tr_time = {};
+}
+
+static ULONG deliver_timers()
+{
+    ULONG mask = 0;
+    for (auto it = host.timers.begin(); it != host.timers.end();)
+    {
+        if (it->at > host.now)
+        {
+            ++it;
+            continue;
+        }
+        auto *port = it->io->io_Message.mn_ReplyPort;
+        if (port->mp_Flags == PA_SIGNAL && port->mp_SigTask == child_task)
+            mask |= 1u << port->mp_SigBit;
+        timer_reply(it->io);
+        it = host.timers.erase(it);
+    }
+    return mask;
+}
+
 void AbortIO(struct IORequest *io)
 {
     for (auto it = host.timers.begin(); it != host.timers.end(); ++it)
         if (it->io == io)
         {
             host.timers.erase(it);
-            io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+            if (io == host.program)
+            {
+                io->io_Error = IOERR_ABORTED;
+                child_task->tc_SigRecvd |= REPLY_SIG;
+            }
+            timer_reply(io);
             return;
         }
 }
 
 LONG WaitIO(struct IORequest *io)
 {
+    if (io == host.program && host.synchronous)
+        assert(!(io->io_Flags & IOF_QUICK));
+    if (io == host.program && !CheckIO(io))
+    {
+        /* Native blocking collection advances time without running a server. */
+        assert(host.timers.size() == 1 && host.timers.front().io == io);
+        host.now = host.timers.front().at;
+        child_task->tc_SigRecvd &= ~deliver_timers();
+    }
+    if (io == host.program && io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+    {
+        auto &node = io->io_Message.mn_Node;
+        assert(node.ln_Succ && node.ln_Pred);
+        node.ln_Pred->ln_Succ = node.ln_Succ;
+        node.ln_Succ->ln_Pred = node.ln_Pred;
+        node.ln_Succ = node.ln_Pred = nullptr;
+        ++host.collections;
+    }
     assert(CheckIO(io));
     if (io == host.console)
         assert(io->io_Message.mn_ReplyPort->mp_Flags == PA_IGNORE);
@@ -207,6 +283,13 @@ LONG WaitIO(struct IORequest *io)
 }
 LONG DoIO(struct IORequest *io)
 {
+    if (io == host.program)
+    {
+        io->io_Flags = IOF_QUICK;
+        io->io_Message.mn_Node.ln_Type = 0;
+        BeginIO(io);
+        return (io->io_Flags & IOF_QUICK) ? io->io_Error : WaitIO(io);
+    }
     auto *port = io->io_Message.mn_ReplyPort;
     assert(io == host.console && port->mp_Flags == PA_SIGNAL && port->mp_SigTask == FindTask(NULL));
     io->io_Error = 0;
@@ -214,7 +297,19 @@ LONG DoIO(struct IORequest *io)
 }
 struct Message *GetMsg(struct MsgPort *) { return nullptr; }
 
-void BeginIO(struct IORequest *) { std::abort(); }
+void BeginIO(struct IORequest *io)
+{
+    assert(host.synchronous && io == host.program && host.ctx->ioreqs[0].waiting);
+    assert(io->io_Flags == IOF_QUICK && !io->io_Message.mn_Node.ln_Type);
+    ++host.begins;
+    if (io->io_Command == CMD_INVALID)
+    {
+        io->io_Error = IOERR_NOCMD;
+        io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+        return;
+    }
+    SendIO(io);
+}
 
 void SendIO(struct IORequest *io)
 {
@@ -225,6 +320,13 @@ void SendIO(struct IORequest *io)
         assert(port->mp_Flags == PA_IGNORE && !port->mp_SigTask && !host.console_pending);
         host.console_pending = io;
         return;
+    }
+    if (io == host.program)
+    {
+        ++host.submissions;
+        io->io_Flags = 0;
+        io->io_Error = 0;
+        io->io_Message.mn_Node.ln_Type = 0;
     }
     assert(io->io_Command == TR_ADDREQUEST);
     auto *req = reinterpret_cast<struct timerequest *>(io);
@@ -316,6 +418,11 @@ ULONG Wait(ULONG sigs)
     ++host.waits;
     assert(host.waits <= host.max_waits && !host.ctx->gil.owner);
     host.waiting_cpu = host.child->cur_cpu;
+    if (host.program)
+    {
+        bool poll = host.timer_case == TimerCase::ignored || host.timer_case == TimerCase::foreign;
+        assert(sigs == (SIGF_M68KEMU | ((poll) ? 0 : REPLY_SIG)));
+    }
     if (host.waits == 1 && host.arm_in_wait != ArmInWait::none)
         arm_while_waiting();
     ULONG pending = child_task->tc_SigRecvd & sigs;
@@ -324,30 +431,19 @@ ULONG Wait(ULONG sigs)
         child_task->tc_SigRecvd &= ~pending;
         return pending;
     }
-    if (!host.timers.empty())
+    while (!host.timers.empty())
     {
         ULONG earliest = host.timers.front().at;
         for (const auto &entry : host.timers)
             if (entry.at < earliest)
                 earliest = entry.at;
-        if (!(sigs & APP_SIG) || earliest < host.app_signal_at)
+        if ((sigs & APP_SIG) && earliest >= host.app_signal_at)
+            break;
+        host.now = earliest;
+        ULONG mask = deliver_timers();
+        assert(!(mask & ~sigs));
+        if (mask)
         {
-            host.now = earliest;
-            ULONG mask = 0;
-            for (auto it = host.timers.begin(); it != host.timers.end();)
-            {
-                if (it->at <= host.now)
-                {
-                    auto *port = it->io->io_Message.mn_ReplyPort;
-                    ULONG bit = 1u << port->mp_SigBit;
-                    assert((sigs & bit) && port->mp_Flags == PA_SIGNAL && port->mp_SigTask == child_task);
-                    it->io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
-                    mask |= bit;
-                    it = host.timers.erase(it);
-                }
-                else
-                    ++it;
-            }
             host.timer_wakes++;
             return mask;
         }
@@ -371,6 +467,8 @@ void Delay(ULONG ticks)
     }
     ++host.native_delays;
     host.now += ticks * 20000;
+    if (host.program)
+        child_task->tc_SigRecvd |= deliver_timers();
 }
 
 static IPTR clear_blitter_busy(M68KEmuContext *ctx, void *)
@@ -396,6 +494,17 @@ static IPTR probe_irq(M68KEmuContext *ctx, void *cpu)
     UWORD sr = M68KEmu_GetSR(cpu);
     unsigned level = (sr >> 8) & 7;
     unsigned depth = host.waiting_cpu ? 1 : 0;
+    if (host.program)
+    {
+        assert(!host.returned && !host.collections && host.child->cur_cpu == cpu);
+        M68KEmu_SetA(cpu, 1, TIMER_IO);
+        m68k_SendIO(ctx, cpu);
+        assert(host.submissions == 1);
+        const LONG nested = static_cast<LONG>(m68k_WaitIO(ctx, cpu));
+        assert(nested == IOERR_NOCMD);
+        if (host.timer_case == TimerCase::abort)
+            m68k_AbortIO(ctx, cpu);
+    }
     host.irq_times.push_back(host.now);
     host.irq_levels.push_back(level);
     host.context_ok &= (sr & 0x2000) && (ctx->chipset.irq_active & (1u << level)) &&
@@ -405,9 +514,69 @@ static IPTR probe_irq(M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+static void immediate_waits(M68KEmuContext *ctx, void *cpu)
+{
+    auto *io = host.program;
+    io->io_Flags = IOF_QUICK;
+    io->io_Error = IOERR_NOCMD;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    const LONG quick = static_cast<LONG>(m68k_WaitIO(ctx, cpu));
+    assert(quick == IOERR_NOCMD);
+    assert(ctx->mem[TIMER_IO + IO_FLAGS] == IOF_QUICK && !host.collections);
+
+    io->io_Flags = 0;
+    timer_reply(io);
+    child_task->tc_SigRecvd |= REPLY_SIG;
+    const LONG completed = static_cast<LONG>(m68k_WaitIO(ctx, cpu));
+    assert(completed == IOERR_NOCMD);
+    assert(host.collections == 1 && (child_task->tc_SigRecvd & REPLY_SIG));
+    assert(!host.waits && host.irq_times.empty() && host.now == CLOCK_START);
+    child_task->tc_SigRecvd &= ~REPLY_SIG;
+    host.collections = 0;
+}
+
+static IPTR timer_call(M68KEmuContext *ctx, void *cpu)
+{
+    if (host.synchronous)
+    {
+        m68k_write16(ctx, TIMER_IO + IO_COMMAND, CMD_INVALID);
+        ctx->mem[TIMER_IO + IO_FLAGS] = 0xff;
+        const LONG quick = static_cast<LONG>(m68k_DoIO(ctx, cpu));
+        assert(quick == IOERR_NOCMD);
+        assert(host.begins == 1 && !host.collections && !host.waits && host.irq_times.empty());
+        assert(ctx->mem[TIMER_IO + IO_FLAGS] == IOF_QUICK && !ctx->ioreqs[0].waiting);
+        assert(ctx->mem[TIMER_IO + IO_ERROR] == static_cast<UBYTE>(IOERR_NOCMD));
+    }
+    else
+        immediate_waits(ctx, cpu);
+    ULONG data[8], address[8];
+    for (int n = 0; n < 8; ++n)
+    {
+        data[n] = M68KEmu_GetD(cpu, n);
+        address[n] = M68KEmu_GetA(cpu, n);
+    }
+    UWORD sr = M68KEmu_GetSR(cpu);
+    m68k_write16(ctx, TIMER_IO + IO_COMMAND, TR_ADDREQUEST);
+    m68k_write32(ctx, TIMER_IO + IO_LENGTH, TIMER_US);
+    if (host.timer_case == TimerCase::single)
+        child_task->tc_SigRecvd |= REPLY_SIG;  /* Stale wake with no reply. */
+    if (!host.synchronous)
+        m68k_SendIO(ctx, cpu);
+    IPTR result = (host.synchronous) ? m68k_DoIO(ctx, cpu) : m68k_WaitIO(ctx, cpu);
+    assert(host.begins == ((host.synchronous) ? 2u : 0u));
+    host.returned = true;
+    for (int n = 0; n < 8; ++n)
+    {
+        assert(data[n] == M68KEmu_GetD(cpu, n));
+        assert(address[n] == M68KEmu_GetA(cpu, n));
+    }
+    assert(sr == M68KEmu_GetSR(cpu));
+    return result;
+}
+
 const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     {6, probe_irq}, {12, clear_blitter_busy}, {18, arm_oom_ioreq}, {24, fault_program},
-    {318, child_irq_wait_thunk}, {444, m68k_OpenDevice},
+    {30, timer_call}, {318, child_irq_wait_thunk}, {444, m68k_OpenDevice},
     {450, m68k_CloseDevice}, {456, m68k_DoIO}, {462, m68k_SendIO}, {474, m68k_WaitIO}
 };
 const ULONG m68kemu_thunks_exec_count = sizeof(m68kemu_thunks_exec) / sizeof(*m68kemu_thunks_exec);
@@ -428,8 +597,81 @@ static void guest_code(M68KEmuContext *ctx, ULONG addr, std::initializer_list<UW
     }
 }
 
+static bool timer_deadlines(M68KEmuContext *ctx, TimerCase mode)
+{
+    bool aborted = mode == TimerCase::abort;
+    unsigned periods = (aborted) ? 1 : 3;
+    ULONG elapsed = (aborted) ? VBL_US : TIMER_US;
+    if (mode == TimerCase::ignored || mode == TimerCase::foreign)
+    {
+        periods = 4;
+        elapsed = periods * VBL_US;
+    }
+    if (host.irq_times.size() != periods || m68k_read32(ctx, COUNTER) != periods)
+        return false;
+    for (unsigned i = 0; i < periods; ++i)
+        if (host.irq_times[i] != CLOCK_START + (i + 1) * VBL_US || host.irq_levels[i] != 3)
+            return false;
+    return host.now == CLOCK_START + elapsed;
+}
+
+static bool run_timer(M68KEmuContext *ctx, TimerCase mode)
+{
+    struct MsgPort port = {};
+    port.mp_Flags = (mode == TimerCase::ignored) ? PA_IGNORE : PA_SIGNAL;
+    port.mp_SigTask = (mode == TimerCase::foreign) ? parent_task : child_task;
+    port.mp_SigBit = 17;
+    NEWLIST(&port.mp_MsgList);
+    struct timerequest req = {};
+    host.timer_case = mode;
+    host.program = &req.tr_node;
+    host.program->io_Message.mn_ReplyPort = &port;
+    const LONG open_error = OpenDevice(TIMERNAME, UNIT_MICROHZ, host.program, 0);
+    assert(open_error == 0);
+    auto &slot = ctx->ioreqs[0];
+    slot.native = host.program;
+    slot.m68k = TIMER_IO;
+    slot.kind = DEV_TIMER;
+    ULONG regs[15] = {};
+    for (unsigned i = 0; i < 15; ++i)
+        regs[i] = 0x12340000 + i;
+    regs[9] = TIMER_IO;
+    regs[14] = SYS_BASE;
+    guest_code(ctx, CHILD, {0x4eae, 0xffe2, 0x4e75});
+    m68kemu_host_task = child_task;
+    child_task->tc_SigRecvd = APP_SIG;
+    m68k_gil_obtain(ctx);
+    LONG result = static_cast<LONG>(M68KEmu_RunTask(ctx, CHILD, CHILD_STACK, regs));
+    m68k_gil_release(ctx);
+
+    bool aborted = mode == TimerCase::abort;
+    LONG error = (aborted) ? IOERR_ABORTED : 0;
+    assert(result == error && ctx->mem[TIMER_IO + IO_ERROR] == static_cast<UBYTE>(error));
+    assert(!m68k_read32(ctx, TIMER_IO + IO_LENGTH) && !ctx->mem[TIMER_IO + IO_FLAGS]);
+    assert(!slot.waiting && !slot.pending && !slot.queued && !slot.submitter);
+    assert(host.returned && host.submissions == 1 && host.collections == 1);
+    assert(host.context_ok && !host.delay_double_submits && host.timers.empty());
+    assert(!ctx->faulted && !ctx->chipset.irq_active && child_task->tc_SigAlloc == 0xffffffffu);
+    assert(!host.child->nest_depth && !host.child->cur_cpu && !ctx->chipset_waiters);
+    bool shared = mode == TimerCase::shared;
+    /* AbortIO replies inside the server, after Wait has consumed its mask. */
+    assert(child_task->tc_SigRecvd == (APP_SIG | ((shared || aborted) ? REPLY_SIG : 0)));
+    if (shared)
+    {
+        auto *other = RemHead(&port.mp_MsgList);
+        assert(other == &host.other.mn_Node);
+    }
+    assert(IsListEmpty(&port.mp_MsgList));
+    slot = {};
+    CloseDevice(host.program);
+    host.program = nullptr;
+    m68k_ts_timers_free(host.child);
+    return timer_deadlines(ctx, mode);
+}
+
 static bool test_case(const char *label, unsigned level, bool park, bool saturated = false,
-                      ArmInWait arm_in_wait = ArmInWait::none)
+                      ArmInWait arm_in_wait = ArmInWait::none,
+                      TimerCase timer = TimerCase::none, bool synchronous = false)
 {
     struct M68KEmuLibBase base = {};
     auto ctx = std::unique_ptr<M68KEmuContext, decltype(&M68KEmu_DestroyContext)>(
@@ -490,6 +732,14 @@ static bool test_case(const char *label, unsigned level, bool park, bool saturat
             start_cia_timer(ctx.get());
     }
     m68k_gil_release(ctx.get());
+
+    if (timer != TimerCase::none)
+    {
+        host.synchronous = synchronous;
+        bool ok = run_timer(ctx.get(), timer);
+        std::printf("%s %s\n", (ok) ? "PASS" : "FAIL", label);
+        return ok;
+    }
 
     if (saturated)
     {
@@ -805,6 +1055,12 @@ int main(int argc, char **argv)
     bool saturated = test_case("blocked Wait with all user signals allocated", 0, true, true);
     bool nested = test_nested_delay();
     bool ok = vbl && wait && cia && saturated && nested;
+    for (auto mode : {TimerCase::single, TimerCase::shared, TimerCase::abort,
+                      TimerCase::ignored, TimerCase::foreign})
+    {
+        ok &= test_case("timer WaitIO", 3, true, true, ArmInWait::none, mode);
+        ok &= test_case("timer DoIO", 3, true, true, ArmInWait::none, mode, true);
+    }
     if (argc == 2 && !strcmp(argv[1], "child-irq"))
         return ok ? 0 : 1;
     return test_wait_arm() && ok ? 0 : 1;

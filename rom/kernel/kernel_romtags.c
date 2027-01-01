@@ -253,7 +253,7 @@ static VOID krnScanResidents(UWORD *ranges[], struct RomScanData *scanData, RESS
             res = (struct Resident *)ptr;
 
             /* Is there a Resident module? */
-            if (res->rt_MatchWord == RTC_MATCHWORD && res->rt_MatchTag == res)
+            if (*ptr == RTC_MATCHWORD && krnReadMatchTag(ptr) == res)
             {
                 if (!param)
                     scanCallback(res, scanData, &ptr);

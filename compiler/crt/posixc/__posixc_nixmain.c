@@ -16,6 +16,7 @@
 #include <proto/dos.h>
 #include <exec/lists.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <aros/startup.h>
 
 #include <setjmp.h>
@@ -104,6 +105,17 @@ int __posixc_nixmain(int (*main)(int argc, char *argv[]), int argc, char *argv[]
 
     /* Trigger *nix path handling on.  */
     PosixCBase->doupath = 1;
+
+    /* The command line is also in the buffer of the input handle, where
+       ReadArgs() takes it from. A *nix program gets it in argv and reads
+       its input as a file: the handle must not go on counting the command
+       line as file data that was read ahead. */
+    {
+        struct FileHandle *fh = BADDR(Input());
+
+        if (fh && fh->fh_Pos < fh->fh_End)
+            fh->fh_Pos = fh->fh_End = 0;
+    }
 
     /* argv[0] usually contains the name of the program, possibly with the full
        path to it. Here we translate that path, which is an AmigaDOS-style path,

@@ -1078,7 +1078,7 @@ OFF|ExecBase|Elapsed|290|2|Elapsed|
 OFF|ExecBase|SysFlags|292|2|SysFlags|
 OFF|ExecBase|IDNestCnt|294|1|IDNestCnt|
 OFF|ExecBase|TDNestCnt|295|1|TDNestCnt|
-OFF|ExecBase|AttnFlags|296|2|AttnFlags|
+OFF|ExecBase|AttnFlags|296|2|
 OFF|ExecBase|AttnResched|298|2|AttnResched|
 OFF|ExecBase|ResModules|300|4|ResModules|
 OFF|ExecBase|TaskTrapCode|304|4|

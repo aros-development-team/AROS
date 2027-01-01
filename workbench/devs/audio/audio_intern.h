@@ -1,5 +1,5 @@
 /*
-     Copyright 2010-2020, The AROS Development Team. All rights reserved.
+     Copyright 2010-2026, The AROS Development Team. All rights reserved.
  */
 
 /*
@@ -32,6 +32,8 @@ struct audiobase
 {
     struct Device Dev;
     UWORD DevState;
+    ULONG OpenCount;
+    BOOL Expunging;
 };
 
 //////////////////////////////////////////////////////////////////////////////
@@ -40,7 +42,6 @@ struct audiobase
 
 // names etc..
 
-#define STOLEN_SIG SIGBREAKF_CTRL_C		// The stoolen signal... 
 #define	PROCESS_STACK	160000
 
 #define  OKEY        1
@@ -84,23 +85,33 @@ struct EmaSys
 {
     ELIST *es_tasklist; // The task list to intercept them at each BeginIO.
     struct SignalSemaphore es_devsem; // the semaphore used by the device.
+    struct SignalSemaphore es_submitsem;
+    BOOL es_accepting;
 };
 typedef struct EmaSys ESYS;
 
 extern ESYS emasys0;
 extern ESYS *emasys;
 
+struct AudioAck
+{
+    struct Task *task;
+    BYTE signal;
+    BOOL done;
+};
+
 struct TaskSys
 {
-    struct Task *ts_slavetask;
-    struct IOAudio *ts_initio; // The IOAudio used to init the slave process.
-    struct Task *ts_opentask; // The task which activate the slave process.
-    struct Task *ts_calltask; // The task which is calling some commands as CMD_FLUSH.
+    IPTR ts_workeraddr; /* Identity only. Exec can free the Task before the closer wakes. */
+    struct AudioAck ts_start;
 };
 typedef struct TaskSys TSYS;
 
 extern TSYS ematsys0;
-extern TSYS *ematsys;
+
+void InitAudioAck(struct AudioAck *ack);
+void WaitAudioAck(struct AudioAck *ack);
+void SignalAudioAck(struct AudioAck *ack);
 
 // Some extra commands.
 #define		CMD_ABORTIO		1000			// This is my cmd for ioaborting.
@@ -115,11 +126,11 @@ BOOL InitESYS( VOID);
 VOID FreeESYS( VOID);
 
 // Init and end slave process routines.
-BOOL InitSLAVE(struct IOAudio *ioaudio);
-VOID FreeSLAVE(struct IOAudio *ioaudio);
+BOOL InitSLAVE(void);
+VOID FreeSLAVE(void);
 
 // The main slave process.
-VOID TaskBody( VOID);
+LONG TaskBody(void);
 
 // Protos for the ESYSTEM
 ENODE *enode_AllocNode(unsigned long int nodesize, unsigned long int name);
@@ -140,80 +151,75 @@ ENODE *enode_GetTailNode(ELIST *thelist);
 ENODE *enode_GetNextNode(ELIST *thelist, ENODE *thenode);
 ENODE *enode_GetPrecNode(ELIST *thelist, ENODE *thenode);
 
-// This the structure which represent an audio unit.
+#define AUDIO_MIX_RATE 44100
+#define AUDIO_US_PER_SEC 1000000UL
+#define AUDIO_CHUNK_US 25000UL
+#define AUDIO_JOIN_US 2000UL
+#define AUDIO_PIPELINE_US 40000UL
+#define AUDIO_PRIMER_US (AUDIO_PIPELINE_US + AUDIO_CHUNK_US)
+#define AUDIO_FRAMES(us) (((us) * AUDIO_MIX_RATE + AUDIO_US_PER_SEC - 1) / AUDIO_US_PER_SEC)
+#define AUDIO_MIX_FRAMES AUDIO_FRAMES(AUDIO_CHUNK_US)
+#define AUDIO_JOIN_FRAMES AUDIO_FRAMES(AUDIO_JOIN_US)
+#define AUDIO_PRIMER_FRAMES AUDIO_FRAMES(AUDIO_PRIMER_US)
+#define AUDIO_RING_CHUNKS 4
+#define AUDIO_RING_FRAMES (AUDIO_RING_CHUNKS * AUDIO_MIX_FRAMES)
+#define AUDIO_CLOSE_US (AUDIO_PRIMER_US + (AUDIO_RING_CHUNKS + 1) * AUDIO_CHUNK_US)
+#define AUDIO_ABORT_RETRY_US 1000UL
+#define AUDIO_CLOCK_SCALE 1000000000ULL
+#define AUDIO_RATE_MILLIHZ (AUDIO_MIX_RATE * 1000UL)
+#define AUDIO_CLOCK_CHUNKS 32
+
 struct emaunit
 {
-    struct AHIRequest eu_ahireq; // An ahi request ready to be used.
-    struct MsgPort *eu_port; // My port.
-    WORD eu_allockey; // The allok key for this unit.
-    BYTE eu_pri; // The priority for this unit.
-    UBYTE eu_id; // Number of port, from 0 to 3.
-    UBYTE eu_status; // The state.
-    ULONG eu_freq; // used by ahi the freq.
-    ULONG eu_volume; // used by ahi the volume.
-    ULONG eu_len; // used by ahi as the lenght.
-    UBYTE *eu_data; // used as data by ahi.
-    UWORD eu_cycles; // The cycles.
-    UWORD eu_savecycles; // The cycles (save value).
-    UWORD eu_actcycles; // The cycles (actual value).
-    ULONG eu_repfreq; // used by ahi the freq when infinite loop.
-    ULONG eu_repvolume; // used by ahi the volume when infinite loop.
-    UBYTE eu_cycleflags; // Controls scheduled for the active write.
+    WORD eu_allockey;
+    BYTE eu_pri;
+    UBYTE eu_id, eu_status;
+    ULONG eu_clock;
+    const UBYTE *eu_data;
+    ULONG eu_datalen, eu_len;
+    ULONG eu_index, eu_fraction, eu_step;
+    UWORD eu_volume, eu_cycles;
+    UBYTE eu_cycleflags;
     UWORD eu_nextperiod, eu_nextvolume;
-    ULONG eu_offset; // Byte offset in the cycle of the next AHI segment.
-    ULONG eu_replen; // used by ahi as the lenght when infinite loop.
-    UBYTE *eu_repdata; // used as data by ahi when infinite loop.
-    ULONG eu_clock; // The clock costant.
-    struct IOAudio *eu_audioio; // The audioio which is the pre-cache.
-    struct IOAudio *eu_usingme; // The one which is effectively running on unit.
-    struct List eu_writewaitlist; // The list with all the IOAudio under writing (both precached or effective).
-    struct List eu_waitcyclelist; // The list with all the IOAudio under waitcycle command.
-    struct AHIRequest eu_ahilink; // The second AHI request, linked to the first.
-    ULONG eu_segstart[2], eu_segend[2]; // Cycle byte range sent with each request.
-    UBYTE eu_seghead; // The request playing: 0 eu_ahireq, 1 eu_ahilink.
-    UBYTE eu_segments; // The requests in flight, at most two.
+    struct IOAudio *eu_usingme;
+    struct List eu_writewaitlist, eu_waitcyclelist;
+    BOOL eu_join;
+    UQUAD eu_end;
+    WORD eu_mix[AUDIO_RING_FRAMES];
 };
 typedef struct emaunit EUNIT;
 
-// This is a general structure for the task with all the necessary to go.
 struct etask
 {
-    ENODE et_node; // The node of this structure.
-    WORD et_key; // The actual key.
-    struct List et_locklist; // Pending channel lock notifications.
-    UBYTE et_heldlocks; // Locks retained after their requests have replied.
-    UBYTE et_unitmask; // A bit 1 is a unit under use.
-    struct List et_allocatelist; // The list with the IOAudio waitng for allocate.
-    UWORD et_allocated; // This is the counter of the one in allocatelist.
-    struct GfxBase *et_gfxbase; // Graph library base.
-    ULONG et_clock; // Clock costant for PAL or NTSC
-    struct MsgPort *et_portunit0; // Channel 0.
-    struct MsgPort *et_portunit1; // Channel 1.
-    struct MsgPort *et_portunit2; // Channel 2.
-    struct MsgPort *et_portunit3; // Channel 3.
-    struct MsgPort *et_portunits; // All channels.
-    struct IOAudio *et_heldcmd; // A command taken from et_portunits that the main loop handles next.
-    struct MsgPort *et_portahi; // Used to communicate with ahi.device.
-    struct AHIRequest *et_openahireq; // Used to open the device and to get the device's data.
-    EUNIT *et_units[4]; // The units.
-    struct MsgPort *et_ports[4]; // Here copied the unit msgport form 0 to 3.
-    struct Task *et_slavetask; // Here the pointer to the slave process.
+    UWORD et_key;
+    struct List et_locklist, et_allocatelist, et_writeacks;
+    UBYTE et_heldlocks, et_unitmask;
+    UWORD et_allocated;
+    struct GfxBase *et_gfxbase;
+    struct MsgPort *et_portunits, *et_portahi, *et_porttimer;
+    struct AHIRequest *et_openahireq;
+    struct timerequest *et_timer;
+    struct Device *et_timerbase;
+    EUNIT et_units[4];
+
+    /* The ingress semaphore protects the clock anchor and inbox together. */
+    UQUAD et_clock_time, et_clock_frame;
+    ULONG et_clock_frac, et_clock_rate;
+
+    /* Only the worker accesses the renderer, output slots and alarm. */
+    UQUAD et_frame, et_pack, et_tail;
+    BOOL et_stream, et_prime, et_fault_pending;
+    BYTE et_fault;
+    struct AHIRequest et_ahi[2];
+    LONG et_output[2][AUDIO_PRIMER_FRAMES][2];
+    UQUAD et_slot_end[2];
+    UBYTE et_pending, et_last;
+    UQUAD et_rate_time, et_rate_frame, et_rate_last;
+    UQUAD et_alarm;
 };
 typedef struct etask ETASK;
 
-EUNIT *init_EUnit(ETASK *estruct, UBYTE channel, struct MsgPort *myport);
-VOID free_EUnit(ETASK *estruct, EUNIT *unit);
-
-extern ETASK *global_eta; // For now this is used by the device to find the etask structure.
-
-
-// Protos of commands which are called form the slave process.
-VOID _CMD_WRITE(struct IOAudio *audioio, ETASK *eta, EUNIT *unit);
-VOID _CMD_UPDATE(struct IOAudio *audioio, ETASK *eta);
-VOID _CMD_CLEAR(struct IOAudio *audioio, ETASK *eta);
-VOID _ADCMD_FREE(struct IOAudio *audioio, ETASK *eta);
-
-VOID _CMD_CLOSE(struct IOAudio *audioio, ETASK *eta);
+extern ETASK *global_eta;
 
 // Protos of commands called by the device.
 VOID audio_ALLOCATE(struct IOAudio *audioio);
@@ -232,12 +238,8 @@ VOID audio_FLUSH(struct IOAudio *audioio);
 VOID audio_RESET(struct IOAudio *audioio);
 VOID audio_START(struct IOAudio *audioio);
 
-VOID audio_ABORTIO(struct IOAudio *audioio, ETASK *eta);
-VOID audio_CLOSE(struct IOAudio *audioio, ETASK *eta);
-
-// Protos of some utils.
-VOID ReplyWaitCycles(EUNIT *unit, ETASK *eta);
-VOID FlushUnit(EUNIT *unit);
-VOID ResetUnit(EUNIT *unit);
+LONG audio_ABORTIO(struct IOAudio *audioio);
+VOID audio_CLOSE(void);
+void audio_CloseChannels(struct IOAudio *audioio);
 
 #endif /* LIBDATA_H */

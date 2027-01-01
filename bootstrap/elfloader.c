@@ -163,6 +163,8 @@ static int relocate(struct elfheader *eh, struct sheader *sh, long shrel_idx, el
                 }
 
                 s = SysBase_ptr;
+            } else if (ELF_ST_BIND(sym->info) == STB_WEAK) {
+                s = 0;
             } else {
                 kprintf("[ELF Loader] Undefined symbol '%s'\n", name);
                 return 0;

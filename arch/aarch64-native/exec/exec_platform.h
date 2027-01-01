@@ -159,12 +159,23 @@ struct Exec_PlatformData
         asm volatile("mrs %0, tpidr_el1":"=r"(__tls)); \
         AROS_ATOMIC_DEC(__tls->IDNestCnt); \
     } while(0)
+#if defined(__AROSEXEC_SMP__)
+/* Masked: a task moved to another CPU between reading TPIDR_EL1 and the
+ * increment would block the CPU it left. */
+#define TDNESTCOUNT_INC \
+    do { \
+        unsigned int __prev = EXEC_IRQFIQ_DISABLE(); \
+        EXEC_BLOCK_DISPATCH_INC; \
+        EXEC_IRQFIQ_RESTORE(__prev); \
+    } while(0)
+#else
 #define TDNESTCOUNT_INC \
     do { \
         tls_t *__tls; \
         asm volatile("mrs %0, tpidr_el1":"=r"(__tls)); \
         AROS_ATOMIC_INC(__tls->TDNestCnt); \
     } while(0)
+#endif
 #define TDNESTCOUNT_DEC \
     do { \
         tls_t *__tls; \

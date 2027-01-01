@@ -24,21 +24,29 @@ def prepare(root, output):
     for path, names in (
         (native / 'utility/tagitem.h', r'TAG_(DONE|IGNORE|MORE|SKIP|USER)'),
         (native / 'exec/memory.h', r'MEMF_(ANY|CLEAR)|MEMB_CLEAR'),
-        (native / 'intuition/intuition.h', r'WA_\w+'),
+        (native / 'exec/nodes.h', r'NT_MSGPORT'),
+        (native / 'intuition/intuition.h', r'WA_\w+|IDCMP_\w+'),
         (native / 'intuition/screens.h', r'SA_\w+|CUSTOMSCREEN|CUSTOMBITMAP'),
         (native / 'graphics/layers.h', r'LAYERS_(NO)?BACKFILL'),
         (native / 'graphics/gfx.h', r'BMA_DEPTH'),
         (native / 'graphics/modeid.h', r'INVALID_ID'),
         (native / 'graphics/text.h', r'FS_NORMAL|FP[BF]_(ROMFONT|DESIGNED)'),
         (emu / 'm68kemu_offsets.h', r'M68K_(NW|NS|SCR)_\w+|M68K_SIZEOF_(NEWSCREEN|SCREEN|RASTPORT)'),
-        (emu / 'm68kemu_intern.h', r'M68KEMU_HANDLE_BASE'),
-        (emu / 'm68kemu_shadow.h', r'M68K_SHADOW_SCREEN'),
+        (emu / 'm68kemu_offsets.h', r'M68K_(WIN|LAYER)_\w+|M68K_RP_LAYER|'
+                                    r'M68K_SIZEOF_(WINDOW_SHADOW|LAYER_SHADOW|MSGPORT)'),
+        (emu / 'm68kemu_intern.h', r'M68KEMU_(HANDLE_BASE|MAX_SHADOWS|MAX_GROWN)'),
+        (emu / 'm68kemu_shadow.h', r'M68K_SHADOW_(SCREEN|WINDOW|LAYER)'),
     ):
         for line in path.read_text(encoding='latin-1').splitlines():
             if re.match(r'^[ \t]*#define[ \t]+(?:' + names + r')\b', line):
                 # Only the definition belongs in the fixture, including when
                 # its trailing comment continues to the next line.
                 defines.append(line.split('/*', 1)[0].strip())
+    offsets = (emu / 'm68k_offsets.txt').read_text()
+    for kind, field in (('Window', 'UserData'), ('Window', 'MinWidth'), ('Window', 'XOffset'),
+                        ('Window', 'MoreFlags'), ('MsgPort', 'mp_SigBit')):
+        offset = re.search(rf'^OFF\|{kind}\|{field}\|(\d+)\|', offsets, re.M)[1]
+        defines.append(f'#define {kind}_{field} {offset}')
     (output / 'backfill_constants.inc').write_text('\n'.join(defines) + '\n')
 
     accessors = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed',
@@ -51,11 +59,10 @@ def prepare(root, output):
              for name in ('item_ok', 'next_item', 'm68k_next_tag')]
     parts.append(re.search(r'^struct screen_req\b[^}]*\};', source, re.M)[0] + '\n')
     parts.extend(extract_function(thunks, name) for name in (
-        'newwindow_tags', 'window_tags_from_m68k', 'newscreen_in'))
-    screen = extract_function(thunks, 'open_screen')
-    if 'tag_find(' in screen:
-        parts.append(extract_function(thunks, 'tag_find'))
-    parts.append(screen)
+        'shadow_register', 'shadow_lookup', 'shadow_remove', 'grow_of',
+        'newwindow_tags', 'window_tags_from_m68k', 'window_userport_in',
+        'window_userport_sync', 'setup_window_shadow', 'm68k_window_shadow',
+        'newscreen_in', 'open_screen'))
 
     # The library installs this manual table. Dispatch checks it before
     # generated entries and returns on a match.
@@ -67,7 +74,7 @@ def prepare(root, output):
     table = source.split('m68kemu_thunks_intuition_manual[] = {', 1)[1].split('};', 1)[0]
     entries = dict(re.findall(r'\{\s*(\d+)\s*,\s*(\w+)\s*\}', table))
     for offset, api in (('606', 'OpenWindowTagList'), ('612', 'OpenScreenTagList'),
-                        ('198', 'OpenScreen')):
+                        ('198', 'OpenScreen'), ('150', 'ModifyIDCMP')):
         name = entries[offset]
         parts.append(extract_function(thunks, name))
         parts.append(f'#define CALL_{api} {name}\n')

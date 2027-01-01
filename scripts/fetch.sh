@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 
 # Copyright @ 2004-2026, The AROS Development Team. All rights reserved.
 # $Id$
@@ -122,10 +122,10 @@ fetch_github()
 curl_ftp()
 {
     local curlsrc="$1" curloutput="$2"
-    local curlextraflags
+    local curlextraflags=""
     local ret=true
 
-    for (( ; ; ))
+    while :
     do
         if !  eval "curl -f --retry 3 --retry-connrefused $curlextraflags --speed-limit 1 --speed-time 15 -C - \"$curlsrc\" -o $curloutput"; then
             if test "$ret" = false; then
@@ -235,14 +235,18 @@ curl_http() {
 # the magic bytes of the format its name claims.
 valid_archive()
 {
-    local path="$1" name="$2" magic
+    local path="$1" name="$2" magic="" magic_want=""
     magic=$(od -An -tx1 -N6 "$path" 2>/dev/null | tr -d ' \n')
     case "$name" in
-        *.tar.gz | *.tgz | *.crate) [ "${magic:0:4}" = "1f8b" ] ;;
-        *.tar.bz2)                  [ "${magic:0:6}" = "425a68" ] ;;
-        *.tar.xz)                   [ "$magic" = "fd377a585a00" ] ;;
-        *.zip)                      [ "${magic:0:8}" = "504b0304" ] ;;
-        *)                          true ;;
+        *.tar.gz | *.tgz | *.crate) magic_want="1f8b" ;;
+        *.tar.bz2)                  magic_want="425a68" ;;
+        *.tar.xz)                   magic_want="fd377a585a00" ;;
+        *.zip)                      magic_want="504b0304" ;;
+        *)                          return 0 ;;
+    esac
+    case "$magic" in
+        "$magic_want"*) true ;;
+        *)              false ;;
     esac
 }
 
@@ -250,7 +254,7 @@ fetch()
 {
     local origin="$1" file="$2" destination="$3"
     
-    local protocol
+    local protocol=""
 
     if echo "$origin" | grep ":" >/dev/null; then
         protocol=$(echo "$origin" | cut -d':' -f1)
@@ -258,7 +262,7 @@ fetch()
 
     local ret=true
     
-    trap 'rm -f "$destination/$file".tmp; exit' SIGINT SIGKILL SIGTERM
+    trap 'rm -f "$destination/$file".tmp; exit' INT TERM
 
     case $protocol in
         https| http)
@@ -284,27 +288,27 @@ fetch()
             rm -f "$destination/$file.tmp"
             ;;
         archives)
-            if ! fetch_archives "${origin:${#protocol}+3}" "$file" "$destination"; then
+            if ! fetch_archives "${origin#*://}" "$file" "$destination"; then
                 ret=false
             fi
             ;;
         gnu)
-            if ! fetch_gnu "${origin:${#protocol}+3}" "$file" "$destination"; then
+            if ! fetch_gnu "${origin#*://}" "$file" "$destination"; then
                 ret=false
             fi
             ;;
         sf | sourceforge)
-            if ! fetch_sf "${origin:${#protocol}+3}" "$file" "$destination"; then
+            if ! fetch_sf "${origin#*://}" "$file" "$destination"; then
                 ret=false
             fi
             ;;
         github)
-            if ! fetch_github "${origin:${#protocol}+3}" "$file" "$destination"; then
+            if ! fetch_github "${origin#*://}" "$file" "$destination"; then
                 ret=false
             fi
             ;;
         cache)
-            if ! fetch_ghcache "${origin:${#protocol}+3}" "$file" "$destination"; then
+            if ! fetch_ghcache "${origin#*://}" "$file" "$destination"; then
                 ret=false
             fi
             ;;
@@ -321,7 +325,7 @@ fetch()
 	    ;;
     esac
     
-    trap SIGINT SIGKILL SIGTERM
+    trap - TERM
     
     $ret
 }
@@ -435,9 +439,9 @@ do_patch()
     local old_PWD="$PWD"
     cd "$location"
     
-    local patch=$(echo "$patch_spec": | cut -d: -f1)
-    local subdir=$(echo "$patch_spec": | cut -d: -f2)
-    local patch_opt=$(echo "$patch_spec": | cut -d: -f3 | sed -e "s/,/ /g")
+    local patch="$(echo "$patch_spec": | cut -d: -f1)"
+    local subdir="$(echo "$patch_spec": | cut -d: -f2)"
+    local patch_opt="$(echo "$patch_spec": | cut -d: -f3 | sed -e "s/,/ /g")"
     local patch_cmd="patch -Z -E $patch_opt < $BASE/$patch"
         
     cd "${subdir:-.}"  2> /dev/null;
@@ -457,7 +461,7 @@ patch_cached()
 {
     local location="$1" patch="$2";
     
-    local patchname=$(echo "$patch" | cut -d: -f1)
+    local patchname="$(echo "$patch" | cut -d: -f1)"
     
     if test "x$patchname" != "x"; then
         if ! test -f "$BASE/.${patchname}.applied";  then
@@ -471,56 +475,159 @@ patch_cached()
     fi
 }
 
+# Identify the PID space this script runs in: on Linux, the boot ID of the
+# running kernel plus the PID namespace. A host name does not identify one:
+# containers, WSL distributions and separate MSYS2 or Cygwin installations on
+# one PC share it, and two hosts can have the same name. Where the PID space
+# cannot be identified nothing is printed, and a lock is never judged stale.
+fetchlock_pidspace()
+{
+    local boot="" ns=""
+    test "$(uname -s 2>/dev/null)" = "Linux" || return 0
+    boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    ns="$(readlink /proc/self/ns/pid 2>/dev/null)"
+    if test -n "$boot" && test -n "$ns"; then
+        echo "$boot $ns"
+    fi
+}
+
+# True only if the system reports that no process with PID $1 exists. Signal 0
+# reaches the kernel's own check, which does not depend on what ps or /proc
+# show: a live process of another user gives "Operation not permitted", only a
+# missing one gives "No such process". Any other answer counts as alive.
+fetchlock_pid_dead()
+{
+    local answer=""
+    answer="$(LC_ALL=C; export LC_ALL; kill -0 "$1" 2>&1)" && return 1
+    case "$answer" in
+        *"No such process"*|*"no such process"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Remove the lockfile only if it still holds $2 (a dead PID, or the invalid
+# content of a corrupt lockfile), and say so with message $3. Reclaiming is
+# serialised by a mkdir mutex: no new lock can be created while the lockfile
+# exists, and only a reclaimer under the mutex removes a lockfile it does not
+# own, so the content checked under the mutex stays the same until the rm.
+# Nothing proves that the owner of a mutex is gone, so a mutex left by a fetch
+# killed at this very point is reported and waited on, not removed.
+fetchlock_reclaim()
+{
+    local lockfile="$1" expected="$2" message="$3" mutex="$1.reclaim" got=""
+    if ! mkdir "$mutex" 2>/dev/null; then
+        sleep 1
+        return 1
+    fi
+    if got="$(2>/dev/null tr -d '\0' < "$lockfile")" && test "$got" = "$expected"; then
+        echo "$message"
+        rm -f "${lockfile}.host"
+        rm -f "$lockfile"
+    fi
+    rmdir "$mutex" 2>/dev/null
+    return 0
+}
+
 fetchlock()
 {
     local location="$1" archive="$2" localbuild="$3" ;
-    local notified=0;
+    local notified=0 corrupt=0 busy=0 got=0 pid="" owner="" pidspace="";
+    local lockfile="${location}/${archive}.fetch"
 
-    for (( ; ; ))
+    mkdir -p "$location" 2>/dev/null
+    pidspace="$(fetchlock_pidspace)"
+
+    while :
     do
-        if ! test -f "$location"; then
-            local lockfile="${location}/${archive}.fetch"
-            if ! test -f "$lockfile"; then
-                trap "fetchunlock $location $archive" INT
-                echo "$$" > "$lockfile"
-                break
-            else
-                local pid=$(tr -d '\0' < "$lockfile")
-                case "$pid" in
-                    ""|*[!0-9]*)
-                        # No valid PID recorded (empty or corrupt lockfile):
-                        # waiting on it can never succeed, so reclaim the lock.
-                        echo "fetch.sh: removing corrupt lockfile (no valid PID): $lockfile"
-                        fetchunlock "$location" "$archive"
-                        continue
-                        ;;
-                esac
-                if [ -n "$localbuild" ]; then
-                    if ! kill -0 "$pid" 2>/dev/null; then
-                        echo "fetch.sh: removing stale lockfile (no process with PID: $pid)"
-                        fetchunlock "$location" "$archive"
-                        continue
-                    fi
-                fi
-
-                if test "$notified" -ne 1; then
-                    echo "fetch.sh: waiting for process with PID: $pid to finish downloading..."
-                    notified=1
-                fi
-                sleep 1
-            fi
-        else
+        # Create the lock atomically, already holding the PID: write a
+        # private file, then hard-link it to the lockfile name, which fails
+        # if the lockfile exists. The lockfile holds only the PID, as older
+        # versions of this script expect.
+        got=0
+        if ! ( echo "$$" > "${lockfile}.$$" ) 2>/dev/null; then
+            # The directory is not writable, so nothing can be locked.
+            rm -f "${lockfile}.$$"
             break
         fi
+        ln "${lockfile}.$$" "$lockfile" 2>/dev/null && got=1
+        rm -f "${lockfile}.$$"
+        if test "$got" -eq 0 && ! test -e "$lockfile"; then
+            # No lock, yet the link failed: a filesystem without hard links.
+            # Fall back to an exclusive create (noclobber).
+            ( set -C; echo "$$" > "$lockfile" ) 2>/dev/null && got=1
+        fi
+        if test "$got" -eq 1; then
+            trap "fetchunlock $location $archive" INT
+            # Record which PID space holds the lock, so that a later fetch
+            # in the same PID space can tell a lock left by a killed fetch.
+            if test -n "$pidspace"; then
+                echo "$$ $pidspace" > "${lockfile}.host"
+            fi
+            break
+        fi
+
+        if ! pid="$(2>/dev/null tr -d '\0' < "$lockfile")"; then
+            # Released in the meantime, or not readable by this user. Either
+            # way it says nothing about its owner.
+            if test -e "$lockfile" && test "$notified" -ne 1; then
+                echo "fetch.sh: waiting for a lockfile that cannot be read: $lockfile"
+                notified=1
+            fi
+            sleep 1
+            continue
+        fi
+        case "$pid" in
+            ""|*[!0-9]*)
+                # No valid PID: an older fetch.sh may be between creating
+                # its lockfile and writing it, so reclaim only if it is
+                # still invalid a second later.
+                if test "$corrupt" -eq 1; then
+                    fetchlock_reclaim "$lockfile" "$pid" \
+                        "fetch.sh: removing corrupt lockfile (no valid PID): $lockfile"
+                    corrupt=0
+                    continue
+                fi
+                corrupt=1
+                sleep 1
+                continue
+                ;;
+        esac
+        corrupt=0
+
+        # A PID can only be checked in the PID space that wrote it.
+        owner="$(2>/dev/null tr -d '\0' < "${lockfile}.host")"
+        if test -n "$localbuild" || { test -n "$pidspace" && test "$owner" = "$pid $pidspace"; }; then
+            if fetchlock_pid_dead "$pid"; then
+                if fetchlock_reclaim "$lockfile" "$pid" \
+                    "fetch.sh: removing stale lockfile (no process with PID: $pid)"; then
+                    busy=0
+                else
+                    busy=$((busy + 1))
+                    if test "$busy" -eq 10; then
+                        echo "fetch.sh: waiting for another fetch to remove a stale lockfile; if none is running, remove $lockfile.reclaim"
+                    fi
+                fi
+                continue
+            fi
+        fi
+
+        if test "$notified" -ne 1; then
+            echo "fetch.sh: waiting for process with PID: $pid to finish downloading..."
+            notified=1
+        fi
+        sleep 1
     done
 }
 
+# Release our own lock: never remove one held by another fetch.
 fetchunlock()
 {
     local location="$1" archive="$2";
+    local lockfile="${location}/${archive}.fetch"
 
-    if test -f "${location}/${archive}.fetch"; then
-        rm -f "${location}/${archive}.fetch"
+    if test "$(2>/dev/null tr -d '\0' < "$lockfile")" = "$$"; then
+        rm -f "${lockfile}.host"
+        rm -f "$lockfile"
     fi
 }
 
@@ -534,10 +641,12 @@ while test "x$1" != "x"; do
                 usage "$0"
             fi
             # If $2 is non-empty and starts with '-', treat as missing
-            if test "x${2}" != "x" && test "x${2:0:1}" = "x-"; then
-                echo "Option $1 requires an argument."
-                usage "$0"
-            fi
+            case "$2" in
+                -*)
+                    echo "Option $1 requires an argument."
+                    usage "$0"
+                    ;;
+            esac
             case "$1" in
                 -ao) archive_origins="$2";;
                 -a)  archive="$2";;
@@ -567,9 +676,9 @@ BASE=${newbase:-${destination}}
 patches_origins=${patches_origins:-.}
 
 # Ensure LOCATION, destination, and BASE are absolute paths.
-[[ "$LOCATION" != /* ]] && LOCATION="$PWD/$LOCATION"
-[[ "$destination" != /* ]] && destination="$PWD/$destination"
-[[ "$BASE" != /* ]] && BASE="$PWD/$BASE"
+case "$LOCATION" in /*) ;; *) LOCATION="$PWD/$LOCATION" ;; esac
+case "$destination" in /*) ;; *) destination="$PWD/$destination" ;; esac
+case "$BASE" in /*) ;; *) BASE="$PWD/$BASE" ;; esac
 
 fetchlockfile="$archive"
 fetchlock "$LOCATION" "$fetchlockfile"

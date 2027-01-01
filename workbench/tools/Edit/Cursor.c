@@ -458,6 +458,7 @@ void split_curline( Project p )
 		}
 		/* Go down one line */
 		curs_down(p);
+		draw_line_numbers(p, gui.topcurs, gui.nbline);
 	}	else ThrowError(Wnd, ErrMsg(ERR_NOMEM));
 }
 
@@ -614,8 +615,10 @@ void del(Project p, BYTE word)
 /*** Move the cursor according to mouse click ***/
 void click(Project p, WORD x, WORD y, BYTE update)
 {
-	WORD xp = (x-gui.left) / XSIZE,
-	     yp = (y-gui.top) / YSIZE;
+	WORD xp, yp;
+	if(x < gui.left) x = gui.left;
+	xp = (x-gui.left) / XSIZE;
+	yp = (y-gui.top) / YSIZE;
 	LINE *ln;
 
 	if(!p->ccp.select) inv_curs(p, FALSE);

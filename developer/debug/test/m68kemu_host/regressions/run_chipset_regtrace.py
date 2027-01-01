@@ -27,7 +27,7 @@ def run(args, output):
     if len(definitions) != 2:
         raise ValueError('Could not extract both CPU return sentinel definitions')
     (output / 'regtrace_methods.inc').write_text('\n'.join(definitions) + '\n' + device_methods(
-        moira, 'customRead16 customWrite16 read8 read16 write8 write16'
+        moira, 'taskRemoved customRead16 customWrite16 read8 read16 write8 write16'
         + input_guards(moira.read_text())))
     (output / 'regtrace_engine.inc').write_text(sections(
         moira, 'M68KEmu_EngineRead M68KEmu_EngineWrite'))

@@ -5,12 +5,15 @@
  *
  * ----------------------------------------------------------------------
  * This code is (C) Copyright 1993,1994 by Frank Munkert.
- *              (C) Copyright 2002-2026 The AROS Development Team
+ *              (C) Copyright 2002-2027 The AROS Development Team
  * All rights reserved.
  * This software may be freely distributed and redistributed for
  * non-commercial purposes, provided this notice is included.
  * ----------------------------------------------------------------------
  * History:
+ *
+ * 31-Dec-26         ACTION_READ_LINK fails for an object that is no link, and
+ *                   returns -2 if the target does not fit the buffer.
  *
  * 08-Oct-26         Allow update-open of existing files on read-only CDs;
  *                   report rejected writes with the DOS failure value.
@@ -155,6 +158,7 @@
 #include "charset.h"
 #include "prefs.h"
 #include "aros_stuff.h"
+#include "clib_stuff.h"
 
 #ifndef ID_CDFS_DISK
 #define ID_CDFS_DISK 0x43444653
@@ -416,11 +420,12 @@ ULONG signals;
     return 0;
 }
 
-/* Byte counts and seek positions use -1 for failure, not DOSFALSE. */
+/* Byte counts, seek positions and the length of a link target use -1 for
+   failure, not DOSFALSE. */
 static SIPTR packet_error_result(LONG type)
 {
     return (type == ACTION_READ || type == ACTION_WRITE ||
-        type == ACTION_SEEK) ? -1 : DOSFALSE;
+        type == ACTION_SEEK || type == ACTION_READ_LINK) ? -1 : DOSFALSE;
 }
 
 LONG handlemessage(struct CDVDBase *global, ULONG signals) {
@@ -1036,7 +1041,6 @@ openbreak:
                         t_ulong maxlength = packet->dp_Arg4;
                         int offs;
                         char buf[256];
-                        int res;
 
                         if (parentdir->volume != global->g_volume)
                         {
@@ -1049,27 +1053,29 @@ openbreak:
                         obj = Open_Object (parentdir, (char *) packet->dp_Arg2 + offs);
                         if (obj)
                         {
-                                int vlen;
-                                res = Get_Link_Name (obj, buf, sizeof (buf));
-                                vlen = strlen (global->g_vol_name+1) + 1;
-                                if (
-                                                res == 0 ||
-                                                        strlen (buf) + vlen
-                                                >=
-                                                        maxlength
-                                        )
-                                        strncpy (outbuf, "illegal_link", maxlength - 1);
+                                if (!obj->symlink_f)
+                                        error = ERROR_OBJECT_WRONG_TYPE;
+                                else if (!Get_Link_Name (obj, buf, sizeof (buf)))
+                                        error = ERROR_INVALID_COMPONENT_NAME;
                                 else
                                 {
-                                        if (buf[0] == ':')
-                                                CopyMem (global->g_vol_name+1, outbuf, vlen);
+                                        /* a target on this volume starts with the volume name */
+                                        t_ulong vlen = buf[0] == ':' ? StrLen (global->g_vol_name+1) : 0;
+                                        t_ulong len = StrLen (buf);
+
+                                        if (vlen + len >= maxlength)
+                                        {
+                                                packet->dp_Res1 = -2;
+                                                packet->dp_Res2 = ERROR_BUFFER_OVERFLOW;
+                                        }
                                         else
-                                                outbuf[0] = 0;
-                                        strcat (outbuf, buf);
+                                        {
+                                                CopyMem (global->g_vol_name+1, outbuf, vlen);
+                                                CopyMem (buf, outbuf + vlen, len + 1);
+                                                packet->dp_Res1 = vlen + len;
+                                        }
                                 }
-                                outbuf[maxlength - 1] = 0;
                                 Close_Object (obj);
-                                packet->dp_Res1 = strlen (outbuf);
                         }
                         else
                         {

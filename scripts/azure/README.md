@@ -34,7 +34,10 @@ templates/
   steps-toolchain.yml            Toolchain stage body (cache-aware)
   steps-core.yml                 Core stage body (core + distfiles + unittests)
   steps-unittests.yml            hosted CUnit testing (used by Core)
-  steps-contrib.yml              Contrib stage body (self-contained)
+  steps-contrib.yml              Contrib stage, build job body (one part of
+                                 contrib, self-contained)
+  steps-contrib-package.yml      Contrib stage, packaging job body (joins the
+                                 parts into the contrib package)
   setup-sf-ssh.yml               SSH key/config for SourceForge (shared with the
                                  aux pipelines)
   rsync-upload.yml               rsync-over-SSH upload step (shared)
@@ -42,6 +45,8 @@ templates/
   nightlies-update.yml           nightly publish/cleanup logic (used by
                                  update-nightlies.yml / update-dev-nightlies.yml)
 aros-stage.sh                    run a single stage locally (developer convenience)
+contrib-split.sh                 derives the metatargets of the contrib parts
+                                 from the "contrib" metatarget
 ```
 
 ## Stage graph
@@ -51,7 +56,7 @@ aros-stage.sh                    run a single stage locally (developer convenien
 | **Sources** | – | source + contrib-source tarballs | `sources-<name>` artifact + SF upload |
 | **Toolchain** | – | `make crosstools` (cached across runs) | `toolchain-<name>` artifact (+ SF if `withtoolchain`) |
 | **Core** | Toolchain | `make` + `boot-distfiles` + `distfiles`, base/boot packages, unit tests | `distfiles-<name>` + `base-manifest-<name>` artifacts + SF upload |
-| **Contrib** | Toolchain, Core | `make contrib` (only `includes`+`linklibs`+contrib) | `contrib-<name>` artifact + SF upload |
+| **Contrib** | Toolchain, Core | contrib in two parallel jobs (only `includes`+`linklibs`+the part's contrib targets), then a packaging job | `contrib-<part>-<name>` part artifacts, `contrib-<name>` artifact + SF upload |
 
 `Sources` and `Toolchain` run in parallel; `Core` follows `Toolchain`; `Contrib`
 follows both (it needs the toolchain artifact and the Core base manifest).
@@ -87,6 +92,24 @@ follows both (it needs the toolchain artifact and the Core base manifest).
   same selection the original `AROS`-vs-`AROS.precontrib` existence diff makes,
   for a few KB instead of a full duplicate of the SDK tree.
 
+* **Contrib is built in parts.** A job on a Microsoft-hosted agent is
+  cancelled after 360 minutes; a larger `timeoutInMinutes` has no effect
+  there. Contrib as a whole takes longer than that, so the Contrib stage
+  builds it in two jobs that run in parallel on an agent each:
+  `contrib (development)` builds `contrib-development`, and `contrib (other)`
+  builds every other dependency of the `contrib` metatarget. Both first build
+  what contrib is built against (`includes`, `linklibs`, ...).
+  `contrib-split.sh` derives the two metatargets (`contrib-part-development`,
+  `contrib-part-other`) from the `contrib` metatarget in the job's copy of
+  `contrib/mmakefile.src`, so a target added to contrib is built without a
+  change to the pipeline. Each job publishes the files it added to the tree as
+  a part archive and uploads its build log (`contrib-<part>-<name>.log.bz2`).
+  The `contrib (package)` job joins the part archives into the one
+  `AROS-<date>-<name>-contrib.tar.bz2` and deploys it; when the build of a part
+  failed, no contrib package is made. If a part comes close to 360 minutes
+  again, move targets between the parts with the `splitTargets` parameter of
+  `templates/steps-contrib.yml`, or add a part.
+
 ## Pointing an Azure pipeline at this
 
 1. **Reuse the existing project setup** unchanged: the `sf-azure-key` secure
@@ -113,10 +136,8 @@ The downstream jobs (`scripts/azure/update-nightlies.yml`, `gen-unittests.yml`,
   works, but because each stage runs on a fresh agent the native host GCC is
   rebuilt per stage — **expect macOS native-toolchain flavours to be slower than
   they were under the replaced single-job pipeline.**
-* `Contrib` recompiles `includes`+`linklibs` (not the full core). That trades a
-  bit of CPU for bounded disk; the 360-minute job timeout is ample. If contrib
-  recompile time ever becomes the constraint, switch that flavour to the
-  "pass the build tree" variant described in the design doc (§4.8).
+* Each `Contrib` build job recompiles `includes`+`linklibs` (not the full
+  core). That trades a bit of CPU for bounded disk.
 
 ## Local builds are unaffected
 

@@ -35,6 +35,7 @@ struct M68KEngWaiter;
 #if !HAVE_GIL_WAIT_QUEUE
 struct SignalSemaphore { struct Task *ss_Owner; };
 #endif
+struct M68KStructLayout { UWORD shadow_type; };
 struct M68KEmuContext
 {
     UBYTE *mem; ULONG mem_size; BOOL low_guard;
@@ -51,6 +52,8 @@ struct M68KEmuContext
     ULONG pubports[16];     /* the program's AddPort()ed ports: none here */
     struct { ULONG base; } *m68klibs; /* no guest libraries in this fixture */
     UWORD num_m68klibs;
+    UWORD num_shadows;
+    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE exec_task; } shadow_map[1];
 };
 struct TestCPU { ULONG d[8], a[8]; };
 #define THUNK_A(n) (((struct TestCPU *)cpu)->a[n])
@@ -87,9 +90,19 @@ static struct MsgPort the_port;
 static struct MsgPort *findport_result;
 static IPTR findsem_result;
 
+static struct Task owner_task, waiting_task;
+
+static const struct M68KStructLayout *shadow_find_layout(const char *name)
+{
+    static const struct M68KStructLayout task = { .shadow_type = 1 };
+    return !strcmp(name, "Task") ? &task : NULL;
+}
+
 static void *shadow_lookup(struct M68KEmuContext *ctx, ULONG addr)
 {
     (void)ctx;
+    if (addr == 1)
+        return &waiting_task;
     for (int i = 0; i < 5; i++)
         if (addr == BASE + private_lists[i])
         {
@@ -172,6 +185,19 @@ BOOL m68k_eng_wait_idle(struct M68KEmuContext *ctx);
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "thunks.inc"
 #pragma GCC diagnostic pop
+static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
+{
+    (void)ctx;
+    return FALSE;
+}
+
+static void m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL bridge)
+{
+    (void)ctx;
+    (void)task;
+    (void)bridge;
+}
+
 #include "tasks.inc"
 
 static void (*owner_release)(struct M68KEmuContext *) = m68k_gil_release;
@@ -232,6 +258,11 @@ static void reset(void)
     memset(arena, 0xA5, sizeof(arena));
     memset(&context, 0, sizeof(context));
     context.mem = arena; context.mem_size = ARENA; context.m68k_sysbase = BASE;
+    context.shadow_map[0].m68k_addr = 1;
+    context.shadow_map[0].native_ptr = &waiting_task;
+    context.shadow_map[0].type = 1;
+    context.shadow_map[0].exec_task = 0;
+    context.num_shadows = 1;
     memset(&owner_task, 0, sizeof(owner_task));
     memset(&waiting_task, 0, sizeof(waiting_task));
     current = &owner_task;

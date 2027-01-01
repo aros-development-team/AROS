@@ -101,12 +101,17 @@ static void cleanup(char *msg, int rc)
 
 /****************************************************************************************/
 
+static char usage[] = "Usage: ilbmtoc [-b2c|-b2p|-p|-pz] filename [imagename]";
+
 static void getarguments(int argc, char **argv)
 {
     char *imagenamestart, *sp;
     WORD i;
     unsigned int narg = 1;
-    
+
+    if (argc < 2)
+        cleanup(usage, 1);
+
     if (!strcasecmp(argv[1], "-b2c"))
     {
         brush2c = 1;
@@ -132,7 +137,7 @@ static void getarguments(int argc, char **argv)
     if (argc > narg)
         filename = argv[narg++];
     else
-        cleanup("Usage: ilbmtoc [-b2c|-b2p|-p|-pz] filename [imagename]", 1);
+        cleanup(usage, 1);
     
     if (argc > narg)
         imagenamestart = argv[narg];

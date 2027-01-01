@@ -42,11 +42,15 @@ struct M68KEmuContext {
     APTR windowptr_native;
     BOOL windowptr_set, low_guard, trace_calls, trace_end, shadow_full_logged;
     struct Task *emu_task;
+    BOOL main_task_reused;
+    struct { struct Task *task; } tasks[1];
     struct Process *native_procs[8];
     unsigned num_children;
     char program_name[32];
     UWORD num_shadows;
-    struct { ULONG m68k_addr; APTR native_ptr; UWORD type; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr; APTR native_ptr; UWORD type; UBYTE saved_addr_only, exec_task;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
 };
 struct M68KChild {
     struct M68KEmuContext *ctx;

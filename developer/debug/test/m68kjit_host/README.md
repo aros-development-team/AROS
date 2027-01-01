@@ -5,7 +5,7 @@ These checks compile the engine of `workbench/libs/m68kjit`
 host's processor (`arch/<cpu>-all/m68kjit/m68kjit_backend.c`) for the host,
 with its test seams (`M68KJIT_TEST_SEAMS`), and exercise it through the
 interface of `rom/m68kemu/m68kemu_engine.h`. From `m68kjit_intern.h` they
-take only the table of operations, the test seams and the self test of the
+take the table of operations, domain state, test seams and the self test of the
 encoder. The checks run the code the translator generates, so the host is
 one of AArch64 (macOS or Linux), x86_64 (Linux) or riscv64 (Linux), or an
 emulator of one; on another processor the generic code generator runs
@@ -141,7 +141,7 @@ state, opcode-only delivery and the frame FSAVE sees after RTE.
 
 ## What is checked
 
-35 groups. A stub host owns the guest memory (1 MiB in most groups, 16 or
+A stub host owns the 68k memory (1 MiB in most groups, 16 or
 32 MiB where a check needs it), answers the accesses
 the engine sends it as `m68kemu.library` does for its ranges (CIA and
 custom chip pages, the low-memory guard, the bitplane mirror, reads outside
@@ -156,7 +156,11 @@ memory as 0), and dispatches the few library calls the test programs make.
 | `program`, `a-line`, `budget`, `block-limits` | 68k programs with known results (a checksum, a sort); the exits at A-line opcodes; slices and their instruction counts |
 | `sentinels-and-fetch`, `faults`, `exceptions-and-unsupported` | a PC outside memory, an odd PC, and the instructions the engine reports without executing them |
 | `memory-routing`, `custom-page`, `endian`, `map-change-fetch` | which accesses go to the host and which do not, at every width and alignment, and a changed map |
+| `mmio-write-yield` | MMIO write yields, C-host IRQ patch/resume (no 68k handler), CCR, EA, FPU |
 | `invalidation`, `code-changes`, `code-reset` | changed code after `invalidate`, and more blocks than the engine's code memory keeps, with a nested call on a second CPU |
+| `immediate-patch`, `patch-stores`, `patch-extension` | patches without a flush between runs and within one run, odd and crossing stores, a page holding only an extension word |
+| `patch-running`, `patch-cpus`, `patch-wrap` | changes to the running block on the same pass, shared translations and generation wrap during a store |
+| `patch-helpers`, `shared-data` | FPU and host writes, a read callback, stores beside code without calling C, saved byte comparisons and page flags after reset |
 | `growth` | the code memory, the block table and the guest bytes doubling up to their largest sizes and no further, with each allocation of the next size made to fail once; no growth for a program that only translates the same code again |
 | `word-division`, `long-division`, `zero-divisor-state`, `div-host-read` | the word and the long divisions against an oracle worked out in the checks, their overflows among them; a zero divisor; and a divisor the engine would have to read through the host |
 | `dbcc-targets`, `full-index`, `encoder`, `output-buffers-and-counters` | DBcc and its branch targets, the full index addressing modes, the self test of the AArch64 encoder, the exit and counter buffers |
@@ -166,13 +170,20 @@ memory as 0), and dispatches the few library calls the test programs make.
 `m68kjit_moira_compare` runs one instruction at a time on the engine and on
 Moira, the interpreter of `m68kemu.library`, set up as that library sets it
 up (68LC040), and compares D0-D7, A0-A7, the PC, the status register and
-every byte of memory. Each case has a random opcode with random extension
-words, random registers and flags, and random memory. Half of the opcodes
+every byte of memory. In random mode each case has a random opcode with random
+extension words, registers, flags and memory. Half of the opcodes
 are drawn from all 65536 words, half from the groups whose results are
 easy to get wrong: shifts and rotates, bit fields, ADDX, SUBX and NEGX, CAS
 and CAS2, the long and the word multiplications and divisions, MOVEP, the
 decimal instructions, the bit instructions, MOVEM, CHK and CMP2, Scc and
 DBcc.
+
+Before the random cases or the sweep, Moira executes a `MOVES.W` that the
+engine declines and that patches code. The next run of the engine must see
+the patch without a cache call. Both engines also run a loop that
+rewrites the immediate of a later `ADD.W` on each pass, with and without
+a `MOVEQ` between the store and the addition. Moira starts with one
+prefetch and runs continuously to the end of the loop.
 
 - Where Moira completes the instruction, the engine either completes it
   with the same result or declines it with nothing changed, which the
@@ -190,6 +201,29 @@ DBcc.
 `m68kjit_moira_compare [cases [seed [examples [names]]]]` prints the counts
 and returns 0 when no case differs. It links Moira from
 `rom/m68kemu/Moira`, so it needs that submodule.
+
+`make check-sweep` runs the same program at `-O2` with `--sweep`, separately
+from `make check`. Use `make check-sweep SWEEP=n` or
+`build/o2/m68kjit_moira_compare --sweep n` for a positive decimal number of
+cases per first word. The word and one-based case number seed the entire
+image, extension words and registers. Increasing the count preserves earlier
+inputs. The first cases of `80C1` and `4C41` exercise a zero word quotient
+and signed long overflow respectively.
+
+The sweep visits every first word. It samples operands and extensions and
+checks one instruction at a time, so it cannot establish coverage of every
+encoding or of instruction sequences. A-line words bypass Moira and must
+stop the engine at that word with nothing changed. They appear separately
+within the exceptions and stops total. A decline checks for unchanged state.
+The sweep cases do not replay the handoff to the interpreter.
+
+The table groups equal translations and declines by the high nibble.
+The sweep counts differences between Moira and the division expectations
+separately and still checks the engine against those expectations. An engine
+difference takes priority as `DIFFERENT` and makes the run fail. The program
+prints the first such differences with input bytes and both values for each
+changed register, flag or memory byte. Unstable probes and ambiguous division
+results are discarded.
 
 Moira divides in C. Its DIVS.L of 0x8000000000000000 by -1 overflows the C
 division, which x86 stops with SIGFPE; on such a host that case gives Moira

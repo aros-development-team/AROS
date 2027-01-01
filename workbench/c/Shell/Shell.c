@@ -753,7 +753,8 @@ __startup AROS_CLI(ShellStart)
     if (AROS_CLI_Type == CLI_RUN) {
         VFPrintf(cli->cli_StandardError, "[CLI %ld]\n", (RAWARG)prntArgs);
     }
-    if (AROS_CLI_Type == CLI_NEWCLI) {
+    /* DOS sets cli_Background from the streams before interact() runs. */
+    if (AROS_CLI_Type == CLI_NEWCLI && !cli->cli_Background) {
         VFPrintf(cli->cli_StandardOutput, "New Shell process %ld\n", (RAWARG)prntArgs);
     }
 

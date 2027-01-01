@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <unistd.h>
@@ -16,7 +16,7 @@ int main()
     pid_t pid;
     pid_t wait_pid;
     int status;
-    char *argv[] = { "Delay", "50", NULL };
+    char *argv[] = { "Wait", "1", NULL };
     char *envp[] = { NULL };
 
     wait_pid = waitpid(666, NULL, 0);
@@ -101,7 +101,7 @@ int main()
     }
     else if(pid == 0)
     {
-        execve("C:Delay", argv, envp);
+        execve("C:Wait", argv, envp);
         _exit(-1);
     }
     else

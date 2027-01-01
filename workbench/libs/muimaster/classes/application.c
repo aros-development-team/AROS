@@ -2711,7 +2711,7 @@ static LONG application_rexx_help(struct MUI_ApplicationData *data,
     {
         if (FPuts(output, cmd->mc_Name) != 0)
             goto done;
-        if (cmd->mc_Template == MC_TEMPLATE_ID)
+        if (cmd->mc_Template == (char *)MC_TEMPLATE_ID)
         {
             if (FPuts(output, " [ReturnID]") != 0)
                 goto done;
@@ -3066,7 +3066,7 @@ static IPTR Application__MUIM_NewInput(struct IClass *cl, Object *obj,
                             LONG result = MUI_RXERR_BADDEFINITION;
                             matched = TRUE;
 
-                            if (cmd->mc_Template == MC_TEMPLATE_ID)
+                            if (cmd->mc_Template == (char *)MC_TEMPLATE_ID)
                             {
                                 /* The parameter is a ReturnID, not an array size. */
                                 DoMethod(obj, MUIM_Application_ReturnID,

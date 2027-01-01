@@ -1,4 +1,4 @@
-# Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2003-2027, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros.cfg
 
@@ -9,6 +9,7 @@ EXEDIR          := $(AROS_TESTS)/dos
 
 FILES := \
     addpart \
+    assigninuse \
     assignlocks \
     auxstartup \
     clicreatenewproc \
@@ -23,10 +24,13 @@ FILES := \
     filetest \
     fread \
     fstest \
+    getdeviceproc \
     getenv \
+    getvarclose \
     hunkalignment \
     inhibit \
     isinteractive \
+    lockrecords \
     lockrelative \
     match \
     matchtest \
@@ -36,6 +40,7 @@ FILES := \
     namefromfh \
     nil \
     notify \
+    notifyondeath \
     oldfilewrite \
     openfromlock \
     output \
@@ -44,6 +49,7 @@ FILES := \
     readargs \
     readitem \
     readitemloop \
+    readlink \
     runcommand \
     run_redirection \
     rwverify \
@@ -57,6 +63,7 @@ FILES := \
     setfilesize \
     strtodate \
     strtolong \
+    systempriority \
     systemtags \
     systemtags_slave \
     systemtags2 \
@@ -76,8 +83,8 @@ CUNITSTDCTESTFILES := \
 #MM- test : test-dos
 #MM- test-quick : test-dos-quick
 
-#MM- test-dos : test-dos-common test-dos-pure test-dos-cunit test-dos-resident test-dos-runcommandredir test-dos-systemconsole
-#MM- test-dos-quick : test-dos-common-quick test-dos-pure-quick test-dos-cunit-quick test-dos-resident-quick test-dos-runcommandredir-quick test-dos-systemconsole-quick
+#MM- test-dos : test-dos-common test-dos-pure test-dos-cunit test-dos-resident test-dos-runcommandredir test-dos-systemconsole test-dos-consoleautowait
+#MM- test-dos-quick : test-dos-common-quick test-dos-pure-quick test-dos-cunit-quick test-dos-resident-quick test-dos-runcommandredir-quick test-dos-systemconsole-quick test-dos-consoleautowait-quick
 
 #MM- test-cunit : test-dos-cunit
 #MM- test-cunit-quick : test-dos-cunit-quick

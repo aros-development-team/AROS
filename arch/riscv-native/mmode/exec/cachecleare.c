@@ -11,7 +11,7 @@
     local fence is all of it.
 
     Settled at build time rather than probed: misa has no bit for
-    Zifencei, and each M-mode image is built for one machine, and the
+    Zifencei. Each M-mode image is built for one machine, and the
     machines that take this file have it.
 */
 

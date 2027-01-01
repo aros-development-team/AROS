@@ -58,8 +58,9 @@ static LONG taskres_Init(struct TaskResBase *TaskResBase)
     NEWLIST(&TaskResBase->trb_NotifyHooks);
     InitSemaphore(&TaskResBase->trb_NotifySem);
     NEWLIST(&TaskResBase->trb_LockedLists);
-
-    SysBase->lb_TaskResBase = (struct Library *)TaskResBase;
+#if defined(__AROSEXEC_SMP__)
+    EXEC_SPINLOCK_INIT(&TaskResBase->TaskListSpinLock);
+#endif
 
     InitSemaphore(&TaskResBase->trb_Sem);
 
@@ -74,6 +75,12 @@ static LONG taskres_Init(struct TaskResBase *TaskResBase)
     freeTaskStorageSlot->FreeSlot = __TS_FIRSTSLOT + 1;
     AddHead((struct List *)&TaskResBase->trb_TaskStorageSlots, (struct Node *)freeTaskStorageSlot);
 
+#endif
+
+    /* Publish the base after allocating the initial storage slot. */
+    SysBase->lb_TaskResBase = (struct Library *)TaskResBase;
+
+#ifdef TASKRES_ENABLE
     TaskResBase->trb_RemTask = SetFunction((struct Library *)SysBase, -48*LIB_VECTSIZE, AROS_SLIB_ENTRY(RemTask, Task, 48));
     TaskResBase->trb_NewAddTask = SetFunction((struct Library *)SysBase, -176*LIB_VECTSIZE, AROS_SLIB_ENTRY(NewAddTask, Task, 176));
 #if (0)
@@ -219,11 +226,18 @@ static LONG taskres_Init(struct TaskResBase *TaskResBase)
 static LONG taskres_Exit(struct TaskResBase *TaskResBase)
 {
 #ifdef TASKRES_ENABLE
-    SetFunction((struct Library *)SysBase, -176*LIB_VECTSIZE, TaskResBase->trb_NewAddTask);
-    SetFunction((struct Library *)SysBase, -48*LIB_VECTSIZE, TaskResBase->trb_RemTask);
+    /* Expunge also runs when initialization fails before SetFunction(). */
+    if (TaskResBase->trb_NewAddTask)
+        SetFunction((struct Library *)SysBase, -176*LIB_VECTSIZE, TaskResBase->trb_NewAddTask);
+    if (TaskResBase->trb_RemTask)
+        SetFunction((struct Library *)SysBase, -48*LIB_VECTSIZE, TaskResBase->trb_RemTask);
 #endif /* TASKRES_ENABLE */
 
-    CloseLibrary(TaskResBase->trb_UtilityBase);
+    if (SysBase->lb_TaskResBase == (struct Library *)TaskResBase)
+        SysBase->lb_TaskResBase = NULL;
+
+    if (TaskResBase->trb_UtilityBase)
+        CloseLibrary(TaskResBase->trb_UtilityBase);
 
     return TRUE;
 }

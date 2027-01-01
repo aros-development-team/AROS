@@ -14,9 +14,37 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from run_execbase_private import extract_function, extract_gil_queue
+from run_child_projection import extract_struct
 
 HERE = Path(__file__).resolve().parent
 BRIDGE = Path("rom/m68kemu")
+
+
+def write_waitport(output, tasks, tasks_text, thunks):
+    offsets = "".join(
+        re.search(r"^#define " + name + r"[ \t]+[^\n]+\n", tasks_text, re.M)[0]
+        for name in ("MP_SIGBIT", "MP_LIST")
+    )
+    code = extract_function(thunks, "shadow_lookup") + offsets
+    code += "".join(extract_function(tasks, name) for name in (
+        "m68k_port_is_68k", "m68k_port_wait",
+    ))
+    code += extract_function(thunks, "thunk_exec_WaitPort")
+    (output / "waitport.inc").write_text(code)
+
+
+def write_port_thunks(bridge, thunks, output):
+    devices = bridge / "m68kemu_devices.c"
+    devices_text = devices.read_text()
+    port_defs = "".join(
+        re.search(pat, devices_text, re.M)[0] + "\n"
+        for pat in (r"^#define SHADOW_PORT_TWIN [^\n]+", r"^enum \{ DEV_STD[^\n]+")
+    )
+    port_code = port_defs + extract_function(thunks, "shadow_register")
+    dev_port_funcs = ("m68k_port_twin", "io_port_task", "m68k_port_twins_freed",
+                      "port_twin_in_ioreqs", "m68k_port_twins_cleanup")
+    port_code += "".join(extract_function(devices, name) for name in dev_port_funcs)
+    (output / "ports.inc").write_text(port_code)
 
 
 def prepare(bridge, output):
@@ -35,6 +63,8 @@ def prepare(bridge, output):
     names = ["m68k_gil_init", "m68k_gil_obtain", "m68k_gil_release", "m68k_gil_yield"]
     if has_eng_wait:
         names = ["m68k_eng_wake_waiters"] + names + ["m68k_eng_wait_idle"]
+    names.insert(names.index("m68k_gil_release"), "gil_release")
+    names.insert(names.index("m68k_gil_yield"), "m68k_gil_release_wait")
     gil_code += "".join(extract_function(tasks, name) for name in names)
     (output / "gil.inc").write_text(gil_code)
 
@@ -42,9 +72,31 @@ def prepare(bridge, output):
                            tasks_text.index("static BOOL cia_wait_req(")]
     wait_code += "".join(extract_function(tasks, name) for name in (
         "cia_wait_req", "timer_reap", "m68k_ts_timers_free",
+        "m68k_task_removed",
+        "wait_cycle",
         "wait_core", "m68k_wait_sigs", "m68k_ts_drop",
+        "m68k_chipset_wait_armed", "delay_native", "m68k_delay_ticks",
     ))
+    wait_code += extract_function(tasks, "m68k_program_stop")
     (output / "wait.inc").write_text(wait_code)
+    reuse_code = "".join(
+        extract_function(tasks, name) for name in ("m68k_forget_entry", "m68k_process_forget")
+    )
+    (output / "reuse.inc").write_text(reuse_code)
+
+    runner = tasks_text[tasks_text.index("struct M68KExecTask\n{"):
+                        tasks_text.index("/* An engine waiter normally joins the GIL queue")]
+    (output / "exec_task.inc").write_text(
+        extract_function(thunks, "shadow_remove") + runner
+    )
+
+    removal = "".join(extract_function(tasks, name) for name in (
+        "exec_task_waiting_for_gil",
+        "exec_task_wake", "exec_task_wait_removal", "m68k_exec_RemTask",
+    ))
+    (output / "removal.inc").write_text(
+        extract_struct(tasks, "M68KExecTask") + removal
+    )
 
     nesting_code = "".join(
         extract_function(shadow, name)
@@ -60,10 +112,21 @@ def prepare(bridge, output):
             "thunk_exec_Enable_m",
             "thunk_exec_Permit",
             "thunk_exec_Cause",
+            "thunk_exec_RemTask_m",
+            "thunk_exec_AllocEntry_m",
         )
     )
     (output / "thunks.inc").write_text(thunk_code)
     (output / "exit.inc").write_text(extract_function(thunks, "thunk_dos_Exit_m"))
+    write_waitport(output, tasks, tasks_text, thunks)
+
+
+    signal_code = "".join(
+        extract_function(thunks, name)
+        for name in ("m68k_native_task", "thunk_exec_Signal")
+    )
+    (output / "signal.inc").write_text(signal_code)
+    write_port_thunks(bridge, thunks, output)
 
 
 def run(args, output):

@@ -367,6 +367,11 @@ static void QBlit(APTR) { ++native_blitter_calls; }
 static void QBSBlit(APTR) { ++native_blitter_calls; }
 
 void m68k_gil_release(M68KEmuContext *) { ++releases; }
+
+void m68k_gil_release_wait(struct M68KEmuContext *ctx)
+{
+    m68k_gil_release(ctx);
+}
 void m68k_gil_obtain(M68KEmuContext *) { ++obtains; }
 static void Signal(Task *task, ULONG mask)
 {

@@ -40,6 +40,7 @@ def run(args, output):
         '_Static_assert(sizeof(m68kemu_math_libs) / sizeof(m68kemu_math_libs[0]) == '
         + count + ', "math thunk table count");\n')
     (output / 'setup.inc').write_text(
+        extract_function(rom / 'm68kemu_memory.c', 'setup_base') +
         extract_function(rom / 'm68kemu_memory.c', 'M68KEmu_SetupLibBase'))
     if args.prepare_only:
         return

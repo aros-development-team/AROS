@@ -57,9 +57,11 @@ struct M68KShadowEntry {
     ULONG m68k_addr;
     void *native_ptr;
     UWORD type;
+    UBYTE saved_addr_only;
     BOOL streams_valid;
     BPTR stream_native[3];
     ULONG stream_handle[3];
+    UBYTE exec_task;
 };
 struct M68KLibStub {
     ULONG m68k_addr;
@@ -75,6 +77,7 @@ struct M68KEmuContext {
     ULONG m68k_proc;
     ULONG m68k_argptr;
     struct Task *emu_task;
+    BOOL main_task_reused;
     struct M68KShadowEntry shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged;
@@ -415,7 +418,10 @@ static void test_layout_and_defaults(void)
         const ULONG root_m = ctx.m68k_proc;
         check(m68k_read16(&ctx, M68K_SYSBASE + M68K_EXECBASE_TASKTRAPALLOC) == 0x8000u,
               "ExecBase->TaskTrapAlloc starts at 0x8000 despite native AROS 0x0000");
+        m68k_write16(&ctx, M68K_SYSBASE + M68K_EXECBASE_ATTNFLAGS, M68K_ATTNFLAGS_040FPU);
         shadow_sync(&ctx, &execbase_layout, M68K_SYSBASE, &g_sysbase);
+        check(m68k_read16(&ctx, M68K_SYSBASE + M68K_EXECBASE_ATTNFLAGS) == M68K_ATTNFLAGS_040FPU,
+              "ExecBase re-sync preserves the CPU's AttnFlags");
         check(m68k_read16(&ctx, M68K_SYSBASE + M68K_EXECBASE_TASKTRAPALLOC) == 0x8000u,
               "ExecBase re-sync does not overwrite TaskTrapAlloc with native 0x0000");
 

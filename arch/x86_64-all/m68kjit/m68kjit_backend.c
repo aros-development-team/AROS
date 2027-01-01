@@ -763,7 +763,7 @@ static unsigned v_access_fast(struct VEmit *e, int op, int bytes, int areg, VFix
     unsigned n = 0;
 
     x_alu_r_rm(e, 0, XA_CMP, r, xm(R_STATE, ST_LIMIT));
-    fix[n++] = x_jcc(e, CC_A);
+    fix[n++] = x_jcc(e, CC_AE);
     if (bytes > 1)
     {
         /* a word or long that ends in the next page */
@@ -830,6 +830,41 @@ static unsigned v_access_fast(struct VEmit *e, int op, int bytes, int areg, VFix
         x_mov_rm_r(e, 0, g, RAX);
     }
     return n;
+}
+
+/* The page branch leaves the page in ecx and the address in r (edx
+   for an address register in the state). Its rel32 ends at page + 4. */
+static void v_store_probe(struct VEmit *e, int bytes, int areg, VFix page)
+{
+    int r = (is_reg(areg)) ? X(areg) : RDX;
+    VFix slow;
+
+    x_mov_r_rm(e, 1, RAX, xm(R_STATE, ST_MARKS));
+    x_shift_i(e, 0, XS_SHL, xr(RCX), 2);
+    x_mov_r_rm(e, 0, RAX, xmi(RAX, RCX, 0));
+    x_alu_rm_i(e, 0, XA_CMP, xr(RAX), 0);
+    slow = x_jcc(e, CC_LE);
+    x_alu_r_rm(e, 1, XA_ADD, RAX, xm(R_STATE, ST_SAVED));
+    x_mov_r_rm(e, 0, R11, xr(r));
+    x_shift_i(e, 0, XS_SHR, xr(R11), 4);
+    x_alu_rm_i(e, 0, XA_AND, xr(R11), 255);
+    x_op2(e, 0, 0x0F, 0xB7, RAX, xmi(RAX, R11, 0));  /* movzx two bitmap bytes */
+    x_mov_r_rm(e, 0, RCX, xr(r));
+    x_alu_rm_i(e, 0, XA_AND, xr(RCX), 15);
+    x_shift_i(e, 0, XS_SHR, xr(RCX), 1);
+    x_shift_cl(e, 0, XS_SHR, xr(RAX));
+    if (bytes == 1)
+        x_alu_rm_i(e, 0, XA_AND, xr(RAX), 1);
+    else
+    {
+        x_mov_r_rm(e, 0, R11, xr(r));
+        x_alu_rm_i(e, 0, XA_AND, xr(R11), 1);
+        x_shift_i(e, 0, XS_SHL, xr(R11), (bytes == 2) ? 1 : 2);
+        x_alu_rm_i(e, 0, XA_OR, xr(R11), bytes - 1);
+        x_alu_rm_r(e, 0, XA_AND, xr(RAX), R11);
+    }
+    v_patch(e, x_jcc(e, CC_E), page + 4);
+    v_patch(e, slow, v_pos(e));
 }
 
 #include "m68kjit_vemit.c"
@@ -989,7 +1024,7 @@ int hjb_encoder_self_test(char *message, unsigned long size)
         { "4183e4fe", "and r12d,-2" },
         { "81430445230100", "add dword [rbx+4],0x12345" },
         { "420fb6742d00", "movzx esi,byte [rbp+r13]" },
-        { "f6840b8000000002", "test byte [rbx+rcx+128],2" },
+        { "f6840b9000000002", "test byte [rbx+rcx+144],2" },
         { "4088741500", "mov [rbp+rdx],sil" },
         { "66894308", "mov [rbx+8],ax" },
         { "4c637b0c", "movsxd r15,dword [rbx+12]" },

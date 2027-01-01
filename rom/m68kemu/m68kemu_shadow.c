@@ -76,7 +76,7 @@ static void sync_fields(struct M68KEmuContext *ctx,
             /* Check if this native pointer already has a shadow */
             ULONG existing = 0;
             for (UWORD i = 0; i < ctx->num_shadows; i++)
-                if (ctx->shadow_map[i].native_ptr == ptr &&
+                if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == ptr &&
                     ctx->shadow_map[i].type == f->shadow_type)
                     { existing = ctx->shadow_map[i].m68k_addr; break; }
             if (existing) {
@@ -112,7 +112,8 @@ void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
 
     if (!mtask)
         return;
-    if (task == ctx->emu_task || (!ctx->emu_task && task == FindTask(NULL)))
+    if (task == ctx->emu_task ||
+        (!ctx->emu_task && !ctx->main_task_reused && task == FindTask(NULL)))
     {
         lower = ctx->stack_bottom;
         upper = ctx->stack_top;
@@ -122,7 +123,8 @@ void m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task)
     else
     {
         for (UWORD i = 0; i < ctx->num_shadows; i++)
-            if (ctx->shadow_map[i].native_ptr == task && ctx->shadow_map[i].child_stack_upper)
+            if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == task &&
+                ctx->shadow_map[i].child_stack_upper)
             {
                 lower = ctx->shadow_map[i].child_stack_lower;
                 upper = ctx->shadow_map[i].child_stack_upper;
@@ -195,7 +197,7 @@ void m68k_process_streams(struct M68KEmuContext *ctx, ULONG mproc, struct Task *
         return;
     for (e = 0; e < ctx->num_shadows && ctx->shadow_map[e].m68k_addr != mproc; e++)
         ;
-    if (e == ctx->num_shadows)
+    if (e == ctx->num_shadows || ctx->shadow_map[e].exec_task)
         return;
     proc = (struct Process *)task;
     native[0] = proc->pr_CIS;
@@ -249,14 +251,15 @@ void m68k_process_stream_selected(struct M68KEmuContext *ctx, ULONG mproc, struc
                                   int which, BPTR stream)
 {
     static const UWORD field[2] = { M68K_PR_CIS, M68K_PR_COS };
-    ULONG handle;
 
     if (!mproc || !task || task->tc_Node.ln_Type != NT_PROCESS || which < 0 || which > 1)
         return;
-    handle = m68k_fh_stream(ctx, stream);
     for (UWORD e = 0; e < ctx->num_shadows; e++)
         if (ctx->shadow_map[e].m68k_addr == mproc)
         {
+            if (ctx->shadow_map[e].exec_task)
+                return;
+            ULONG handle = m68k_fh_stream(ctx, stream);
             m68k_write32(ctx, mproc + field[which], handle);
             ctx->shadow_map[e].stream_native[which] = stream;
             ctx->shadow_map[e].stream_handle[which] = handle;
@@ -284,7 +287,7 @@ void m68k_process_curdir(struct M68KEmuContext *ctx, ULONG mproc, struct Task *t
         return;
     for (e = 0; e < ctx->num_shadows && ctx->shadow_map[e].m68k_addr != mproc; e++)
         ;
-    if (e == ctx->num_shadows)
+    if (e == ctx->num_shadows || ctx->shadow_map[e].exec_task)
         return;
     proc = (struct Process *)task;
     native = proc->pr_CurrentDir;
@@ -326,8 +329,11 @@ void m68k_process_curdir_selected(struct M68KEmuContext *ctx, struct Task *task,
     if (!tl)
         return;
     for (e = 0; e < ctx->num_shadows; e++)
-        if (ctx->shadow_map[e].native_ptr == task && ctx->shadow_map[e].type == tl->shadow_type)
+        if (!ctx->shadow_map[e].saved_addr_only && ctx->shadow_map[e].native_ptr == task &&
+            ctx->shadow_map[e].type == tl->shadow_type)
         {
+            if (ctx->shadow_map[e].exec_task)
+                return;
             handle = m68k_lock_current_unchanged(ctx, lock);
             m68k_write32(ctx, ctx->shadow_map[e].m68k_addr + M68K_PR_CURRENTDIR, handle);
             ctx->shadow_map[e].curdir_valid = TRUE;
@@ -520,7 +526,8 @@ void m68k_screen_extras(struct M68KEmuContext *ctx, ULONG ms, struct Screen *scr
     if (!scr->ViewPort.ColorMap || !cml)
         return;
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == scr->ViewPort.ColorMap)
+        if (!ctx->shadow_map[i].saved_addr_only &&
+            ctx->shadow_map[i].native_ptr == scr->ViewPort.ColorMap)
             { cm = ctx->shadow_map[i].m68k_addr; break; }
     if (!cm && (cm = M68KEmu_HeapAlloc(ctx, cml->m68k_size, 0)))
     {
@@ -676,7 +683,8 @@ ULONG shadow_create(struct M68KEmuContext *ctx,
     ULONG m = 0;
 
     for (UWORD i = 0; i < ctx->num_shadows; i++)
-        if (ctx->shadow_map[i].native_ptr == native && ctx->shadow_map[i].type == layout->shadow_type)
+        if (!ctx->shadow_map[i].saved_addr_only && ctx->shadow_map[i].native_ptr == native &&
+            ctx->shadow_map[i].type == layout->shadow_type)
             { m = ctx->shadow_map[i].m68k_addr; break; }
     if (!m)
     {
@@ -761,9 +769,9 @@ BOOL msgport_is_embedded_proc_port(const struct M68KEmuContext *ctx, ULONG m68k_
     return FALSE;
 }
 
-/* Remove every shadow_map[] entry pointing to native, and its name in the
-   table AddPort() keeps for FindPort(). Free guest heap space
-   strictly for standalone MsgPort shadows (layout->shadow_type), preserving
+/* Remove all native aliases and their names in the table AddPort() keeps
+   for FindPort(). Free heap space only for standalone MsgPort shadows
+   (layout->shadow_type), preserving
    embedded type-4 blocks, embedded Process->pr_MsgPort blocks, non-MsgPort
    shadows, and any guest address still referenced by another shadow entry. */
 static void msgport_invalidate_aliases(struct M68KEmuContext *ctx,
@@ -836,8 +844,7 @@ ULONG m68k_msgport_own(struct M68KEmuContext *ctx, struct MsgPort *native)
 
 /* Destroy a CreateMsgPort()-owned native MsgPort referenced by m68k_port
    (either the original handle or a distinct MsgPort shadow alias such as from
-   FindPort) and invalidate every shadow_map[] entry pointing to that native
-   port so no alias dangles to freed native memory. Refuses foreign FindPort(),
+   FindPort) and invalidate all its native aliases. Refuses foreign FindPort(),
    Process->pr_MsgPort, DOS handler ports, type-4 twin/UserPort, non-MsgPort
    shadows, NULL-native entries, and raw containment addresses. */
 void m68k_msgport_destroy(struct M68KEmuContext *ctx, ULONG m68k_port)
@@ -1338,11 +1345,8 @@ ULONG shadow_init_execbase(struct M68KEmuContext *ctx, ULONG m68k_base, void *na
     if (!layout) return 0;
 
     shadow_register(ctx, m68k_base, native_sysbase, layout->shadow_type);
+    /* AttnFlags has no native row. M68KEmu_Execute sets it after CPU selection. */
     sync_fields(ctx, layout->fields, m68k_base, native_sysbase);
-
-    /* Override AttnFlags — report 68040 with FPU */
-    /* AFF_68010 (1) | AFF_68020 (2) | AFF_68030 (4) | AFF_68040 (8) | AFF_FPU40 (0x40) */
-    m68k_write16(ctx, m68k_base + M68K_EXECBASE_ATTNFLAGS, M68K_ATTNFLAGS_040FPU);
 
     /* Classic AmigaOS reserves TRAP #15 (bit 15) in TaskTrapAlloc; AROS
        leaves native SysBase->TaskTrapAlloc at 0 and the row is unmapped. */

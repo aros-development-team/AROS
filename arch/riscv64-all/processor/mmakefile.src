@@ -3,7 +3,7 @@
 include $(SRCDIR)/config/aros.cfg
 
 USER_INCLUDES := -I$(SRCDIR)/rom/processor \
-                 -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
+                 -I$(SRCDIR)/arch/all-native/linklibs/fdt/include
 
 FILES := \
     processor_init \

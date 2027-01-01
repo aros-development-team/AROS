@@ -70,6 +70,7 @@ struct AHIDevUnit {
     struct MinList PlayingList;
     struct MinList SilentList;
     struct MinList WaitingList;
+    struct MinList RequestQueue;
     struct Voice *Voices;
     struct AHIAudioCtrl *AudioCtrl;
     struct Task *Master;

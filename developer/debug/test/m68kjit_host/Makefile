@@ -51,6 +51,7 @@ endif
 
 vpath %.c $(ENGINE) .
 
+.PHONY: check-sweep
 .PHONY: all check check-fpu-fmove check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond \
         check-fpu-fmovem check-fpu-misc check-fpu-trans check-fpu-trig check-fpu-exc clean
 
@@ -100,6 +101,9 @@ check: all check-fpu-round check-fpu-arith check-fpu-muldiv check-fpu-cond check
 	$(BUILD)/asan/m68kjit_host_tests
 	$(BUILD)/o2/m68kjit_host_tests
 	$(BUILD)/o2/m68kjit_moira_compare $(COMPARE)
+
+check-sweep: $(BUILD)/o2/m68kjit_moira_compare
+	$(BUILD)/o2/m68kjit_moira_compare --sweep $(SWEEP)
 
 check-fpu-fmove: $(BUILD)/asan/m68kjit_host_tests $(BUILD)/o2/m68kjit_host_tests
 	ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_leaks=0 \

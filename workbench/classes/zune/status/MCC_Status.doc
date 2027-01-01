@@ -1,0 +1,69 @@
+Status.mcc
+
+Status.mcc/MUIC_Status
+Status.mcc/MUIM_Status_SetMessage
+
+Status.mcc/MUIC_Status
+
+    SUPERCLASS
+        Text.mui
+
+    DESCRIPTION
+        Display the latest application message on a single line. The
+        application supplies the message and decides when to replace or
+        clear it. The class uses the inherited text storage and rendering.
+        No timer, task, message port, or provider dependency is involved.
+
+    EXAMPLE
+        Object *status = MUI_NewObject(MUIC_Status, TAG_DONE);
+        if (status)
+        {
+            struct MUIP_Status_SetMessage message =
+            {
+                MUIM_Status_SetMessage,
+                MUIV_Status_Information,
+                (CONST_STRPTR)"Ready."
+            };
+            DoMethodA(status, (Msg)&message);
+            /* Add status to an Application-owned group or dispose it. */
+        }
+
+    NOTES
+        The default contents are empty. The frame and background follow
+        the current Zune theme. The object can expand horizontally; its
+        minimum width does not depend on the message. The right edge is
+        shortened using Text.mui's runtime shortening behavior.
+        Use MUIM_Status_SetMessage for plain messages. Direct inherited
+        text or formatting attributes retain their Text.mui semantics.
+
+Status.mcc/MUIM_Status_SetMessage
+
+    SYNOPSIS
+        BOOL ok = DoMethod(obj, MUIM_Status_SetMessage, type, text);
+
+    FUNCTION
+        Replace the message. Information has no mark; Success, Warning,
+        and Error use the native-text marks +, !, and !!. A null pointer
+        or empty string clears the message for any valid type. Control
+        bytes become spaces. Graphic bytes retain their original encoding.
+
+    INPUTS
+        Type - MUIV_Status_Information, MUIV_Status_Success,
+               MUIV_Status_Warning, or MUIV_Status_Error.
+        Text - Readable NUL-terminated native text, or NULL. The pointer
+               is not retained.
+
+    RESULT
+        TRUE if the formatted message is stored. FALSE for invalid type,
+        unrepresentable length, allocation failure, or replacement not
+        observed. Invalid input and allocation failure preserve the
+        previous message. Identical formatted contents are not replaced.
+
+    NOTES
+        Call from the task owning the object. Do not dispose the object
+        during synchronous notifications. A notification that replaces
+        Contents can cause this method to return FALSE. MUIA_Text_Contents
+        returns formatted source, not the original provider string.
+
+    SEE ALSO
+        MUIA_Text_Contents, MUIA_Text_Shorten

@@ -10,7 +10,7 @@ include $(SRCDIR)/$(CURDIR)/../mesa.cfg
 
 AMD_GENDIR := $(top_builddir)/src/amd/common
 
-#MM mesa3d-linklib-amd-common : mesa3d-generate-amd-headers includes linklibs-galliumauxiliary mesa3d-linklib-addrlib
+#MM mesa3d-linklib-amd-common : workbench-libs-drm-includes mesa3d-generate-amd-headers includes linklibs-galliumauxiliary mesa3d-linklib-addrlib
 
 # Core AMD common C sources (from meson.build amd_common_files)
 AMD_COMMON_C_SOURCES := \
@@ -108,7 +108,9 @@ AMD_COMMON_ALL_SOURCES := \
 USER_INCLUDES += \
     -I$(SRCDIR)/workbench/hidds/amdgpu/libdrm/amdgpu \
     -I$(SRCDIR)/workbench/hidds/amdgpu/include \
+    -I$(AROS_INCLUDES)/drm \
     -I$(SRCDIR)/workbench/hidds/amdgpu/include/uapi/drm \
+    -I$(AROS_INCLUDES)/drm/uapi/drm \
     -iquote $(SRCDIR)/$(CURDIR) \
     -iquote $(SRCDIR)/$(CURDIR)/../aros_compat \
     -iquote $(top_srcdir)/src \
@@ -141,10 +143,16 @@ USER_CPPFLAGS += \
     -DAMD_LLVM_AVAILABLE=0 \
     -DHAVE_LIBDRM=1 \
     -DNDEBUG \
-    -include $(SRCDIR)/workbench/hidds/amdgpu/include/uapi/drm/drm.h \
+    -include $(AROS_INCLUDES)/drm/uapi/drm/drm.h \
     -include $(SRCDIR)/$(CURDIR)/../aros_compat/aros_mesa_compat.h
 
 USER_CFLAGS += $(MESA_NOWARNFLAGS) $(NOWARN_STRICT_ALIASING)
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/amdgpu/include/% : ;
 
 %build_linklib mmake=mesa3d-linklib-amd-common \
     libname=amd_common \

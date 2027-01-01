@@ -27,6 +27,10 @@
 #include <kernel_globals.h>
 #include <proto/kernel.h>
 
+#ifndef __riscv_flen
+#include "kernel_cpu.h"     /* krnRVHasFPU() */
+#endif
+
 /* "nomtie": the tick interrupt is off for the tests */
 static int testNoTick;
 
@@ -71,6 +75,110 @@ static void fpuTestEntry(void)
     Wait(0);
 }
 
+#ifndef __riscv_flen
+/*
+ * A build without F on a core with F: the kernel switches the F
+ * registers there (kernel_cpu.c), which programs built with F use.
+ * Each of two tasks keeps its own pattern in f8-f15 across 16 switches.
+ */
+#define FREG_ROUNDS     8
+#define FREG_PATTERN    0x3f800000UL    /* + the task: 1.0f, 1.0000001f */
+
+static volatile int fregTaskOk = -1;
+
+static void fregLoad(ULONG pat)
+{
+    asm volatile(
+        ".option push\n.option arch, +f\n"
+        "fmv.w.x f8, %0\n fmv.w.x f9, %0\n fmv.w.x f10, %0\n fmv.w.x f11, %0\n"
+        "fmv.w.x f12, %0\n fmv.w.x f13, %0\n fmv.w.x f14, %0\n fmv.w.x f15, %0\n"
+        ".option pop\n"
+        : : "r"(pat));
+}
+
+/* How many of f8-f15 no longer hold pat */
+static int fregCheck(ULONG pat)
+{
+    ULONG v[8];
+    int i, bad = 0;
+
+    asm volatile(
+        ".option push\n.option arch, +f\n"
+        "fmv.x.w %0, f8\n fmv.x.w %1, f9\n fmv.x.w %2, f10\n fmv.x.w %3, f11\n"
+        "fmv.x.w %4, f12\n fmv.x.w %5, f13\n fmv.x.w %6, f14\n fmv.x.w %7, f15\n"
+        ".option pop\n"
+        : "=r"(v[0]), "=r"(v[1]), "=r"(v[2]), "=r"(v[3]),
+          "=r"(v[4]), "=r"(v[5]), "=r"(v[6]), "=r"(v[7]));
+    for (i = 0; i < 8; i++)
+        if (v[i] != pat)
+            bad++;
+    return bad;
+}
+
+static void fregTestEntry(void)
+{
+    BYTE sigbit = AllocSignal(-1);
+    int round, bad = 0;
+
+    fpuTaskSig = 1UL << sigbit;
+    fregLoad(FREG_PATTERN + 1);
+    Signal(bootTask, schedSig);          /* ready */
+
+    for (round = 0; round < FREG_ROUNDS; round++)
+    {
+        Wait(fpuTaskSig);
+        bad += fregCheck(FREG_PATTERN + 1);
+        Signal(bootTask, schedSig);
+    }
+    fregTaskOk = (bad == 0);
+    Wait(0);
+}
+
+/* Called from krnFpuTest() with bootTask and schedSig set up */
+static int krnFRegTest(void)
+{
+    struct TagItem tags[] =
+    {
+        { TASKTAG_NAME, (IPTR)"FRegTest"       },
+        { TASKTAG_PRI,  5                      },
+        { TASKTAG_PC,   (IPTR)fregTestEntry    },
+        { TAG_DONE,     0                      }
+    };
+    struct Task *t;
+    int round, bad = 0;
+
+    t = NewCreateTaskA(tags);
+    if (!t)
+    {
+        krnUartPutStr("[testfpu] FAIL: could not create the f register task\n");
+        return 0;
+    }
+    Wait(schedSig);                      /* task ready, its pattern loaded */
+    fregLoad(FREG_PATTERN);
+
+    for (round = 0; round < FREG_ROUNDS; round++)
+    {
+        Signal(t, fpuTaskSig);
+        Wait(schedSig);
+        bad += fregCheck(FREG_PATTERN);
+    }
+    while (fregTaskOk < 0)
+        asm volatile("" ::: "memory");
+
+    if (bad || fregTaskOk != 1)
+    {
+        krnUartPutStr("[testfpu] FAIL: f registers (boot ");
+        krnUartPutDec(bad);
+        krnUartPutStr(" lost, task ");
+        krnUartPutDec(fregTaskOk);
+        krnUartPutStr(")\n");
+        return 0;
+    }
+    krnUartPutStr("[testfpu] f8-f15 kept across 16 switches\n");
+    return 1;
+}
+#endif
+
 static int krnFpuTest(void)
 {
     struct TagItem tags[] =
@@ -114,6 +222,16 @@ static int krnFpuTest(void)
     bootOk = (v == check);
 
     ok = bootOk && fpuTaskOk == 1;
+#ifndef __riscv_flen
+    /* A soft-float image: the F registers too, if this core has them */
+    if (!krnRVHasFPU())
+        krnUartPutStr("[testfpu] no F on this core\n");
+    else if (ok && !krnFRegTest())
+    {
+        FreeSignal(sigbit);
+        return 0;
+    }
+#endif
     if (ok)
         krnUartPutStr("[testfpu] PASS - FPU state preserved across switches\n");
     else

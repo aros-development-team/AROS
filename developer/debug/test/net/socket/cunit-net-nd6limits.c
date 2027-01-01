@@ -28,7 +28,7 @@ struct Library *MiamiBase = NULL;
 static const char *ifname = "eth0";
 static unsigned ifindex;
 
-#define NEED_IF() do { if (ifindex == 0) { CU_PASS("no IPv6 interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (ifindex == 0) { ST_SKIP("no IPv6 interface"); return; } } while (0)
 
 int init_suite(void) { return SocketBase != NULL && MiamiBase != NULL ? 0 : -1; }
 int clean_suite(void) { return 0; }

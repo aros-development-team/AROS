@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2004-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -85,6 +85,13 @@
     if(!et)
     {
         /* only ETasks are fertile */
+        errno = ECHILD;
+        return -1;
+    }
+
+    /* POSIX: no child to wait for is an error, not a wait without end. */
+    if (ChildStatus(0) == CHILD_NOTFOUND)
+    {
         errno = ECHILD;
         return -1;
     }

@@ -1,0 +1,13 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+USER_LDFLAGS := -static
+USER_CFLAGS := -fomit-frame-pointer
+
+# Selected by the native Amiga graphics test group, normal and quick.
+#MM test-graphics-rastportregisters : includes linklibs
+
+%build_progs mmake=test-graphics-rastportregisters \
+    files=rastportregisters targetdir=$(AROS_TESTS)/graphics/rastportregisters
+
+%common

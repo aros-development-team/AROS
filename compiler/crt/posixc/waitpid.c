@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2004-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <aros/debug.h>
@@ -88,7 +88,6 @@
     struct ETask *et;
     ULONG tid = pid;
     pid_t ret = -1;
-    int exchildno;
 
     D(bug("waitpid(%d, %p, %d)\n", pid, status, options));
 
@@ -110,6 +109,16 @@
     if (pid == -1)
         tid = 0;
 
+    if (tid == 0)
+    {
+        /* POSIX: no child to wait for is an error, not a wait without end. */
+        if (ChildStatus(0) == CHILD_NOTFOUND)
+        {
+            errno = ECHILD;
+            return -1;
+        }
+    }
+
     if(tid != 0 && ChildStatus(tid) == CHILD_NOTFOUND)
     {
         /* error if there's no such child */
@@ -124,13 +133,7 @@
         return -1;
     }
     
-    /* not very pretty, perhaps we need a function for counting dead
-       children? */
-    ListLength(&et->et_TaskMsgPort.mp_MsgList, exchildno);
-    if ((options & WNOHANG) && (
-        (tid != 0 && ChildStatus(tid) != CHILD_EXITED) ||
-        (tid == 0 && exchildno == 0)
-    ))
+    if ((options & WNOHANG) && ChildStatus(tid) != CHILD_EXITED)
     {
         D(bug("waitpid: no dead children\n"));
         /* no dead children atm */

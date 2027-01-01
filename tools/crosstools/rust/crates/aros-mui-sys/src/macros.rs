@@ -8,6 +8,7 @@ pub trait TagValue {
 impl TagValue for i32  { fn into_iptr(self) -> IPTR { self as IPTR } } // sign-extend, som C
 impl TagValue for u32  { fn into_iptr(self) -> IPTR { self as IPTR } }
 impl TagValue for bool { fn into_iptr(self) -> IPTR { self as IPTR } }
+#[cfg(target_pointer_width = "64")] // on 32-bit targets IPTR is u32
 impl TagValue for IPTR { fn into_iptr(self) -> IPTR { self } }
 impl<T> TagValue for *mut T   { fn into_iptr(self) -> IPTR { self as IPTR } }
 impl<T> TagValue for *const T { fn into_iptr(self) -> IPTR { self as IPTR } }

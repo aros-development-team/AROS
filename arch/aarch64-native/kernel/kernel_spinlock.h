@@ -6,13 +6,13 @@
     Desc: Atomic steps of the kernel spinlock, AArch64 version.
           See rom/kernel/kernel_spinlock.h for what each one must do.
 
-    Every update is one exclusive load and store on the whole word. A CPU
-    that has to wait parks in wfe; the releasing CPU wakes it with sev. An
-    event that arrives between a failed attempt and the wfe stays latched,
-    so the wfe returns at once and no wake-up is lost.
+    Every update is one exclusive load and store on the whole word. A failed
+    attempt leaves the word in the exclusive monitor and the CPU parks in
+    wfe: the store that releases the lock clears the monitor, and that is
+    the event that wakes it. It stays latched when it comes before the wfe,
+    so no wake-up is lost and a release needs no dsb and sev.
 */
 
-#include <asm/cpu.h>
 #include <aros/types/spinlock_s.h>
 
 #define KRN_SPINLOCK_ATOMICS
@@ -31,11 +31,9 @@ static inline BOOL krnSpinTryWrite(spinlock_t *lock)
     {
         asm volatile(
                 "       ldaxr   %w0, [%2]       \n\t"   // Load the lock value, gaining exclusive access
-                "       cbnz    %w0, 1f         \n\t"   // Taken - give up
+                "       cbnz    %w0, 1f         \n\t"   // Taken - give up, monitor armed
                 "       stxr    %w1, %w3, [%2]  \n\t"   // Try to write the write-locked value
-                "       b       2f              \n\t"
-                "1:     clrex                   \n\t"   // Drop the dangling exclusive monitor
-                "2:                             \n\t"
+                "1:                             \n\t"
                 : "=&r"(lock_value), "=&r"(tmp)
                 : "r"(&lock->lock), "r"(SPINLOCKF_WRITE), "1"(0)
                 : "memory"
@@ -54,12 +52,10 @@ static inline BOOL krnSpinTryRead(spinlock_t *lock)
         asm volatile(
                 "       ldaxr   %w0, [%3]       \n\t"   // Load the lock value, gaining exclusive access
                 "       tst     %w0, %w4        \n\t"   // Held for writing?
-                "       b.ne    1f              \n\t"   // Give up
+                "       b.ne    1f              \n\t"   // Give up, monitor armed
                 "       add     %w1, %w0, #1    \n\t"   // One more reader
                 "       stxr    %w2, %w1, [%3]  \n\t"   // Try to write the new reader count
-                "       b       2f              \n\t"
-                "1:     clrex                   \n\t"   // Drop the dangling exclusive monitor
-                "2:                             \n\t"
+                "1:                             \n\t"
                 : "=&r"(lock_value), "=&r"(newval), "=&r"(tmp)
                 : "r"(&lock->lock), "r"(SPINLOCK_BUSY_FOR_READ), "2"(0)
                 : "memory", "cc"
@@ -69,15 +65,10 @@ static inline BOOL krnSpinTryRead(spinlock_t *lock)
     return !(lock_value & SPINLOCK_BUSY_FOR_READ);
 }
 
-/*
- * stlr publishes the critical section before the clear; the dsb keeps the
- * sev from overtaking it and leaving a waiter parked.
- */
+/* stlr publishes the critical section before the clear */
 static inline void krnSpinReleaseWrite(spinlock_t *lock)
 {
     asm volatile("stlr wzr, [%0]" :: "r"(&lock->lock) : "memory");
-    dsb();
-    sev();
 }
 
 static inline void krnSpinReleaseRead(spinlock_t *lock)
@@ -100,15 +91,9 @@ static inline void krnSpinReleaseRead(spinlock_t *lock)
                 : "memory", "cc"
         );
     } while (tmp);
-
-    /* Wake the waiters when the last reader has left */
-    if ((lock_value & 0x00ffffff) == 1)
-    {
-        dsb();
-        sev();
-    }
 }
 
+/* Only straight after a failed attempt, which armed the monitor */
 static inline void krnSpinPause(void)
 {
     asm volatile("wfe" ::: "memory");

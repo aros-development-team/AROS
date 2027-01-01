@@ -49,6 +49,8 @@ void FlushUnit(LIBBASETYPEPTR, struct e1000Unit *, UBYTE, BYTE);
 BOOL AddressFilter(struct e1000Base *, struct e1000Unit *, UBYTE *);
 BOOL CopyPacket(struct e1000Base *, struct e1000Unit *, struct IOSana2Req *, UWORD, UWORD, struct eth_frame *);
 struct MsgPort *e1000func_queue_port(struct e1000Unit *, struct IOSana2Req *);
+ULONG ReadCarrier(struct e1000Unit *);
+VOID RecordEvent(struct e1000Unit *, struct IOSana2Req *, ULONG);
 VOID ReportEvents(struct e1000Base *, struct e1000Unit *, ULONG);
 struct TypeStats *FindTypeStats(struct e1000Base *, struct e1000Unit *, struct MinList *, ULONG);
 

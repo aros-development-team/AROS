@@ -13,6 +13,7 @@ import subprocess  # nosec B404 - the developer explicitly selects a compiler
 import tempfile
 
 from run_bitmap_result import extract_function
+from run_guest_objects import write_previous
 
 ACCESSORS = ('m68k_in_mem', 'm68k_read16', 'm68k_read32', 'm68k_write_allowed', 'm68k_write16',
              'm68k_write32', 'm68k_to_host', 'm68k_to_host_or_shadow')
@@ -53,6 +54,7 @@ def run(args, output):
             'const struct M68KThunkEntry m68kemu_datatypes_manual[] = {', 1)[1].split('};', 1)[0]
 
     output.mkdir(parents=True, exist_ok=True)
+    write_previous(args.source_root, output)
     headers = args.source_root / 'compiler/include'
     picture = (headers / 'datatypes/pictureclass.h').read_text(encoding='latin-1')
     dt_class = (headers / 'datatypes/datatypesclass.h').read_text(encoding='latin-1')
@@ -96,6 +98,8 @@ def run(args, output):
     body.append('static IPTR dispatch_layout(struct M68KEmuContext *ctx, ULONG mo,'
                 ' Object *o, ULONG mmsg)\n{\n' + dispatch + '\n}\n')
 
+    body.extend(extract_function(boopsi, name) for name in (
+        'shadow_typed', 'm68k_tag_item', 'head_in_ram', 'previous_in', 'previous_out'))
     if manual_table:
         body.append(extract_function(boopsi, 'dt_native'))
     if vector(manual_table, 66):

@@ -77,7 +77,8 @@ def run(args, output):
         (header, ('M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES', 'M68KEMU_LOCK_OWNED', 'M68KEMU_LOCK_BORROWED', 'M68KEMU_HEAP_BASE')),
         (tasks, ('LN_TYPE', 'MP_FLAGS', 'MP_SIGBIT', 'MP_SIGTASK', 'MP_LIST')),
         (utility, ('TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER')),
-        (dos / 'dostags.h', ('NP_Dummy', 'NP_CurrentDir', 'NP_ConsoleTask', 'SYS_Dummy', 'SYS_Input',
+        (dos / 'dostags.h', ('NP_Dummy', 'NP_CurrentDir', 'NP_ConsoleTask',
+                             'NP_ExitCode', 'NP_ExitData', 'SYS_Dummy', 'SYS_Input',
                              'SYS_Output', 'SYS_Error', 'SYS_ScriptInput', 'SYS_CliNumPtr',
                              'SYS_DupStream')),
         (dos / 'dos.h', ('DOSFALSE', 'DOSTRUE', 'ERROR_ACTION_NOT_KNOWN',
@@ -163,7 +164,7 @@ def run(args, output):
     carrier += ''.join(extract_struct(task_source, n, tasks.name)
                        for n in ('M68KCarrier', 'M68KWBCarrier'))
     task_functions = ('list_addtail', 'list_remhead', 'm68k_port_is_68k', 'm68k_port_getmsg',
-                      'm68k_port_wait', 'm68k_deliver')
+                      'm68k_port_wait', 'deliver_carrier', 'm68k_deliver')
     if projected:
         task_functions += ('fh_reply_port_valid', 'm68k_fh_putmsg')
     if args.sendpkt:

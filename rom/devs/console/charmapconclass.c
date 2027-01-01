@@ -1403,8 +1403,18 @@ static BOOL charmapcon_mouse_cell(Class *cl, Object *o, LONG *xp, LONG *yp,
      x = e->ie_X - w->LeftEdge;
      y = e->ie_Y - w->TopEdge;
      */
-    x = w->MouseX;
-    y = w->MouseY;
+    if (w->Flags & WFLG_GIMMEZEROZERO)
+    {
+        /* GZZMouse is relative to the inner GZZ layer, which is also the
+         * coordinate space used by this window's console RastPort. */
+        x = w->GZZMouseX;
+        y = w->GZZMouseY;
+    }
+    else
+    {
+        x = w->MouseX;
+        y = w->MouseY;
+    }
 
     /* Inside the console area? */
     if (x >= GFX_XMIN(o) && x <= GFX_XMAX(o) &&

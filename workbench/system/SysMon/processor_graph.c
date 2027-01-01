@@ -27,25 +27,6 @@ struct ProcessorGraph_DATA
     struct Hook *pg_GraphReadHooks;
 };
 
-struct cpuPen {
-    ULONG r;
-    ULONG g;
-    ULONG b;
-};
-
-#define PROCESSORPEN_COUNT 8
-struct cpuPen processorPens[PROCESSORPEN_COUNT] =
-{
-  { 0x9B9B9B9B, 0xDEDEDEDE, 0xC0C0C0C0 },
-  { 0x9E9E9E9E, 0x9B9B9B9B, 0xDEDEDEDE },
-  { 0xDEDEDEDE, 0x9B9B9B9B, 0xBABABABA },
-  { 0xDEDEDEDE, 0xB5B5B5B5, 0x9B9B9B9B },
-  { 0xDEDEDEDE, 0x9B9B9B9B, 0x9E9E9E9E },
-  { 0xA6A6A6A6, 0xDEDEDEDE, 0x9B9B9B9B },
-  { 0x9B9B9B9B, 0xB2B2B2B2, 0xDEDEDEDE },
-  { 0xE4E4E4E4, 0xEBEBEBEB, 0x2A2A2A2A }
-};
-
 #define PROCGF_SINGLE   (1 << 1)
 
 #define SETUP_PROCGRAPH_INST_DATA       struct ProcessorGraph_DATA *data = INST_DATA(CLASS, self)
@@ -196,8 +177,8 @@ Object *ProcessorGraph__OM_NEW(Class *CLASS, Object *self, struct opSet *message
             }
             else
             {
+                /* No pen is set: the graph draws each source with its configured palette. */
                 procDataSource = (APTR)DoMethod(procGuage, MUIM_Graph_GetSourceHandle, i);
-                DoMethod(procGuage, MUIM_Graph_SetSourceAttrib, procDataSource, MUIV_Graph_Source_PenSrc, &processorPens[i % PROCESSORPEN_COUNT]);
             }
 
             data->pg_GraphReadHooks[i].h_Entry = (APTR)GraphReadProcessorValueFunc;

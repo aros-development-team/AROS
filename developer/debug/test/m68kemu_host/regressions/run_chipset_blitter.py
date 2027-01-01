@@ -30,7 +30,7 @@ def prepare(root, output):
                  if re.match(r'^#define (NEST_SENTINEL|SENTINEL_ADDR)\s', line)]
     assert len(constants) == 2
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
-    methods = 'customRead16 customWrite16 read8 read16 write8 write16'
+    methods = 'taskRemoved customRead16 customWrite16 read8 read16 write8 write16'
     methods += input_guards(cpu.read_text())
     (output / 'methods.inc').write_text(device_methods(cpu, methods))
     (output / 'engine.inc').write_text(''.join(extract_function(cpu, name) for name in (

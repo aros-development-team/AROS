@@ -71,7 +71,8 @@ def prepare(source, output):
              'M68K_PR_CLI', 'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE',
              'M68K_CLI_COMMANDNAME', 'M68K_PR_WINDOWPTR', 'M68K_PR_ARGUMENTS',
              'M68K_PR_MSGPORT', 'M68K_TC_USERDATA', 'M68K_EXECBASE_THISTASK',
-             'M68KEMU_FAULT_STUB',
+             'M68KEMU_FAULT_STUB', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_TASKS',
+             'SIGB_M68KEMU', 'SIGF_M68KEMU',
              'NT_MSGPORT', 'NT_MESSAGE', 'NT_PROCESS', 'PA_SIGNAL', 'PA_IGNORE',
              'MP_LIST', 'MP_SIGBIT', 'NOTIFY_CLASS', 'NOTIFY_CODE', 'IDCMP_MENUVERIFY')
     constants = []
@@ -111,6 +112,11 @@ def prepare(source, output):
         ''.join(extract_function(tasks, fn) for fn in task_functions) +
         extract_startup_block(moira) +
         ''.join(extract_function(thunks, fn) for fn in message_thunks))
+    (output / 'inline-caller.inc').write_text(
+        extract_function(tasks, 'm68k_ts_drop') +
+        extract_function(header, 'm68k_to_host_or_shadow') +
+        extract_function(thunks, 'm68k_native_task') +
+        extract_function(thunks, 'thunk_exec_Signal'))
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -118,6 +124,7 @@ def prepare(source, output):
         source_inputs={str(p): sha(p) for p in (header, offsets, shadow, thunks, tasks, moira, *native)},
         has_process_port=has_port,
         actual_functions=['m68k_process_of', 'm68k_in_mem', *task_functions, *message_thunks] +
+                         ['m68k_ts_drop', 'm68k_to_host_or_shadow', 'm68k_native_task', 'thunk_exec_Signal'] +
                          (['m68k_process_port'] if has_port else []),
         actual_initializer='Complete Override ThisTask compound block of shadow_init_execbase',
         actual_startup='Complete running branch that queues startup in M68KEmu_Execute',

@@ -1,5 +1,5 @@
 /*
-    Copyright  1995-2019, The AROS Development Team. All rights reserved.
+    Copyright  1995-2026, The AROS Development Team. All rights reserved.
 */
 
 /**************************************************************************************************/
@@ -65,6 +65,10 @@ struct PNGStuff
 
 /**************************************************************************************************/
 
+/* Allocate storage for libpng through AllocVec. Report an allocation error
+ * through libpng when a decoder context is available; otherwise return the
+ * allocation result. The corresponding release callback uses FreeVec.
+ */
 png_voidp my_malloc_fn(png_structp png_ptr, png_size_t size)
 {
     png_voidp ret;
@@ -80,6 +84,9 @@ png_voidp my_malloc_fn(png_structp png_ptr, png_size_t size)
 
 /**************************************************************************************************/
 
+/* Release a libpng allocation through FreeVec. The context parameter is
+ * unused.
+ */
 void my_free_fn(png_structp png_ptr, png_voidp ptr)
 {
     FreeVec(ptr);
@@ -87,6 +94,11 @@ void my_free_fn(png_structp png_ptr, png_voidp ptr)
 
 /**************************************************************************************************/
 
+/* Emit the libpng diagnostic when debugging is enabled. Jump to the
+ * current libpng recovery frame if png_ptr and its jump buffer are
+ * available; otherwise return. The caller must establish the recovery
+ * frame before using this callback for error recovery.
+ */
 void my_error_fn(png_structp png_ptr, png_const_charp error_msg)
 {
     D(bug("PNG error: %s\n", error_msg ? error_msg : ""));
@@ -96,6 +108,9 @@ void my_error_fn(png_structp png_ptr, png_const_charp error_msg)
 
 /**************************************************************************************************/
 
+/* Emit the supplied libpng warning through the module debug output when
+ * enabled. No status is returned.
+ */
 void my_warning_fn(png_structp png_ptr, png_const_charp warning_msg)
 {
     D(bug("PNG warning: %s\n", warning_msg ? warning_msg : ""));
@@ -103,6 +118,10 @@ void my_warning_fn(png_structp png_ptr, png_const_charp warning_msg)
 
 /**************************************************************************************************/
 
+/* Read the requested bytes through the DOS stream associated with the
+ * libpng context. Report a libpng error if the requested read is not
+ * completed. The callback does not own the stream.
+ */
 void my_read_fn(png_structp png_ptr, png_bytep data, png_size_t length)
 {
     BPTR        file = MKBADDR(png_get_io_ptr(png_ptr));
@@ -115,6 +134,10 @@ void my_read_fn(png_structp png_ptr, png_bytep data, png_size_t length)
     }
 }
 
+/* Write the requested bytes through the DOS stream associated with the
+ * libpng context. Report a libpng error if the requested write is not
+ * completed. The callback does not own the stream.
+ */
 void my_write_fn(png_structp png_ptr, png_bytep data, png_size_t length)
 {
     BPTR        file = MKBADDR(png_get_io_ptr(png_ptr));
@@ -127,6 +150,9 @@ void my_write_fn(png_structp png_ptr, png_bytep data, png_size_t length)
     }
 }
 
+/* Invoke DOS Flush on the associated output stream. The implementation
+ * reports a libpng error when Flush returns nonzero.
+ */
 void my_flush_fn(png_structp png_ptr)
 {
     BPTR        file = MKBADDR(png_get_io_ptr(png_ptr));
@@ -139,6 +165,10 @@ void my_flush_fn(png_structp png_ptr)
 
 /**************************************************************************************************/
 
+/* Set the current DOS error and optionally emit a diagnostic. The caller is
+ * responsible for destroying library state and releasing allocations; the
+ * context argument is not used for cleanup.
+ */
 static void PNG_Exit(struct PNGStuff *png, LONG errorcode)
 {
     D(if (errorcode) bug("png.datatype/PNG_Exit(): IoErr %ld\n", errorcode));
@@ -147,6 +177,18 @@ static void PNG_Exit(struct PNGStuff *png, LONG errorcode)
 
 /**************************************************************************************************/
 
+/* Load file-backed PNG data into the picture superclass. Require width
+ * and height in 1 through 65535, a transformed row size in 1 through
+ * 0x7fffffff bytes, and, for interlaced images, a total row-buffer size
+ * no greater than 0x7fffffff bytes. Report invalid sizes through libpng.
+ * Retain the cleanup handles and current row-buffer pointer across
+ * libpng's error jump; destroy the read structures and free the current
+ * row buffer on that path. Leave the borrowed source stream open.
+ * Return TRUE on success and FALSE on reported failure. A RAM object
+ * with a bitmap header and no source handle also returns TRUE and sets
+ * IoErr to zero. A short file-header read returns FALSE without
+ * explicitly setting a new DOS error.
+ */
 static BOOL LoadPNG(struct IClass *cl, Object *o)
 {
     struct PNGStuff         png;
@@ -155,7 +197,9 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
         BPTR                 bptr;
     } filehandle;
     struct BitMapHeader     *bmhd;
-    UBYTE                   *buffer = NULL;
+    UBYTE                   *volatile buffer = NULL;
+    png_structp             cleanup_png;
+    png_infop               cleanup_info, cleanup_end;
     IPTR                    sourcetype;
     STRPTR                  name;
     UBYTE                   fileheader[HEADER_CHECK_SIZE];
@@ -237,10 +281,16 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
 
     png_set_sig_bytes(png.png_ptr, HEADER_CHECK_SIZE);
 
+    /* The decoder changes png metadata after setjmp. Keep the cleanup
+     * handles unchanged and the row allocation pointer volatile. */
+    cleanup_png = png.png_ptr;
+    cleanup_info = png.png_info_ptr;
+    cleanup_end = png.png_end_info_ptr;
+
     if (setjmp(png_jmpbuf(png.png_ptr)))
     {
         D(bug("png.datatype/LoadPNG(): Error!\n"));
-        png_destroy_read_struct(&png.png_ptr, &png.png_info_ptr, &png.png_end_info_ptr);
+        png_destroy_read_struct(&cleanup_png, &cleanup_info, &cleanup_end);
         FreeVec(buffer);
         PNG_Exit(&png, ERROR_UNKNOWN);
         return FALSE;
@@ -250,6 +300,11 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
     png_get_IHDR(png.png_ptr, png.png_info_ptr,
                  &png.png_width, &png.png_height, &png.png_bits,
                  &png.png_type, &png.png_lace, NULL, NULL);
+
+    /* BitMapHeader stores the dimensions as UWORDs. */
+    if (!png.png_width || !png.png_height ||
+        png.png_width > 0xffff || png.png_height > 0xffff)
+        png_error(png.png_ptr, "Image dimensions out of range!");
 
     D(
         bug("[png.datatype] %s: PNG IHDR: %ldx%ldx  (type:%d, lace:%d)\n", __func__,
@@ -503,16 +558,23 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
 
     {
         ULONG buffersize, modulo, y;
+        png_size_t rowbytes;
         UBYTE *buf;
 
-        buffersize = png_get_rowbytes(png.png_ptr, png.png_info_ptr);
+        rowbytes = png_get_rowbytes(png.png_ptr, png.png_info_ptr);
+        if (!rowbytes || rowbytes > 0x7fffffffUL)
+            png_error(png.png_ptr, "Image row size out of range!");
+        buffersize = rowbytes;
         if (png.png_lace == PNG_INTERLACE_NONE)
         {
             modulo = 0;
         }
         else
         {
-            modulo = buffersize; buffersize *= png.png_height;
+            if (png.png_height > 0x7fffffffUL / buffersize)
+                png_error(png.png_ptr, "Image buffer size out of range!");
+            modulo = buffersize;
+            buffersize *= png.png_height;
         }
 
         buffer = AllocVec(buffersize, 0);
@@ -565,6 +627,12 @@ static BOOL LoadPNG(struct IClass *cl, Object *o)
     return TRUE;
 }
 
+/* Write the picture as raw PNG, selecting palette, RGB or alpha output from
+ * the bitmap depth. A raw write with no file handle is a capability query.
+ * Return TRUE on successful completion, FALSE on reported failures. The
+ * output stream is borrowed. Some failure paths return without destroying
+ * the write structures. Palette allocation is not checked for failure.
+ */
 static BOOL SavePNG(struct IClass *cl, Object *o, struct dtWrite *dtw)
 {
     struct PNGStuff         png;
@@ -740,6 +808,11 @@ static BOOL SavePNG(struct IClass *cl, Object *o, struct dtWrite *dtw)
 
 /**************************************************************************************************/
 
+/* Create the superclass object and load PNG state into it. Return the
+ * resulting object as IPTR, or zero after creation failure or disposal of an
+ * object whose load failed. The method does not explicitly save and restore
+ * IoErr across disposal.
+ */
 IPTR PNG__OM_NEW(struct IClass *cl, Object *o, Msg msg)
 {
     IPTR retval = DoSuperMethodA(cl, o, (Msg)msg);
@@ -756,6 +829,9 @@ IPTR PNG__OM_NEW(struct IClass *cl, Object *o, Msg msg)
 
 /**************************************************************************************************/
 
+/* Dispatch DTWM_RAW to the PNG writer and forward other modes to the
+ * superclass. Return the selected method's result.
+ */
 IPTR PNG__DTM_WRITE(Class *cl, Object *o, struct dtWrite *dtw)
 {
     D(bug("png.datatype/DT_Dispatcher: Method DTM_WRITE\n"));

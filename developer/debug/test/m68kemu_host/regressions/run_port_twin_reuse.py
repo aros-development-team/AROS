@@ -52,6 +52,7 @@ def prepare(root, output):
     memory = bridge / 'm68kemu_memory.c'
     thunks = bridge / 'm68kemu_thunks.c'
     devices = bridge / 'm68kemu_devices.c'
+    tasks = bridge / 'm68kemu_tasks.c'
     exec_memory = root / 'compiler/include/exec/memory.h'
 
     header_text = header.read_text()
@@ -61,6 +62,7 @@ def prepare(root, output):
         'RGN_CHIP', 'RGN_FAST', 'M68KEMU_CHIP_END', 'FB_NEXT', 'FB_SIZE',
         'M68KEMU_ROM_BASE', 'M68KEMU_ROM_SIZE', 'M68KEMU_ROM_END',
         'M68KEMU_MAX_IOREQS', 'M68KEMU_MAX_SHADOWS', 'SIGB_M68KEMU',
+        'EXEC_REMOVE_WAIT_TICKS',
     )) + definitions(offsets.read_text(), (
         'M68KEMU_HEAP_HDR', 'M68KEMU_HEAP_MIN_SPLIT',
         'M68K_MH_FIRST', 'M68K_MH_FREE',
@@ -69,6 +71,10 @@ def prepare(root, output):
         'MEMB_FAST', 'MEMF_FAST', 'MEMB_CLEAR', 'MEMF_CLEAR',
         'MEMB_PUBLIC', 'MEMF_PUBLIC',
     ))
+    constants += definitions(offsets.read_text(), ('M68K_SIZEOF_TASK',))
+    exec_errors = root / 'compiler/include/exec/errors.h'
+    constants += definitions(exec_errors.read_text(encoding='latin-1'),
+                             ('IOERR_ABORTED', 'IOERR_NOCMD'))
     start = re.search(r'^#define IO_(MSGTYPE|REPLYPORT)', devices_text, re.M).start()
     constants += devices_text[start:devices_text.index('static struct M68KIoMap *io_find')]
     if 'void m68k_port_twins_freed(' in devices_text:
@@ -79,6 +85,10 @@ def prepare(root, output):
 
     iomap = re.search(r'struct M68KIoMap\s*\{[^}]*\}', header_text, re.S).group()
     (output / 'iomap.inc').write_text(iomap + ';\n')
+    runner = re.search(r'^struct M68KExecTask\n\{[^}]*\};', tasks.read_text(), re.M).group()
+    (output / 'runner.inc').write_text(runner + '\n')
+    removal = ('exec_task_forget', 'm68k_exec_detach', 'exec_task_wait_removal')
+    (output / 'removal.inc').write_text(''.join(function(tasks, n) for n in removal))
 
     accessors = ['m68k_in_mem', 'm68k_read16', 'm68k_read32']
     if re.search(r'^static inline BOOL m68k_write_allowed\s*\(', header_text, re.M):
@@ -105,6 +115,9 @@ def prepare(root, output):
     if 'static void io_refresh_reply_port(' in devices_text:
         dev_names.append('io_refresh_reply_port')
     dev_names += ['io_submit_map', 'io_wait']
+    wait_index = dev_names.index('io_wait')
+    dev_names[wait_index:wait_index] = ['io_wait_polls', 'io_wait_cancel']
+    dev_names += ['audio_copy_done', 'm68k_WaitIO']
     dev_code = ''.join(function(devices, n) for n in dev_names)
 
     heap_code = ''.join(function(memory, n) for n in (

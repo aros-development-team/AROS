@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Header for dos.library
 */
@@ -216,7 +216,9 @@ AROS_UFH3S(struct DosLibrary *, DosInit,
 
         /* initialize segment data list */
         NEWLIST(&((struct IntDosBase *)DOSBase)->segdata);
+        NEWLIST((struct List *)&((struct IntDosBase *)DOSBase)->running);
         InitSemaphore(&((struct IntDosBase *)DOSBase)->segsem);
+        InitSemaphore(&((struct IntDosBase *)DOSBase)->devprocsem);
         taskarray = AllocMem(sizeof(IPTR) + sizeof(APTR) * 20, MEMF_CLEAR);
         if (!taskarray)
         {

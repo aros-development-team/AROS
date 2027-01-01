@@ -55,7 +55,7 @@ static const u_char none[1];     /* no options */
 #define T1  "fe80::4d54:9"
 #define T2  "fe80::4d54:a"
 
-#define NEED_IF() do { if (!ready) { CU_PASS("no suitable interface - skipping"); return; } } while (0)
+#define NEED_IF() do { if (!ready) { ST_SKIP("no suitable interface"); return; } } while (0)
 
 /* ------------------------------------------------------------- messages */
 

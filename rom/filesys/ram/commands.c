@@ -22,7 +22,6 @@ MA 02111-1307, USA.
 
 */
 
-#include <aros/config.h>
 #include <aros/debug.h>
 
 #include "handler_protos.h"
@@ -91,14 +90,6 @@ BOOL CmdStartup(struct Handler *handler, STRPTR name, struct DeviceNode *dev_nod
    else
       error = 1;
 
-#if !(AROS_FLAVOUR & AROS_FLAVOUR_BINCOMPAT)
-   base = OpenLibrary("locale.library", LOCALE_VERSION);
-   if(base != NULL)
-      LocaleBase = base;
-   else
-      error = 1;
-#endif
-
    /* Initialise private handler structure */
 
    if(error == 0)
@@ -148,10 +139,6 @@ BOOL CmdStartup(struct Handler *handler, STRPTR name, struct DeviceNode *dev_nod
 
       AddDosEntry(volume);
       handler->volume = volume;
-
-      /* Open default locale */
-      if (LocaleBase)
-          handler->locale = OpenLocale(NULL);
 
       /* Initialise notification handling */
 
@@ -1818,9 +1805,6 @@ BOOL CmdSetComment(struct Handler *handler, struct Lock *lock,
 {
    LONG error = 0;
    struct Object *object;
-   const TEXT *p;
-   TEXT ch;
-   struct Locale *locale;
    PINT block_diff;
 
    /* Get object */
@@ -1836,13 +1820,6 @@ BOOL CmdSetComment(struct Handler *handler, struct Lock *lock,
    if(StrSize(comment)
       > sizeof(((struct FileInfoBlock *)NULL)->fib_Comment))
       error = ERROR_COMMENT_TOO_BIG;
-
-   /* Check comment doesn't have any strange characters in it */
-   if ((locale = handler->locale)) {
-       for(p = comment; (ch = *p) != '\0'; p++)
-           if((ch & 0x80) == 0 && (!IsPrint(locale, ch) || IsCntrl(locale, ch)))
-               error = ERROR_INVALID_COMPONENT_NAME;
-   }
 
    /* Check volume isn't write-protected */
 

@@ -19,6 +19,46 @@
 
 #define LayersBase (struct LayersBase *)(GfxBase->gb_LayersBase)
 
+/*
+ * Blit within one RastPort. When the two rectangles overlap, the blit is cut
+ * across the direction of the move into strips no larger than the distance,
+ * and the strips are done in the order in which none of them reads what an
+ * earlier one has written. Without a distance every pixel depends only on
+ * itself, and a single blit does it all.
+ */
+static void self_ClipBlit(struct RastPort *rp, WORD xSrc, WORD ySrc,
+                          WORD xDest, WORD yDest, WORD xSize, WORD ySize,
+                          UBYTE minterm, struct GfxBase *GfxBase)
+{
+    LONG dx = xDest - xSrc, dy = yDest - ySrc;
+    LONG absdx = (dx < 0) ? -dx : dx;
+    LONG absdy = (dy < 0) ? -dy : dy;
+    LONG stripw = xSize, striph = ySize;
+    LONG x, y;
+
+    if((dx || dy) && (absdx < xSize) && (absdy < ySize)) {
+        /* take the direction that needs fewer strips */
+        if(absdy * xSize >= absdx * ySize)
+            striph = absdy;
+        else
+            stripw = absdx;
+    }
+
+    for(y = 0; y < ySize; y += striph) {
+        LONG h = MIN(striph, ySize - y);
+        LONG yoffs = (dy > 0) ? ySize - y - h : y;
+
+        for(x = 0; x < xSize; x += stripw) {
+            LONG w = MIN(stripw, xSize - x);
+            LONG xoffs = (dx > 0) ? xSize - x - w : x;
+
+            internal_ClipBlit(rp, xSrc + xoffs, ySrc + yoffs,
+                              rp, xDest + xoffs, yDest + yoffs,
+                              w, h, minterm, GfxBase);
+        }
+    }
+}
+
 /*****************************************************************************
 
     NAME */
@@ -128,7 +168,18 @@
     if(li_locked) UnlockLayerInfo(srcRP->Layer->LayerInfo);
 
     /* check for overlapping blits */
-    if(srcRP == destRP) {
+    if((srcRP == destRP) && ((minterm & 0xF0) != 0xC0)) {
+        /* MoveRaster() can only copy, any other minterm has to be blitted */
+        self_ClipBlit(srcRP,
+                      xSrc,
+                      ySrc,
+                      xDest,
+                      yDest,
+                      xSize,
+                      ySize,
+                      minterm,
+                      GfxBase);
+    } else if(srcRP == destRP) {
         struct Rectangle Rect;
 
         /* Combine source and destination rectangles to check for overlapping areas */

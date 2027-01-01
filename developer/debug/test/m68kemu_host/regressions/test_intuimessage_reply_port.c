@@ -58,11 +58,14 @@ struct M68KStructLayout { const char *name; ULONG m68k_size; UWORD shadow_type; 
 struct M68KEmuContext
 {
     UBYTE mem[0x4000]; ULONG mem_size;
-    struct { ULONG m68k_addr; void *native_ptr; UWORD type; UBYTE streams_valid; } shadow_map[M68KEMU_MAX_SHADOWS];
+    struct {
+        ULONG m68k_addr; void *native_ptr; UWORD type;
+        UBYTE saved_addr_only; UBYTE streams_valid;
+    } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
     BOOL shadow_full_logged, trace_calls, trace_end, trace_after_msg;
     char program_name[16];
-    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
+    struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; } gadmap[M68KEMU_MAX_GADGETS];
     ULONG num_gadmap, num_menumap;
 };
 
@@ -186,6 +189,10 @@ static void requester_end_on_gadgetup(struct M68KEmuContext *ctx, struct IntuiMe
 static BOOL requester_gadget_ended(struct M68KEmuContext *ctx, struct Gadget *g) { (void)ctx; (void)g; return FALSE; }
 static void requesters_drop_ended(struct M68KEmuContext *ctx) { (void)ctx; }
 static void gadget_strinfo_sync(struct M68KEmuContext *ctx) { (void)ctx; }
+static void gt_disp_drop(struct M68KEmuContext *ctx, struct Gadget *g)
+{ (void)ctx; (void)g; }
+static void gt_labels_drop(struct M68KEmuContext *ctx, struct Gadget *g)
+{ (void)ctx; (void)g; } /* Only generic gadgets in this chain. */
 static void menus_sync_back(struct M68KEmuContext *ctx) { (void)ctx; }
 
 #include "imsg_reply_port.inc"
@@ -328,6 +335,14 @@ int main(void)
 
     check_cut_gadget_chain();
     CHECK(bad_frees == 0, "no block was freed that the heap did not hand out");
+    /* Stand in for publication of a new process port at the old native address. */
+    for (UWORD i = 0; i < ctx.num_shadows; i++)
+        if (ctx.shadow_map[i].m68k_addr == rp)
+            ctx.shadow_map[i].saved_addr_only = TRUE;
+    ULONG fresh = M68KEmu_HeapAlloc(&ctx, L_PORT.m68k_size, 0);
+    CHECK(fresh && shadow_register(&ctx, fresh, &intui_port, L_PORT.shadow_type) &&
+          imsg_reply_port(&ctx, &intui_port) == fresh && shadow_lookup(&ctx, rp) == &intui_port,
+          "port readback uses the replacement while the saved address still translates");
     printf("m68kemu IntuiMessage reply port: %u checks, %u failed\n", checks, failed);
     return failed ? 1 : 0;
 }

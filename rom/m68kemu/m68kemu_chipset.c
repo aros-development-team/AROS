@@ -4,6 +4,7 @@
     m68kemu.library - custom chip and CIA register handling
 */
 #include <aros/debug.h>
+#include <exec/errors.h>
 #include <exec/memory.h>
 #include <devices/audio.h>
 #include <devices/timer.h>
@@ -218,14 +219,20 @@ void m68k_chipset_settings(struct M68KEmuContext *ctx)
     }
 }
 
+/* Enables a running Amiga shows in INTENAR for its own handlers. */
+#define INTENA_OS_START (INTF_VERTB | INTF_SOFTINT)
+
 void m68k_chipset_start(struct M68KEmuContext *ctx)
 {
     m68k_chipset_settings(ctx);
 
-    /* Exec starts with both master enables and both CIA servers enabled. */
-    ctx->chipset.dmacon = DMA_MASTER | DMA_BLITTER;
+    /* A running PAL A1200. Only the master and blitter affect DMA here. */
+    ctx->chipset.dmacon = 0x03F0;
+    ctx->chipset.adkcon = 0x1100;
     ctx->chipset.intena = INTF_INTEN | INTF_PORTS | INTF_EXTER;
-    ctx->chipset.adkcon = 0;
+    /* No OS handlers to interrupt. AddIntServer or an INTENA write takes
+       over the selected bit without changing the other one's readback. */
+    ctx->chipset.intena_os = INTENA_OS_START;
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 2; k++)
             ctx->chipset.cia[c].timer[k].counter = ctx->chipset.cia[c].timer[k].latch = 0xFFFF;
@@ -291,6 +298,7 @@ void m68k_chipset_add_int_server(struct M68KEmuContext *ctx, ULONG source, ULONG
     server->priority = priority;
     server->next = *at;
     *at = server;
+    ctx->chipset.intena_os &= ~(1U << source);
     ctx->chipset.intena |= 1U << source;
     m68k_chipset_wake_waiters(ctx);
 }
@@ -319,69 +327,104 @@ void m68k_chipset_rem_int_server(struct M68KEmuContext *ctx, ULONG source, ULONG
     *at = server->next;
     FreeVec(server);
     if (!vector->servers && !vector->owner && !(bit & (INTF_PORTS | INTF_EXTER)))
+    {
+        /* The system's own servers keep such a chain enabled on an Amiga.
+           An enable the program left set reads back, no longer live. */
+        chip->intena_os |= chip->intena & bit & INTENA_OS_START;
         chip->intena &= ~bit;
+    }
 }
 
 /* ── Vertical blank clock ────────────────────────────────────────────
-   A 50 Hz tick from timer.device's E clock; the CPU loop asks every few
-   thousand instructions. */
+   Running and parked CPUs use the same 50 Hz grid from timer.device. */
+
+static UQUAD vbl_now(const struct M68KChipset *chip, ULONG *freq)
+{
+    struct EClockVal ev;
+    struct Device *TimerBase = ((struct timerequest *)chip->vbl_timerio)->tr_node.io_Device;
+    (void)TimerBase;     /* used by the ReadEClock() macro */
+    ULONG f = ReadEClock(&ev);
+
+    if (freq) *freq = f;
+    return ((UQUAD)ev.ev_hi << 32) | ev.ev_lo;
+}
+
+static UQUAD vbl_clock(struct M68KChipset *chip)
+{
+    if (chip->vbl_timerio)
+        return vbl_now(chip, NULL);
+
+    /* only ReadEClock() is used, so the port needs no signal: it would
+       belong to the task that made it, and another may free the context */
+    struct MsgPort *port = AllocMem(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
+    struct timerequest *req = NULL;
+    if (port)
+    {
+        port->mp_Node.ln_Type = NT_MSGPORT;
+        port->mp_Flags = PA_IGNORE;
+        NEWLIST(&port->mp_MsgList);
+        req = (struct timerequest *)CreateIORequest(port, sizeof(struct timerequest));
+    }
+    if (!req || OpenDevice((CONST_STRPTR)"timer.device", UNIT_ECLOCK,
+                           (struct IORequest *)req, 0) != 0)
+    {
+        bug("[m68kemu] no timer.device for the vertical blank clock\n");
+        if (req) DeleteIORequest((struct IORequest *)req);
+        if (port) FreeMem(port, sizeof(struct MsgPort));
+        return 0;
+    }
+    chip->vbl_timerport = port;
+    chip->vbl_timerio = req;
+
+    ULONG freq;
+    UQUAD now = vbl_now(chip, &freq);
+    if (!freq)
+    {
+        bug("[m68kemu] VBL clock: ReadEClock reports frequency 0\n");
+        freq = CIA_ECLOCK;
+    }
+    chip->vbl_efreq = freq;
+    chip->vbl_last = now;
+    chip->vbl_phase = 0;
+    return now;
+}
+
+/* Round the next boundary up to the first observable E tick. */
+static ULONG vbl_period(const struct M68KChipset *chip)
+{
+    return ((UQUAD)chip->vbl_efreq - chip->vbl_phase + VBL_HZ - 1) / VBL_HZ;
+}
 
 BOOL m68k_vbl_due(struct M68KEmuContext *ctx)
 {
-    struct EClockVal ev;
-    struct Device *TimerBase;
-    ULONG elapsed;
+    static ULONG calls;
+    struct M68KChipset *chip = &ctx->chipset;
+    UQUAD now = vbl_clock(chip);
+    if (!chip->vbl_timerio)
+        return FALSE;
 
-    if (!ctx->chipset.vbl_timerio)
+    UQUAD elapsed = now - chip->vbl_last;
+    if ((++calls & 0x3FFF) == 0 && ctx->trace_calls)
     {
-        /* only ReadEClock() is used, so the port needs no signal: it would
-           belong to the task that made it, and another may free the context */
-        struct MsgPort *port = AllocMem(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
-        struct timerequest *req = NULL;
-        if (port)
-        {
-            port->mp_Node.ln_Type = NT_MSGPORT;
-            port->mp_Flags = PA_IGNORE;
-            NEWLIST(&port->mp_MsgList);
-            req = (struct timerequest *)CreateIORequest(port, sizeof(struct timerequest));
-        }
-        if (!req || OpenDevice((CONST_STRPTR)"timer.device", UNIT_ECLOCK, (struct IORequest *)req, 0) != 0)
-        {
-            bug("[m68kemu] no timer.device for the vertical blank clock\n");
-            if (req) DeleteIORequest((struct IORequest *)req);
-            if (port) FreeMem(port, sizeof(struct MsgPort));
-            return FALSE;
-        }
-        ctx->chipset.vbl_timerport = port;
-        ctx->chipset.vbl_timerio = req;
-        TimerBase = req->tr_node.io_Device;
-        (void)TimerBase;     /* used by the ReadEClock() macro */
-        ctx->chipset.vbl_efreq = ReadEClock(&ev);
-        ctx->chipset.vbl_last_lo = ev.ev_lo;
-        ctx->chipset.vbl_last_hi = ev.ev_hi;
+        bug("[m68kemu] VBL clock: call %lu last %08lx%08lx phase %lu now %08lx%08lx\n",
+            (unsigned long)calls, (unsigned long)(chip->vbl_last >> 32),
+            (unsigned long)(ULONG)chip->vbl_last, (unsigned long)chip->vbl_phase,
+            (unsigned long)(now >> 32), (unsigned long)(ULONG)now);
+    }
+    if (elapsed < vbl_period(chip))
         return FALSE;
-    }
-    TimerBase = ((struct timerequest *)ctx->chipset.vbl_timerio)->tr_node.io_Device;
-    (void)TimerBase;     /* used by the ReadEClock() macro */
-    ReadEClock(&ev);
-    elapsed = ev.ev_lo - ctx->chipset.vbl_last_lo;          /* wraps correctly for short intervals */
-    if (ctx->chipset.vbl_efreq == 0)
+
+    /* Skip whole seconds before scaling to avoid overflow even after a long gap.
+       One period is exactly vbl_efreq units of 1/VBL_HZ of an E tick. */
+    ULONG freq = chip->vbl_efreq;
+    ULONG remainder = ((elapsed % freq) * VBL_HZ + chip->vbl_phase) % freq;
+    chip->vbl_last = now - remainder / VBL_HZ;
+    chip->vbl_phase = remainder % VBL_HZ;
+    if (chip->vbl_count < 8 && ctx->trace_calls)
     {
-        bug("[m68kemu] VBL clock: ReadEClock reports frequency 0\n");
-        ctx->chipset.vbl_efreq = 709379;
+        bug("[m68kemu] VBL clock: due, elapsed 0x%08lx%08lx E ticks (freq %lu)\n",
+            (unsigned long)(elapsed >> 32), (unsigned long)(ULONG)elapsed, (unsigned long)freq);
     }
-    {
-        static ULONG calls = 0;
-        if ((++calls & 0x3FFF) == 0 && ctx->trace_calls)
-            bug("[m68kemu] VBL clock: call %lu elapsed %lu ev_lo %lu last %lu\n", (unsigned long)calls,
-                (unsigned long)elapsed, (unsigned long)ev.ev_lo, (unsigned long)ctx->chipset.vbl_last_lo);
-    }
-    if (elapsed < ctx->chipset.vbl_efreq / VBL_HZ)
-        return FALSE;
-    if (ctx->chipset.vbl_count < 8 && ctx->trace_calls)
-        bug("[m68kemu] VBL clock: due, elapsed %lu E ticks (freq %lu)\n", (unsigned long)elapsed, (unsigned long)ctx->chipset.vbl_efreq);
-    ctx->chipset.vbl_last_lo = ev.ev_lo;
-    ctx->chipset.vbl_last_hi = ev.ev_hi;
     return TRUE;
 }
 
@@ -432,26 +475,15 @@ void m68k_chipset_close(struct M68KEmuContext *ctx)
     m68k_vbl_close(ctx);
 }
 
-/* Current E clock (ev_lo) for the CIA model; opens the timer like m68k_vbl_due */
+/* CIA and short timeouts use only the low word of the shared E clock. */
 ULONG m68k_eclock_now(struct M68KEmuContext *ctx, ULONG *freq)
 {
-    struct EClockVal ev;
-    struct Device *TimerBase;
+    struct M68KChipset *chip = &ctx->chipset;
+    UQUAD now = vbl_clock(chip);
 
-    if (!ctx->chipset.vbl_timerio)
-    {
-        (void)m68k_vbl_due(ctx);
-        if (!ctx->chipset.vbl_timerio)
-        {
-            if (freq) *freq = 709379;
-            return 0;
-        }
-    }
-    TimerBase = ((struct timerequest *)ctx->chipset.vbl_timerio)->tr_node.io_Device;
-    (void)TimerBase;     /* used by the ReadEClock() macro */
-    ReadEClock(&ev);
-    if (freq) *freq = ctx->chipset.vbl_efreq ? ctx->chipset.vbl_efreq : 709379;
-    return ev.ev_lo;
+    if (freq)
+        *freq = (chip->vbl_timerio) ? chip->vbl_efreq : CIA_ECLOCK;
+    return (ULONG)now;
 }
 
 /* CIA /IRQ holds until ICR is read. Paula latches the request separately. */
@@ -717,8 +749,9 @@ ULONG m68k_chipset_irq_vector(struct M68KEmuContext *ctx, int vector, ULONG addr
     /* Exec serves PORTS, COPER, VERTB and EXTER through server chains. An
        empty chain only acknowledges the request; VERTB is latched every
        frame whatever INTENA says, so enabling it must not stop the program.
-       A vector source without a handler keeps the fault path. */
-    empty = pending & IRQ_SERVER_SOURCES;
+       Cause runs synchronously, so an explicit SOFTINT request with no
+       handler also has no work left for Exec. */
+    empty = pending & (IRQ_SERVER_SOURCES | INTF_SOFTINT);
     if (!empty)
         return M68KEMU_FAULT_STUB;
     irq_ack(&ctx->chipset, empty);
@@ -969,19 +1002,22 @@ struct M68KPaula
     struct IORequest *holder;     /* the guest's allocation request */
     struct IOAudio *owned;       /* private open for register-only playback */
     UWORD key;
-    ULONG mask;
+    ULONG mask;                  /* channels whose key is still trusted */
     struct M68KPaulaChan ch[4];
 };
 
 /* A native wait may run inside a nested guest callback. Context teardown
    can reach the same I/O paths with no owner to release. */
-static ULONG paula_release_gil(struct M68KEmuContext *ctx)
+static ULONG paula_release_gil(struct M68KEmuContext *ctx, BOOL bridge_wait)
 {
     if (__atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) != FindTask(NULL))
         return 0;
     ULONG depth = ctx->gil.depth;
     for (ULONG i = 0; i < depth; i++)
-        m68k_gil_release(ctx);
+        if (bridge_wait && i + 1 == depth)
+            m68k_gil_release_wait(ctx);
+        else
+            m68k_gil_release(ctx);
     return depth;
 }
 
@@ -993,7 +1029,7 @@ static ULONG paula_drop_gil(struct M68KEmuContext *ctx)
 {
     if (ctx->forbid || ctx->disable || m68k_chipset_irq_active_for(&ctx->chipset, FindTask(NULL)))
         return 0;
-    return paula_release_gil(ctx);
+    return paula_release_gil(ctx, FALSE);
 }
 
 static void paula_restore_gil(struct M68KEmuContext *ctx, ULONG depth)
@@ -1017,11 +1053,11 @@ static void paula_init_port(struct MsgPort *port)
 
 /* The bound port pins the shared Paula state across a native wait. A second
    guest task may run, but it must wait before changing or freeing that state. */
-static void paula_wait_idle(struct M68KEmuContext *ctx)
+static BOOL paula_wait_idle(struct M68KEmuContext *ctx)
 {
     struct M68KPaula *p;
 
-    while ((p = ctx->chipset.paula) && p->port->mp_SigTask)
+    while (!m68k_task_removed(ctx) && (p = ctx->chipset.paula) && p->port->mp_SigTask)
     {
         struct M68KPaulaWaiter waiter = { p->waiters, FindTask(NULL), FALSE };
         p->waiters = &waiter;
@@ -1030,11 +1066,20 @@ static void paula_wait_idle(struct M68KEmuContext *ctx)
             /* The task that has the queue bound takes the lock back before
                it lets go of the queue, so this wait gives the lock up even
                inside a handler or under Forbid(). */
-            ULONG depth = paula_release_gil(ctx);
+            ULONG depth = paula_release_gil(ctx, TRUE);
             Wait(SIGF_M68KEMU);
             paula_restore_gil(ctx, depth);
-        } while (!waiter.ready);
+        } while (!waiter.ready && !m68k_task_removed(ctx));
+        if (!waiter.ready)
+        {
+            struct M68KPaulaWaiter **at = &p->waiters;
+
+            while (*at != &waiter)
+                at = &(*at)->next;
+            *at = waiter.next;
+        }
     }
+    return !m68k_task_removed(ctx);
 }
 
 static void paula_port_task(struct MsgPort *port, struct Task *task)
@@ -1208,7 +1253,8 @@ static void paula_update_dma(struct M68KEmuContext *ctx);
 void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 {
     struct IOAudio *ia = (struct IOAudio *)io;
-    paula_wait_idle(ctx);
+    if (!paula_wait_idle(ctx))
+        return;
     struct M68KPaula *p = paula_state(ctx);
     ULONG mask = (ULONG)(IPTR)io->io_Unit & DMA_AUDIO;
 
@@ -1302,6 +1348,37 @@ static void paula_stop(struct M68KEmuContext *ctx, struct M68KPaula *p, struct M
     c->dma = c->reload = FALSE;
 }
 
+static void paula_check_allocation(struct M68KEmuContext *ctx, struct M68KPaula *p, UWORD active)
+{
+    for (int ch = 0; ch < 4; ch++)
+    {
+        struct M68KPaulaChan *c = &p->ch[ch];
+        UWORD bit = 1U << ch;
+
+        if (!(active & bit) || (p->mask & bit) || !paula_length(ctx, p, c))
+            continue;
+        /* Taking a channel flushes its writes with the same error as AbortIO. */
+        if (c->one->ioa_Request.io_Error == IOERR_ABORTED && c->ctl)
+        {
+            paula_control(ctx, p, c, CMD_READ);
+            if (!c->ctl->ioa_Request.io_Error)
+            {
+                p->mask |= bit;
+                continue;
+            }
+        }
+
+        /* The private open covers all channels. Drain it before starting over. */
+        for (int i = 0; i < 4; i++)
+            if (p->ch[i].dma)
+                paula_stop(ctx, p, &p->ch[i]);
+        paula_close_owned(ctx, p);
+        p->device = NULL;
+        p->mask = p->key = 0;
+        return;
+    }
+}
+
 static void paula_update_dma(struct M68KEmuContext *ctx)
 {
     struct M68KPaula *p = ctx->chipset.paula;
@@ -1312,6 +1389,8 @@ static void paula_update_dma(struct M68KEmuContext *ctx)
     if (!p)
         return;
     p->trace = ctx->trace_calls;
+    if (p->owned && (active & ~p->mask))
+        paula_check_allocation(ctx, p, active);
     if (!p->device)
     {
         for (int ch = 0; ch < 4; ch++)
@@ -1384,25 +1463,31 @@ static void paula_poll(struct M68KEmuContext *ctx, UWORD dispatchable)
         }
 
         io = &c->one->ioa_Request;
-        if (io->io_Message.mn_Node.ln_Type && CheckIO(io))
+        if (!io->io_Message.mn_Node.ln_Type || !CheckIO(io))
+            continue;
+        paula_reclaim(ctx, p, c->one);
+        if (io->io_Error)
         {
-            paula_reclaim(ctx, p, c->one);
-            if (!io->io_Error)
-            {
-                chip->intreq |= bit;
-                c->reload = TRUE;
-            }
+            /* Only a new channel enable may restart a failed write. */
+            c->dma = FALSE;
+            chip->dmacon &= ~(1U << ch);
+            if (io->io_Error == ADIOERR_NOALLOCATION || io->io_Error == IOERR_ABORTED)
+                p->mask &= ~(1U << ch);
+            continue;
         }
+        chip->intreq |= bit;
+        c->reload = TRUE;
     }
 }
 
 static UWORD paula_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 {
-    struct M68KChipset *chip = &ctx->chipset;
+    UWORD pending = irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL];
 
-    if (!chip->paula || !chip->paula->owned || !wait_owns_level(ctx, PAULA_IRQ_LEVEL, vbr, ipl))
+    /* A program can set INTREQ without opening audio.device. */
+    if (!pending || !wait_owns_level(ctx, PAULA_IRQ_LEVEL, vbr, ipl))
         return 0;
-    return irq_owned(chip, irq_pending(ctx) & irq_level_mask[PAULA_IRQ_LEVEL]);
+    return irq_owned(&ctx->chipset, pending);
 }
 
 static UWORD blit_wait_pending(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
@@ -1424,17 +1509,18 @@ static BOOL vbl_wait_owns(struct M68KEmuContext *ctx, ULONG vbr, unsigned ipl)
 
 static ULONG vbl_wait_us(struct M68KEmuContext *ctx)
 {
-    ULONG freq, now, elapsed, period;
+    struct M68KChipset *chip = &ctx->chipset;
 
-    if (ctx->chipset.intreq & INTF_VERTB)
+    if (chip->intreq & INTF_VERTB)
         return 0;
-    now = m68k_eclock_now(ctx, &freq);
-    if (!ctx->chipset.vbl_timerio)
+    UQUAD now = vbl_clock(chip);
+    if (!chip->vbl_timerio)
         return 0xFFFFFFFFu;
-    elapsed = now - ctx->chipset.vbl_last_lo;
-    period = freq / VBL_HZ;
+    UQUAD elapsed = now - chip->vbl_last;
+    ULONG period = vbl_period(chip);
     if (elapsed >= period)
         return 0;
+    ULONG freq = chip->vbl_efreq;
     return ((period - elapsed) * 1000000ULL + freq - 1) / freq;
 }
 
@@ -1514,7 +1600,8 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 
     if (offset > 8 || (offset & 1))
         return;
-    paula_wait_idle(ctx);
+    if (!paula_wait_idle(ctx))
+        return;
     p = paula_state(ctx);
     if (!p)
         return;
@@ -1555,7 +1642,8 @@ static void paula_write(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
 
 void m68k_paula_free(struct M68KEmuContext *ctx)
 {
-    paula_wait_idle(ctx);
+    if (!paula_wait_idle(ctx))
+        return;
     struct M68KPaula *p = ctx->chipset.paula;
     struct Message *msg;
 
@@ -1866,7 +1954,7 @@ UWORD m68k_chipset_read16(struct M68KEmuContext *ctx, UWORD reg)
         case 0x016: /* POTGOR/POTINP */
             return POTGOR_DEFAULT; /* no buttons pressed */
         case 0x01C: /* INTENAR */
-            return ctx->chipset.intena;
+            return ctx->chipset.intena | ctx->chipset.intena_os;
         case 0x01E: /* INTREQR */
             cia_sync(ctx);
             return ctx->chipset.intreq;
@@ -1886,7 +1974,8 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
     switch (reg)
     {
         case CUSTOM_DMACON:
-            paula_wait_idle(ctx);
+            if (!paula_wait_idle(ctx))
+                break;
             ctx->chipset.dmacon = custom_setclr(ctx->chipset.dmacon, val, DMA_CONTROL_BITS);
             /* Paula can release the GIL while servicing the same write. */
             blit_run(ctx);
@@ -1896,6 +1985,7 @@ void m68k_chipset_write16(struct M68KEmuContext *ctx, UWORD reg, UWORD val)
         {
             UWORD old = ctx->chipset.intena;
 
+            ctx->chipset.intena_os &= ~val;
             ctx->chipset.intena = custom_setclr(old, val, INT_CONTROL_BITS);
             if (ctx->chipset.intena & ~old)
                 m68k_chipset_wake_waiters(ctx);

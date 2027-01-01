@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that OpenDevice() copies native io_Device lib_Version/lib_Revision into the 68k device base."""
+"""Check native library lookups and versions for device, CIA and library bases."""
 # Copyright (C) 2026, The AROS Development Team. All rights reserved.
 import argparse
 import os
@@ -37,6 +37,8 @@ def prepare(root, output):
     bridge = root / 'rom/m68kemu'
     devices = bridge / 'm68kemu_devices.c'
     memory = bridge / 'm68kemu_memory.c'
+    thunks = bridge / 'm68kemu_thunks.c'
+    thunk_h = (bridge / 'm68kemu_thunks.h').read_text(encoding='latin1')
     intern = bridge / 'm68kemu_intern.h'
     offsets = bridge / 'm68kemu_offsets.h'
 
@@ -45,7 +47,7 @@ def prepare(root, output):
     offsets_t = offsets.read_text(encoding='latin1')
 
     constants = re.findall(
-        r'^[ \t]*#define (?:M68KEMU_(?:MAX_LIBS|MAX_IOREQS|LIBBASE_REGION|LIBBASE_SIZE)|'
+        r'^[ \t]*#define (?:M68KEMU_(?:MAX_LIBS|MAX_IOREQS|MAX_LVO|LIBBASE_REGION|LIBBASE_SIZE)|'
         r'M68K_SIZEOF_(?:LIBRARY|EXECBASE)|M68K_(?:JT_SLOT_SIZE|OP_ALINE|OP_NOP|'
         r'LIB_VERSION|LIB_REVISION)|IO_[A-Z0-9_]+|IOA_[A-Z0-9_]+|DEV_[A-Z0-9_]+)(?=[ (\t])[^\n]*',
         '\n'.join((intern_t, offsets_t, devices_t)), re.M)
@@ -56,12 +58,25 @@ def prepare(root, output):
     if not dev_enum or not known:
         raise ValueError('%s: DEV_* enum or known_devices not found' % devices)
     fake_lib = re.search(r'(?ms)^struct M68KFakeLibBase\n\{.*?^\};', intern_t)[0]
-    (output / 'declarations.inc').write_text('\n'.join(constants) + '\n' + dev_enum[0] + '\n' + fake_lib + '\n')
+    entry = re.search(r'(?ms)^struct M68KThunkEntry\n\{.*?^\};', thunk_h)[0]
+    ptr = re.search(r'(?m)^#define THUNK_PTR\(n\).*$', thunk_h)[0]
+    (output / 'declarations.inc').write_text(
+        '\n'.join([*constants, dev_enum[0], entry, ptr, fake_lib]) + '\n')
 
-    defs = [known[0]]
+    # Keep the whole base construction block together with its private helpers.
+    mem = memory.read_text(encoding='latin1')
+    start = mem.index('\n}', mem.index('ULONG M68KEmu_LoadHunks(')) + 2
+    defs = [known[0], mem[start:mem.index('ULONG M68KEmu_FindLibBase(', start)]]
+    # Vector sizing needs the real LVOs. The program never calls the CIA handlers here.
+    source = thunks.read_text(encoding='latin1')
+    for tab in ('cia_a_tab', 'cia_b_tab'):
+        start = source.index('static const struct M68KThunkEntry ' + tab + '[]')
+        table = source[start:source.index('\n};', start) + 3]
+        defs.append(re.sub(r'\bcia[ab]_\w+', 'NULL', table))
     for path, name in (
         (memory, 'M68KEmu_FindLibBase'),
-        (memory, 'M68KEmu_SetupLibBase'),
+        (thunks, 'm68k_lib_vectors'),
+        (thunks, 'thunk_exec_OpenResource'),
         (devices, 'io_find'),
         (devices, 'm68k_OpenDevice'),
     ):

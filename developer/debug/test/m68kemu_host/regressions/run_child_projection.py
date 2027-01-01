@@ -59,6 +59,7 @@ def prepare(source, output):
         return source / 'rom/m68kemu' / name
     header = path('m68kemu_intern.h')
     offsets = path('m68kemu_offsets.h')
+    devices = path('m68kemu_devices.c')
     thunks = path('m68kemu_thunks.c')
     shadow = path('m68kemu_shadow.c')
     tasks = path('m68kemu_tasks.c')
@@ -75,16 +76,17 @@ def prepare(source, output):
                      for f in (header, offsets, *native))
     names = ('M68KEMU_MAX_SHADOWS', 'M68KEMU_HANDLE_BASE', 'M68KEMU_MAX_HANDLES',
              'M68KEMU_FAULT_STUB',
+             'M68KEMU_MAX_IOREQS',
              'M68K_SIZEOF_PROCESS', 'M68K_SIZEOF_CLI', 'M68K_PR_CLI',
              'M68K_CLI_DEFAULTSTACK', 'M68K_CLI_MODULE', 'M68K_CLI_COMMANDNAME',
-             'M68K_PR_ARGUMENTS', 'M68K_PR_MSGPORT',
+             'M68K_PR_ARGUMENTS', 'M68K_PR_MSGPORT', 'M68K_SIZEOF_MSGPORT', 'M68K_TC_USERDATA',
              'TAG_DONE', 'TAG_IGNORE', 'TAG_MORE', 'TAG_SKIP', 'TAG_USER',
              'NP_Dummy', 'NP_Seglist', 'NP_FreeSeglist', 'NP_Entry', 'NP_Input',
              'NP_Output', 'NP_CloseInput', 'NP_CloseOutput', 'NP_Error',
              'NP_CloseError', 'NP_CurrentDir', 'NP_StackSize', 'NP_Name',
              'NP_Priority', 'NP_HomeDir', 'NP_Cli', 'NP_WindowPtr', 'NP_ExitCode', 'NP_ExitData',
              'NP_UserData', 'GSLI_Dummy', 'GSLI_68KHUNK', 'GSLI_68KRELOCS', 'NT_PROCESS',
-             'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR')
+             'NT_MSGPORT', 'NT_MESSAGE', 'MEMF_ANY', 'MEMB_CLEAR', 'MEMF_CLEAR')
     constants = []
     for name in names:
         found = re.findall(r'^[ \t]*#define\s+' + re.escape(name) +
@@ -113,9 +115,14 @@ def prepare(source, output):
         bptr_body += '\n' + extract_function(runtime, 'fh_refused_line') + '\n' + extract_function(runtime, 'm68k_fh_in')
     (output / 'bptr-in.inc').write_text(bptr_body)
     (output / 'constants.inc').write_text('\n'.join(constants) + '\n')
+    htext = header.read_text()
+    iomap = re.search(r'struct M68KHoldWaiter\s*\{[^}]*\}', htext, re.S).group() + ';\n'
+    iomap += re.search(r'struct M68KIoMap\s*\{[^}]*\}', htext, re.S).group() + ';\n'
+    (output / 'iomap.inc').write_text(iomap)
+    (output / 'devices.inc').write_text(extract_function(devices, 'm68k_devices_take_hold'))
     (output / 'accessors.inc').write_text('\n'.join(
         extract_function(header, name) for name in (
-            'm68k_to_host', 'm68k_in_mem', 'm68k_read32',
+            'm68k_to_host', 'm68k_to_host_or_shadow', 'm68k_in_mem', 'm68k_read32',
             'm68k_write_allowed', 'm68k_write16', 'm68k_write32')))
     # The Process lookup, the registry it searches and the forgetting of an
     # ended process at the same native address are the actual ones.
@@ -132,9 +139,10 @@ def prepare(source, output):
     exec_stack = ['thunk_exec_FindTask', 'thunk_exec_StackSwap']
     (output / 'exec-stack.inc').write_text('\n'.join(
         extract_function(thunks, name) for name in exec_stack))
-    lifetime = ['m68k_forget_entry', 'm68k_process_forget']
+    lifetime = ['m68k_task_shadow', 'm68k_forget_entry', 'm68k_process_forget']
     (output / 'lifetime.inc').write_text('\n'.join(
         extract_function(tasks, name) for name in lifetime))
+    (output / 'port.inc').write_text(extract_function(shadow, 'm68k_process_port'))
     # The program's tag list is read by the actual tag walker.
     walker = ['item_ok', 'next_item', 'm68k_next_tag']
     (output / 'tags.inc').write_text('\n'.join(
@@ -142,7 +150,9 @@ def prepare(source, output):
     # The record of a child, what its native process runs, its creation, and
     # the two dos entries that make one, each with its own default for
     # NP_FreeSeglist.
-    children = ['child_entry', 'proc_name', 'create_proc', 'm68k_dos_CreateNewProc', 'm68k_dos_CreateProc']
+    children = ['child_free_storage', 'm68k_child_hold_clear', 'm68k_child_holds_cleanup',
+                'child_entry', 'proc_name', 'm68k_native_process_forget', 'create_proc',
+                'm68k_dos_CreateNewProc', 'm68k_dos_CreateProc']
     (output / 'children.inc').write_text(
         extract_struct(tasks, 'M68KChild') + '\n' + '\n'.join(
             extract_function(tasks, name) for name in children))
@@ -193,9 +203,12 @@ def prepare(source, output):
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
     record = dict(
-        source_inputs={str(p): sha(p) for p in (header, offsets, thunks, shadow, tasks, tags, memory, runtime,
-                                                *native, doshunks, bptr)},
-        actual_functions=children + ['m68k_process_of', 'm68k_bptr_in'] + registry + lifetime + walker + list(seglist),
+        source_inputs={str(p): sha(p) for p in (header, offsets, devices, thunks, shadow,
+                                                tasks, tags, memory, runtime, *native,
+                                                doshunks, bptr)},
+        actual_functions=(children + ['m68k_devices_take_hold', 'm68k_process_of',
+                                      'm68k_bptr_in', 'm68k_process_port'] +
+                          registry + lifetime + walker + list(seglist)),
         stack_functions=['m68k_task_stack'] + exec_stack,
         actual_structure='struct M68KChild',
         relocation_list='struct HunkRelocGroup, HUNKRELOC_*, struct HunkRelocTable',

@@ -1,10 +1,13 @@
 # ARDA - AROS Remote Debug Agent
 
-A small, read-only diagnostic agent that runs inside AROS and answers a
-line-oriented protocol over TCP, plus a standard-library-only Python client
-for the development host.  It exists so that a running AROS instance can be
-inspected remotely, from scripts or automated tooling, without touching its
-GUI or shell.
+A small diagnostic agent that runs inside AROS and answers a line-oriented
+protocol over TCP, plus a standard-library-only Python client for the
+development host.  It exists so that a running AROS instance can be inspected
+remotely, from scripts or automated tooling, without touching its GUI or
+shell.  By default the agent only reads; started with `CONTROL` it can also
+transfer files, set environment variables, run programs, read arbitrary
+memory, signal tasks and reboot (see "Running the agent on AROS").  The
+agent's own documentation is the autodoc at the top of `arda.c`.
 
 ```
 developer/debug/arda/
@@ -14,6 +17,7 @@ developer/debug/arda/
   arda_netdiag.c                   NET STATUS/INTERFACES/ROUTES/ARP/STATS
   arda_mem.c                       SYMBOL PEEK STACK
   arda_dbg.c                       BREAK BACKTRACE ADDRESS MODULES LIBS DEVICES RESOURCES PORTS SEMAPHORES
+  arda_ctl.c                       control mode: PUT GET DIR DELETE MKDIR SETENV GETENV RUN JOBS JOB WAIT REBOOT
   ardatrace.h ardatrace.c          instrumentation API + link library (Phase 6)
   tracetest.c                      emits trace events (test helper)
   host/aros_debug.py               the client
@@ -43,8 +47,10 @@ target) and a stack that provides `bsdsocket.library` v4 (AROSTCP).
 ARDA [PORT=<n>] [ADDRESS=<dotted quad>] [IDLE=<secs>] [QUIET] [CONTROL]
 ```
 * `CONTROL` enables the control mode (PROTOCOL.md): file transfer (`PUT`/`GET`),
-  `DIR`/`DELETE`/`MKDIR`, `SETENV`/`GETENV`, `RUN`/`JOBS`/`JOB`/`WAIT` and
-  `REBOOT`. Off by default; the agent is then read-only as documented.
+  `DIR`/`DELETE`/`MKDIR`, `SETENV`/`GETENV`, `RUN`/`JOBS`/`JOB`/`WAIT`,
+  `REBOOT`, and the commands that read arbitrary memory or signal tasks
+  (`PEEK`, `STACK`, `BACKTRACE`, `BREAK`). Off by default; the agent is then
+  read-only as documented.
 
 * Default: port 7777 on **127.0.0.1**.  Remote access requires an explicit
   `ADDRESS=` (the interface address or `0.0.0.0`) and should only be used on
@@ -184,6 +190,7 @@ Host-side tests (`host/tests/`), each exits non-zero on failure and prints
 | `test_phase4.py` | LOG STATUS/READ/CLEAR, events emitted before the agent started, live events via tracetest, SINCE/SRC/count filters, ring wrap at 1024, READ cap |
 | `test_phase5.py` | NET STATUS/INTERFACES/ROUTES/ARP/STATS, counters advancing, subsets, error codes |
 | `test_idle.py` | idle timeout (`ERR 408`) with `IDLE=5`, and that a default-bound agent is not reachable from the network |
+| `test_control.py` | control mode against an agent started with `CONTROL` (needs a writable `RAM:`): VERSION/STATUS report it, PUT/GET of binary data, DIR, DELETE/MKDIR, SETENV/GETENV, RUN/JOBS/JOB/WAIT including the timeout; not run by `run_all.py` |
 | `run_all.py` | runs the suites above in order |
 
 Executed 2026-10-25 on the linux-x86_64-gcc16 hosted build booted in a

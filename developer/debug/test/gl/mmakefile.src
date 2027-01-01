@@ -10,6 +10,7 @@ GLTESTFILES 	    := \
         gldrawable \
         glcurrentcontext \
         glcustomscreen \
+        glcontextmemory \
         gltri \
         gltexfbo \
         glscanout \
@@ -25,6 +26,14 @@ EXEDIR      := $(AROS_TESTS)/graphics/gl
 %build_progs mmake=test-gl \
     targetdir=$(EXEDIR) \
     files="$(GLTESTFILES)" uselibs="GL"
+
+#MM- test-gl : test-gl-gallium
+
+#MM test-gl-gallium : includes linklibs workbench-libs-gallium-includes hidd-gallium-includes
+
+%build_progs mmake=test-gl-gallium \
+    targetdir=$(EXEDIR) \
+    files="galliumversion"
 
 #MM- test-gl : test-gl-egl
 

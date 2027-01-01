@@ -36,6 +36,9 @@ KERNEL_CFLAGS                += $(CFLAGS_NO_COMMON)
 # Cross tools installation directory.
 CROSSTOOLSDIR                 := @AROS_CROSSTOOLSDIR@
 
+# The Vulkan shader compiler, empty when the target has no use for it.
+GLSLANG                       := @aros_host_glslang@
+
 # Files downloaded from the net are put here
 PORTSSOURCEDIR                := @AROS_PORTSSRCDIR@
 PORTSDIR                      := $(TARGETDIR)/Ports

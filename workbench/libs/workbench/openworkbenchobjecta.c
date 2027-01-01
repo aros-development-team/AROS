@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Open a drawer or launch a program.
 */
@@ -28,9 +28,11 @@ static BOOL   CLI_LaunchProgram(CONST_STRPTR command, struct TagItem *tags, stru
 static STRPTR CLI_BuildCommandLine(CONST_STRPTR command, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   WB_LaunchProgram(BPTR lock, CONST_STRPTR name, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   WB_BuildArguments(struct WBStartup *startup, BPTR lock, CONST_STRPTR name, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
+static BOOL   ObjectExists(CONST_STRPTR name, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleDrawer(STRPTR name, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleTool(STRPTR name, LONG isDefaultIcon, struct DiskObject *icon, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
 static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *icon, struct TagItem *tags, struct WorkbenchBase *WorkbenchBase);
+static BPTR   GetSearchPath(struct WorkbenchBase *WorkbenchBase);
 
 /*****************************************************************************
 
@@ -54,6 +56,10 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
     RESULT
 
     NOTES
+        A program or default tool that is given without a path is looked up
+        in the current directory, then in the command path of the caller. A
+        caller without a CLI has no command path. For such a caller the
+        search path of Workbench is used.
 
     EXAMPLE
 
@@ -94,6 +100,16 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
     }
     else
     {
+        /*
+            GetIconTags() returns an icon even if there is no such file. Do not
+            use it for a program that has to be searched first.
+        */
+        if (icon != NULL && strpbrk(name, "/:") == NULL && !ObjectExists(name, WorkbenchBase))
+        {
+            FreeDiskObject(icon);
+            icon = NULL;
+        }
+
         if (icon != NULL)
         {
             switch (icon->do_Type)
@@ -118,8 +134,7 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
         else
         {
             /*
-                Getting (a possibly default) icon for the path failed, and
-                therefore there is no such file. We need to search the default
+                There is no such file. We need to search the default
                 search path for an executable of that name and launch it. This
                 only makes sense if the name is *not* an (absolute or relative)
                 path: that is, it must not contain any ':' or '/'.
@@ -127,8 +142,8 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
 
             if (strpbrk(name, "/:") == NULL)
             {
-                struct CommandLineInterface *cli = Cli();
-                if (cli != NULL)
+                BPTR searchpath = GetSearchPath(WorkbenchBase);
+                if (searchpath != BNULL)
                 {
                     BPTR *paths;          /* Path list */
                     BOOL  running = TRUE;
@@ -136,7 +151,7 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
                     /* Iterate over all paths in the path list */
                     for
                     (
-                        paths = (BPTR *) BADDR(cli->cli_CommandDir);
+                        paths = (BPTR *) BADDR(searchpath);
                         running == TRUE && paths != NULL;
                         paths = (BPTR *) BADDR(paths[0]) /* next path */
                     )
@@ -168,6 +183,47 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
 
 /****************************************************************************/
 
+/*
+    Append a name in quotes, or only count the characters if 'dest' is NULL.
+
+    '*' is the escape character inside quotes, and the Shell expands variables
+    and embedded commands there too. A name must reach the program unchanged,
+    so escape all these characters. ReadItem(), ReadArgs() and the C startup
+    code remove the '*' again.
+*/
+static ULONG CLI_AppendQuoted(STRPTR dest, CONST_STRPTR name)
+{
+    ULONG length = 0;
+
+#define PUT(c) do { if (dest != NULL) dest[length] = (c); length++; } while (0)
+    PUT('"');
+    for (; *name != '\0'; name++)
+    {
+        switch (*name)
+        {
+            case '\n':
+                PUT('*');
+                PUT('N');
+                break;
+
+            case '*':
+            case '"':
+            case '$':
+            case '`':
+                PUT('*');
+                /* fall through */
+
+            default:
+                PUT(*name);
+                break;
+        }
+    }
+    PUT('"');
+#undef PUT
+
+    return length;
+}
+
 static STRPTR CLI_BuildCommandLine
 (
     CONST_STRPTR command, struct TagItem *tags,
@@ -178,7 +234,8 @@ static STRPTR CLI_BuildCommandLine
     struct TagItem *tag      = NULL;
     BPTR            lastLock = BNULL;
     STRPTR          buffer   = NULL;
-    ULONG           length   = strlen(command) + 3 /* NULL + 2 '"' */;
+    STRPTR          end      = NULL;
+    ULONG           length   = CLI_AppendQuoted(NULL, command) + 1 /* NULL */;
 
     /*-- Calculate length of resulting string ------------------------------*/
     while ((tag = NextTagItem(&tstate)) != NULL)
@@ -199,7 +256,7 @@ static STRPTR CLI_BuildCommandLine
                         STRPTR path = AllocateNameFromLock(lock);
                         if (path != NULL)
                         {
-                            length += 3 /* space + 2 '"' */ + strlen(path);
+                            length += 1 /* space */ + CLI_AppendQuoted(NULL, path);
                             FreeVec(path);
                         }
 
@@ -217,12 +274,8 @@ static STRPTR CLI_BuildCommandLine
 
     if (buffer != NULL)
     {
-        buffer[0] = '\0';
-
         /*-- Build command line --------------------------------------------*/
-        strcat(buffer, "\"");
-        strcat(buffer, command);
-        strcat(buffer, "\"");
+        end = buffer + CLI_AppendQuoted(buffer, command);
 
         tstate = tags; lastLock = BNULL;
         while ((tag = NextTagItem(&tstate)) != NULL )
@@ -243,9 +296,8 @@ static STRPTR CLI_BuildCommandLine
                             STRPTR path = AllocateNameFromLock(lock);
                             if (path != NULL)
                             {
-                                strcat(buffer, " \"");
-                                strcat(buffer, path);
-                                strcat(buffer, "\"");
+                                *end++ = ' ';
+                                end += CLI_AppendQuoted(end, path);
                                 FreeVec(path);
                             }
 
@@ -257,6 +309,8 @@ static STRPTR CLI_BuildCommandLine
                     break;
             }
         }
+
+        *end = '\0';
     }
     else
     {
@@ -553,6 +607,30 @@ error:
 
 /****************************************************************************/
 
+/* A project icon is enough to start its default tool, even without the file. */
+static BOOL ObjectExists(CONST_STRPTR name, struct WorkbenchBase *WorkbenchBase)
+{
+    struct DiskObject *icon;
+    BPTR               lock = Lock(name, ACCESS_READ);
+
+    if (lock != BNULL)
+    {
+        UnLock(lock);
+        return TRUE;
+    }
+
+    icon = GetIconTags(name, ICONGETA_FailIfUnavailable, TRUE, TAG_DONE);
+    if (icon != NULL)
+    {
+        FreeDiskObject(icon);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+/****************************************************************************/
+
 static BOOL HandleDrawer(STRPTR name, struct WorkbenchBase *WorkbenchBase)
 {
     /*
@@ -618,6 +696,36 @@ static BOOL HandleTool
 
     D(bug("[WBLIB] OpenWorkbenchObjectA: it's a TOOL\n"));
 
+    IPTR stacksize = icon->do_StackSize;
+
+    if (stacksize < WorkbenchBase->wb_DefaultStackSize)
+        stacksize = WorkbenchBase->wb_DefaultStackSize;
+
+    /* check for TOOLPRI */
+    LONG priority = 0;
+    STRPTR prio_tt = FindToolType(icon->do_ToolTypes, "TOOLPRI");
+    if (prio_tt)
+    {
+        StrToLong(prio_tt, &priority);
+        if (priority < -128)
+            priority = -128;
+        if (priority > 127)
+            priority = 127;
+    }
+
+    D(bug("[WBLIB] OpenWorkbenchObjectA: stack size: %d Bytes, priority %d\n", stacksize, priority));
+
+    struct TagItem wbp_Tags[] =
+    {
+        { NP_StackSize,   stacksize },
+        { NP_Priority,    priority  },
+        { TAG_MORE, (IPTR)tags      },
+        { TAG_DONE,       0         }
+    };
+
+    if (tags == NULL)
+        wbp_Tags[2].ti_Tag = TAG_IGNORE;
+
     if
     (
            !isDefaultIcon
@@ -635,36 +743,6 @@ static BOOL HandleTool
 
             if (parent != BNULL)
             {
-                IPTR stacksize = icon->do_StackSize;
-
-                if (stacksize < WorkbenchBase->wb_DefaultStackSize)
-                    stacksize = WorkbenchBase->wb_DefaultStackSize;
-
-                /* check for TOOLPRI */
-                LONG priority = 0;
-                STRPTR prio_tt = FindToolType(icon->do_ToolTypes, "TOOLPRI");
-                if (prio_tt)
-                {
-                    StrToLong(prio_tt, &priority);
-                    if (priority < -128)
-                        priority = -128;
-                    if (priority > 127)
-                        priority = 127;
-                }
-                
-                D(bug("[WBLIB] OpenWorkbenchObjectA: stack size: %d Bytes, priority %d\n", stacksize, priority));
-
-                struct TagItem wbp_Tags[] =
-                {
-                    { NP_StackSize,   stacksize },
-                    { NP_Priority,    priority  },
-                    { TAG_MORE, (IPTR)tags      },
-                    { TAG_DONE,       0         }
-                };
-
-                if (tags == NULL)
-                    wbp_Tags[2].ti_Tag = TAG_IGNORE;
-
                 success = WB_LaunchProgram
                 (
                     parent, FilePart(name), wbp_Tags, WorkbenchBase
@@ -692,10 +770,24 @@ static BOOL HandleTool
 
         D(bug("[WBLIB] OpenWorkbenchObjectA: it's a CLI program\n"));
 
-        success = CLI_LaunchProgram(name, tags, WorkbenchBase);
+        success = CLI_LaunchProgram(name, wbp_Tags, WorkbenchBase);
     }
 
     return success;
+}
+
+/****************************************************************************/
+
+/*
+    The directories to search for a program without a path: the command path of
+    the caller, or the search path of Workbench if the caller has no CLI. The
+    list belongs to its owner and must not be freed.
+*/
+static BPTR GetSearchPath(struct WorkbenchBase *WorkbenchBase)
+{
+    struct CommandLineInterface *cli = Cli();
+
+    return cli != NULL ? cli->cli_CommandDir : WorkbenchBase->wb_SearchPath;
 }
 
 /****************************************************************************/
@@ -797,8 +889,8 @@ static BOOL HandleProject
 
                 if (!found && strpbrk(icon->do_DefaultTool, "/:") == NULL) /* relative path */
                 {
-                    struct CommandLineInterface *cli = Cli();
-                    if (cli != NULL)
+                    BPTR searchpath = GetSearchPath(WorkbenchBase);
+                    if (searchpath != BNULL)
                     {
                         BPTR *paths;          /* Path list */
                         BOOL  running = TRUE;
@@ -806,7 +898,7 @@ static BOOL HandleProject
                         /* Iterate over all paths in the path list */
                         for
                         (
-                            paths = (BPTR *) BADDR(cli->cli_CommandDir);
+                            paths = (BPTR *) BADDR(searchpath);
                             running == TRUE && paths != NULL;
                             paths = (BPTR *) BADDR(paths[0]) /* next path */
                         )
@@ -825,8 +917,8 @@ static BOOL HandleProject
                                 running = FALSE;
 
                                 UnLock(deftool_lock);
-                                UnLock(deftool_parent);
                             }
+                            UnLock(deftool_parent);
                             CurrentDir(old_parent);
                         }
                     }

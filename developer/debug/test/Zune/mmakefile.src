@@ -22,28 +22,34 @@ FILES  := test             \
           levelmeterlabel  \
           knob             \
           lampflat         \
+          texteditorinsert \
           texticonlist     \
           graph            \
           loginwindow      \
+          busydraw         \
           busy             \
           textshorten      \
+          busyspeed        \
           hideshow         \
           settings         \
           dynlist          \
           listinsertactive \
+          listinsertfailure \
           mui4test         \
           flextest         \
           rexxunknown      \
           gaugeclip        \
           listdrag         \
           listsort         \
-          stepslider
+          markpen          \
+          stepslider       \
+          linktext
 
 USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
 
 EXEDIR := $(AROS_TESTS)/Zune
 
-#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-lamp workbench-classes-zune-stepslider
+#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-lamp workbench-classes-zune-stepslider workbench-classes-zune-linktext workbench-classes-zune-texteditor
 
 %build_progs mmake=test-zune \
     files=$(FILES) targetdir=$(EXEDIR)

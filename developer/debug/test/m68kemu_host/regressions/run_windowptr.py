@@ -80,7 +80,8 @@ def prepare(source, output):
     write_functions('process.inc', thunks, ('m68k_process_of', find))
     write_functions('tags.inc', emu / 'm68kemu_tags.c', ('item_ok', 'next_item', 'm68k_next_tag'))
     write_functions('create.inc', tasks,
-                    ('proc_name', 'm68k_forget_entry', 'm68k_process_forget', 'create_proc', create))
+                    ('proc_name', 'm68k_forget_entry', 'm68k_process_forget',
+                     'm68k_native_process_forget', 'create_proc', create))
 
     # The base has neither Window translation helper. Use whatever the
     # examined revision calls, and let the C checks detect behavioral gaps.

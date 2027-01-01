@@ -1,15 +1,46 @@
 # steps-contrib.yml
 #
-# Contrib stage: build contrib against the prebuilt toolchain, self-contained.
-# MetaMake builds only includes+linklibs (the SDK) plus contrib here - the full
-# core ROM/distfiles are never built or present, so the heavy contrib sources
-# and objects get a fresh agent's whole disk to themselves.
+# Contrib stage: build one part of contrib against the prebuilt toolchain,
+# self-contained. MetaMake builds only includes+linklibs (the SDK) plus the
+# contrib targets of the part here - the full core ROM/distfiles are never
+# built or present, so the heavy contrib sources and objects get a fresh
+# agent's whole disk to themselves.
+#
+# Contrib takes longer to build than a job on a Microsoft-hosted agent may
+# run for, so the stage builds it in parts, one job each, in parallel. The
+# parts are the two halves contrib-split.sh makes of the "contrib"
+# metatarget:
+#
+#   <splitName>   the targets in splitTargets
+#   other         every other dependency of "contrib"
+#
+# Each job publishes the files its part added to the tree as a part archive;
+# steps-contrib-package.yml joins the parts into the contrib package.
 #
 # Requires the contrib sources cloned (steps-workspace.yml cloneContrib: true).
 #
-# The contrib package is selected by diffing the built tree against the base
+# The files of a part are selected by diffing the built tree against the base
 # file manifest produced by the Core stage (identical semantics to the original
 # AROS-vs-AROS.precontrib existence diff, without the second full tree copy).
+#
+# Parameters:
+#   part          - the part this job builds: the value of splitName, or
+#                   "other".
+#   splitName     - name of the part that is split off.
+#   splitTargets  - the dependencies of "contrib" that make up that part,
+#                   separated by spaces.
+#
+# splitName and splitTargets must be the same in every job of the stage.
+
+parameters:
+- name: part
+  type: string
+- name: splitName
+  type: string
+  default: 'development'
+- name: splitTargets
+  type: string
+  default: 'contrib-development'
 
 steps:
 # --- Free host disk up front - contrib is the tightest stage for space -------
@@ -68,11 +99,21 @@ steps:
       } 2>&1 | tee -a $(AROSLOGSDIR)/$(arosbuild.package)-$(arosbuild.name).log
     }
     mv $(AROSCONTRIBSRCDIR) $(AROSSRCDIR)/contrib
+    # Define the metatargets of the parts in this job's copy of the contrib
+    # sources. They are derived from the "contrib" metatarget, so a target
+    # added to contrib is built without a change here.
+    if ! sh $(AROSSRCDIR)/scripts/azure/contrib-split.sh $(AROSSRCDIR)/contrib/mmakefile.src \
+           ${{ parameters.splitName }} ${{ parameters.splitTargets }} > /tmp/contrib-parts.mm; then
+      echo "##vso[task.logissue type=error]Could not split the contrib metatarget"
+      exit 1
+    fi
+    cat /tmp/contrib-parts.mm >> $(AROSSRCDIR)/contrib/mmakefile.src
+    cat /tmp/contrib-parts.mm
     if [ "$AROSBUILDENVPATH" != "" ]; then
         export PATH="$AROSBUILDENVPATH"
         echo "Using PATH=$AROSBUILDENVPATH"
     fi
-    execute make -j $(BUILDTHREADS) contrib
+    execute make -j $(BUILDTHREADS) contrib-part-${{ parameters.part }}
     # Nothing after the build uses the contrib sources; delete them
     # (instead of moving them back to $(AROSCONTRIBSRCDIR)) so the
     # packaging step below has their disk space to work with.
@@ -83,10 +124,13 @@ steps:
       echo '##vso[task.complete result=SucceededWithIssues;]DONE'
     fi
   workingDirectory: '$(AROSBUILDDIR)'
-  displayName: 'Build $(arosbuild.name) contrib'
+  displayName: 'Build $(arosbuild.name) contrib (${{ parameters.part }})'
 
-# --- Package contrib (= built tree minus the base manifest) ------------------
+# --- Archive this part (= built tree minus the base manifest) ----------------
 - script: |
+    # Abort on the first error, so that a truncated archive is never
+    # published as this part.
+    set -e
     if [ ! -f /tmp/_aros_contrib_build_failed ]; then
       # The on-disk build output directory is named after the toolchain's
       # actual AROS_TARGET_ARCH/AROS_TARGET_CPU (e.g. "raspi-arm"), which can
@@ -124,22 +168,15 @@ steps:
       # Tar the contrib files straight out of the built tree instead of
       # staging a second copy first - the duplicate previously exhausted
       # the agent's disk on large targets. --dereference matches the old
-      # cp behaviour for symlinks; the --transform rules place everything
-      # under the package directory name inside the archive, with
-      # LICENSE/ACKNOWLEDGEMENTS appended from the source tree.
-      PKGNAME=$(AROSBUILDID)-$(arosbuild.name)-contrib
-      tar cjf $PKGNAME.tar.bz2 --dereference --hard-dereference \
-          --transform "s|^\./|$PKGNAME/|" \
-          --transform "s|^LICENSE$|$PKGNAME/LICENSE|" \
-          --transform "s|^ACKNOWLEDGEMENTS$|$PKGNAME/ACKNOWLEDGEMENTS|" \
-          -C "$AROSROOT" --verbatim-files-from -T /tmp/contrib-new.lst \
-          -C $(AROSSRCDIR) LICENSE ACKNOWLEDGEMENTS
-      md5sum $PKGNAME.tar.bz2 >$PKGNAME.tar.bz2.md5
-      mv $PKGNAME.tar.bz2 $(AROSBUILDBINDIR)/
-      mv $PKGNAME.tar.bz2.md5 $(AROSBUILDBINDIR)/
+      # cp behaviour for symlinks. The part archive is only handed to the
+      # packaging job, so it is compressed with gzip, which is quicker.
+      PARTNAME=$(AROSBUILDID)-$(arosbuild.name)-contrib-${{ parameters.part }}
+      tar czf $PARTNAME.tar.gz --dereference --hard-dereference \
+          -C "$AROSROOT" --verbatim-files-from -T /tmp/contrib-new.lst
+      mv $PARTNAME.tar.gz $(AROSBUILDBINDIR)/
     fi
   workingDirectory: '$(AROSBUILDSDIR)'
-  displayName: 'Creating $(arosbuild.name) contrib package'
+  displayName: 'Creating $(arosbuild.name) contrib part archive (${{ parameters.part }})'
 
 - script: |
     cd $(AROSLOGSDIR)
@@ -147,33 +184,31 @@ steps:
       # Rename the log to the name it is published under BEFORE computing
       # its md5: the filename recorded inside the .md5 must match the
       # uploaded file, or the nightlies update ("md5sum -c") rejects it.
-      mv $(arosbuild.package)-$(arosbuild.name).log contrib-$(arosbuild.name).log
-      bzip2 contrib-$(arosbuild.name).log
-      md5sum contrib-$(arosbuild.name).log.bz2 >contrib-$(arosbuild.name).log.bz2.md5
+      mv $(arosbuild.package)-$(arosbuild.name).log contrib-${{ parameters.part }}-$(arosbuild.name).log
+      bzip2 contrib-${{ parameters.part }}-$(arosbuild.name).log
+      md5sum contrib-${{ parameters.part }}-$(arosbuild.name).log.bz2 >contrib-${{ parameters.part }}-$(arosbuild.name).log.bz2.md5
     fi
   workingDirectory: '$(AROSBUILDSDIR)'
   displayName: 'Preparing $(arosbuild.name) contrib log(s)'
   condition: always()
 
-# --- Publish + deploy contrib ------------------------------------------------
+# --- Hand the part to the packaging job, deploy the log ----------------------
 - publish: '$(AROSBUILDBINDIR)'
-  artifact: 'contrib-$(arosbuild.name)'
-  displayName: 'Publish contrib artifacts'
+  artifact: 'contrib-${{ parameters.part }}-$(arosbuild.name)'
+  displayName: 'Publish contrib part archive'
 
 - script: |
-    mkdir -p '$(Build.BinariesDirectory)/Upload/$(arosbuilddate)/Binaries'
     mkdir -p '$(Build.BinariesDirectory)/Upload/$(arosbuilddate)/logs/azure'
-    mv $(AROSBUILDBINDIR)/$(AROSBUILDID)-$(arosbuild.name)-contrib* $(Build.BinariesDirectory)/Upload/$(arosbuilddate)/Binaries/ 2>/dev/null || true
-    mv $(AROSLOGSDIR)/contrib-$(arosbuild.name).log.bz2 $(Build.BinariesDirectory)/Upload/$(arosbuilddate)/logs/azure/ 2>/dev/null || true
-    mv $(AROSLOGSDIR)/contrib-$(arosbuild.name).log.bz2.md5 $(Build.BinariesDirectory)/Upload/$(arosbuilddate)/logs/azure/ 2>/dev/null || true
+    mv $(AROSLOGSDIR)/contrib-${{ parameters.part }}-$(arosbuild.name).log.bz2 $(Build.BinariesDirectory)/Upload/$(arosbuilddate)/logs/azure/ 2>/dev/null || true
+    mv $(AROSLOGSDIR)/contrib-${{ parameters.part }}-$(arosbuild.name).log.bz2.md5 $(Build.BinariesDirectory)/Upload/$(arosbuilddate)/logs/azure/ 2>/dev/null || true
   env:
     MAPPED_USER: $(SF_RSYNC_USER)
   condition: ne( variables['SF_RSYNC_USER'], '' )
-  displayName: 'Staging contrib build for deployment'
+  displayName: 'Staging contrib log for deployment'
 
 - template: rsync-upload.yml
   parameters:
     source: '$(Build.BinariesDirectory)/Upload/'
     destination: '$(SF_RSYNC_USER),aros@web.sourceforge.net:uploads/nightly2/'
     condition: and( ne( variables['SF_RSYNC_USER'], '' ), ne( variables['arosbuild.deploy'], 'no' ) )
-    displayName: 'Deploying contrib build'
+    displayName: 'Deploying contrib log'

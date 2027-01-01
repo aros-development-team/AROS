@@ -6,6 +6,6 @@
 
 
 #define VERSION         1
-#define REVISION        7
-#define DATESTR         "18.01.2025"
-#define VERSIONSTR      "$VER: MultiView 1.7 (" DATESTR ")"
+#define REVISION        8
+#define DATESTR         "25.12.2026"
+#define VERSIONSTR      "$VER: MultiView 1.8 (" DATESTR ")"

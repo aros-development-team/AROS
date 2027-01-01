@@ -137,6 +137,24 @@ struct TreeMsg
 
 static struct Hook treeHook;
 
+static struct Hook pciDeviceHook;
+
+/* A PCI function is found by one hardware driver only, so nothing else has its device path */
+AROS_UFH3S(BOOL, pciDeviceFunc,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(struct HIDD_Relation *, rel, A2),
+    AROS_UFHA(OOP_Object *, driver, A1))
+{
+    AROS_USERFUNC_INIT
+
+    if (rel->hr_Object && rel->hr_Path && !strncmp(rel->hr_Path, "pci/", 4))
+        CHECK(HIDD_FindDevicePath(driver, rel->hr_Path) == rel->hr_Object, "PCI device is the only object with its device path");
+
+    return FALSE;
+
+    AROS_USERFUNC_EXIT
+}
+
 /* Every driver a subsystem lists has to have the subsystem as its parent */
 static void checkTree(OOP_Object *o)
 {
@@ -148,6 +166,8 @@ static void checkTree(OOP_Object *o)
         /* There can be more children than drivers */
         CHECK(countRelations(o, vHidd_Relation_Child, NULL) >= msg.drivers, "subsystem reports its drivers as children");
     }
+    if (isA(o, "hidd.pci.driver"))
+        HIDD_EnumRelations(o, vHidd_Relation_Child, &pciDeviceHook, o);
 }
 
 AROS_UFH3S(BOOL, treeFunc,
@@ -273,6 +293,7 @@ int main(int argc, char **argv)
     }
 
     treeHook.h_Entry = (APTR)treeFunc;
+    pciDeviceHook.h_Entry = (APTR)pciDeviceFunc;
     dumpHook.h_Entry = (APTR)dumpFunc;
 
     root = OOP_NewObject(NULL, CLID_HW_Root, NULL);
@@ -471,16 +492,16 @@ int main(int argc, char **argv)
     CHECK(val == 0, "object without parent reports none");
 
     /*
-     * The PCI subsystem numbers its hardware drivers, and everything on the
-     * bus of one carries that number in its device path. Only where there is
-     * PCI.
+     * A PCI hardware driver is named by the segment and the first of its
+     * buses, and everything on its buses carries that segment in its device
+     * path. Only where there is PCI.
      */
     {
-        OOP_Object *host = HIDD_FindDevicePath(b, "pci/0000");
+        OOP_Object *host = HIDD_FindDevicePath(b, "pci/0000:00");
 
         if (host)
         {
-            CHECK(isA(host, "hidd.pci.driver"), "first PCI segment is a PCI hardware driver");
+            CHECK(isA(host, "hidd.pci.driver"), "first bus of the first PCI segment has a PCI hardware driver");
             if (countRelations(host, vHidd_Relation_Child, &seen))
             {
                 CHECK(seen.hasPath && !strncmp(seen.path, "pci/0000:", 9), "PCI device carries the segment of its bus");

@@ -379,7 +379,7 @@ int main(int argc, char **argv)
     VkQueueFamilyProperties qf[16];
     VkSurfaceFormatKHR formats[16];
     VkPresentModeKHR modes[8];
-    uint32_t count, i, apiVersion = 0;
+    uint32_t count, i, d, ndevs, apiVersion = 0;
     BOOL haveSurface = FALSE, haveAROS = FALSE, haveSwapchain = FALSE, found = FALSE;
     int frames = 30;
     VkResult res;
@@ -444,24 +444,12 @@ int main(int argc, char **argv)
     else
         printf("[vkwsi] no VK_EXT_debug_utils: instance extension forwarding not tested\n");
 
+    /* an instance that draws has no device to choose from: none before
+       its surface, the surface's afterwards */
     count = 8;
     res = vkEnumeratePhysicalDevices(instance, &count, devs);
-    if (res < 0 || !count)
-    {
-        printf("[vkwsi] FAIL: no physical device (%d)\n", (int)res);
-        failures++;
-        goto out;
-    }
-    phys = devs[0];
-    vkGetPhysicalDeviceProperties(phys, &props);
-    printf("[vkwsi] %u device(s), using '%s'\n", (unsigned)count, props.deviceName);
-
-    count = 256;
-    VK(vkEnumerateDeviceExtensionProperties(phys, NULL, &count, exts));
-    for (i = 0; i < count; i++)
-        if (!strcmp(exts[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
-            haveSwapchain = TRUE;
-    CHECK(haveSwapchain, "no VK_KHR_swapchain");
+    CHECK(res == VK_SUCCESS && count == 0, "%u physical device(s) before the surface (%d)",
+          (unsigned)count, (int)res);
 
     win = OpenWindowTags(NULL,
         WA_Title, (IPTR)"vkwsi",
@@ -495,23 +483,54 @@ int main(int argc, char **argv)
     CHECK((struct Window *)vkAGetSurfaceAttr(instance, surface, VKSA_Window) == win, "VKSA_Window");
     CHECK(vkAGetSurfaceAttr(instance, surface, VKSA_Width) == WIDTH, "VKSA_Width");
 
-    count = 16;
-    vkGetPhysicalDeviceQueueFamilyProperties(phys, &count, qf);
-    for (i = 0; i < count; i++)
+    /* the surface decides the device: the physical devices are looked at
+       once it exists, and the one to use is one that presents to it */
+    count = 8;
+    res = vkEnumeratePhysicalDevices(instance, &count, devs);
+    if (res < 0 || !count)
     {
-        VkBool32 ok = VK_FALSE;
-
-        vkGetPhysicalDeviceSurfaceSupportKHR(phys, i, surface, &ok);
-        if (ok && (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
-        {
-            family = i;
-            found = TRUE;
-            break;
-        }
+        printf("[vkwsi] FAIL: no physical device (%d)\n", (int)res);
+        failures++;
+        goto out;
     }
-    CHECK(found, "no queue family presents");
+    ndevs = count;
+    for (d = 0; d < ndevs; d++)
+    {
+        BOOL presents = FALSE;
+
+        count = 16;
+        vkGetPhysicalDeviceQueueFamilyProperties(devs[d], &count, qf);
+        for (i = 0; i < count; i++)
+        {
+            VkBool32 ok = VK_FALSE;
+
+            VK(vkGetPhysicalDeviceSurfaceSupportKHR(devs[d], i, surface, &ok));
+            if (!ok)
+                continue;
+            presents = TRUE;
+            if (!found && (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            {
+                phys = devs[d];
+                family = i;
+                found = TRUE;
+            }
+        }
+        vkGetPhysicalDeviceProperties(devs[d], &props);
+        printf("[vkwsi] device %u '%s': %s\n", (unsigned)d, props.deviceName,
+               presents ? "presents to the surface" : "does not present to the surface");
+    }
+    CHECK(found, "no device presents to the surface");
     if (!found)
         goto out;
+    vkGetPhysicalDeviceProperties(phys, &props);
+    printf("[vkwsi] %u device(s), using '%s'\n", (unsigned)ndevs, props.deviceName);
+
+    count = 256;
+    VK(vkEnumerateDeviceExtensionProperties(phys, NULL, &count, exts));
+    for (i = 0; i < count; i++)
+        if (!strcmp(exts[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+            haveSwapchain = TRUE;
+    CHECK(haveSwapchain, "no VK_KHR_swapchain");
 
     count = 16;
     VK(vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &count, formats));

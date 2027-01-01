@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2001, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Commodities input handler
 */
@@ -477,7 +477,11 @@ static void DebugFunc(CxMsg *msg, CxObj *co, struct CommoditiesBase *CxBase)
 BOOL CopyInputEvent(struct InputEvent *from, struct InputEvent *to,
                            struct CommoditiesBase *CxBase)
 {
+    /* Every destination comes from AllocCxStructure(CX_INPUTEVENT) */
+    struct GeneratedInputEvent *gie = (struct GeneratedInputEvent *)to;
+
     memmove(to, from, sizeof(struct InputEvent));
+    gie->payload = NULL;
 
     if (from->ie_Class == IECLASS_NEWPOINTERPOS)
     {
@@ -490,6 +494,7 @@ BOOL CopyInputEvent(struct InputEvent *from, struct InputEvent *to,
                 return FALSE;
             }
 
+            gie->payload = to->ie_EventAddress;
             memmove(to->ie_EventAddress, from->ie_EventAddress, sizeof(struct IEPointerPixel));
             break;
 
@@ -500,6 +505,7 @@ BOOL CopyInputEvent(struct InputEvent *from, struct InputEvent *to,
                 return FALSE;
             }
 
+            gie->payload = to->ie_EventAddress;
             memmove(to->ie_EventAddress, from->ie_EventAddress, sizeof(struct IEPointerTablet));
             break;
 
@@ -510,6 +516,7 @@ BOOL CopyInputEvent(struct InputEvent *from, struct InputEvent *to,
                 return FALSE;
             }
 
+            gie->payload = to->ie_EventAddress;
             memmove(to->ie_EventAddress, from->ie_EventAddress, sizeof(struct IENewTablet));
             break;
 

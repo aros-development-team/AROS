@@ -72,7 +72,11 @@ struct M68KIoMap {
     struct IORequest *native;
     struct MsgPort *ownport;
     ULONG kind;
-    BOOL pending;
+    BOOL pending, queued, waiting, draining, close_deferred, lost_process_port;
+    BOOL retry_reply_port;
+    struct Task *submitter;
+    struct Task *departed;
+    struct M68KIoMap *audio_owner;
 };
 
 struct M68KEmuContext {
@@ -117,10 +121,14 @@ static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io) 
 static void io_port_task(struct MsgPort *p, struct Task *t) { (void)p; (void)t; }
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *slot) { (void)ctx; (void)slot; }
 static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *n) { (void)ctx; (void)n; return 0; }
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD id, const char *n, UWORD nv,
-                                  const struct M68KThunkEntry *t, ULONG nt,
-                                  const struct M68KThunkEntry *gt, ULONG ngt)
-{ (void)ctx; (void)id; (void)n; (void)nv; (void)t; (void)nt; (void)gt; (void)ngt; return 0x00002400u; }
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
+{
+    (void)ctx; (void)name;
+    (void)vectors; (void)tab; (void)count;
+    return 0x00002400u;
+}
 
 static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG mp, BOOL *own)
 {

@@ -14,8 +14,8 @@ AMDGPU_DIR   = $(SRCDIR)/workbench/hidds/amdgpu
 include $(SRCDIR)/$(CURDIR)/sources.radeonsi.mak
 
 #MM- hidd-amdgpu : hidd-amdgpu-radeonsi
-#MM hidd-amdgpu-radeonsi : includes hidd-amdgpu-gallium hidd-amdgpu-libdrm-amdgpu hidd-gallium mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
-#MM hidd-amdgpu-gallium : hidd-amdgpu-gallium-gen mesa3dgl-linklibs mesa3d-linklib-aco mesa3d-linklib-amd-common
+#MM hidd-amdgpu-radeonsi : workbench-libs-drm-includes includes hidd-amdgpu-gallium hidd-amdgpu-libdrm-amdgpu hidd-gallium mesa3dgl-linklibs linklibs-libatomic workbench-libs-z-linklib
+#MM hidd-amdgpu-gallium : workbench-libs-drm-includes hidd-amdgpu-gallium-gen mesa3dgl-linklibs mesa3d-linklib-aco mesa3d-linklib-amd-common
 
 MESA_INCLUDES := \
             -I$(top_srcdir)/include \
@@ -91,7 +91,9 @@ USER_INCLUDES := \
             -I$(AMDGPU_DIR)/libdrm/amdgpu \
             -I$(AMDGPU_DIR)/libdrm \
             -I$(AMDGPU_DIR)/include \
+            -I$(AROS_INCLUDES)/drm \
             -I$(AMDGPU_DIR)/include/uapi/drm \
+            -I$(AROS_INCLUDES)/drm/uapi/drm \
             -I$(SRCDIR)/workbench/libs/mesa/aros_compat
 
 USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
@@ -99,9 +101,15 @@ USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
                 -DAMD_LLVM_AVAILABLE=0 \
                 -DWITH_XMLCONFIG=0 -DNO_REGEX -DHAVE_LIBDRM=1 \
                 -Damdgpu_bo_create=amdgpu_winsys_bo_create \
-                -include $(AMDGPU_DIR)/include/uapi/drm/drm.h \
+                -include $(AROS_INCLUDES)/drm/uapi/drm/drm.h \
                 -include $(SRCDIR)/workbench/libs/mesa/aros_compat/aros_mesa_compat.h
 USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $(NOWARN_FLAGS)
+
+# Files that moved to workbench/libs/drm. A dependency file written before
+# the move still names them: make takes them as present and rebuilds the
+# object. Its dependency file is only written anew once it is removed from
+# the build tree; until then the object is rebuilt on each run.
+$(SRCDIR)/workbench/hidds/amdgpu/include/% : ;
 
 # Per Mesa version: the port's sources carry the tarball's timestamps, so an
 # object left from an older Mesa in a shared objdir would pass as up to date.
@@ -115,6 +123,10 @@ USER_CFLAGS := $(MESA_STD) $(MESA_COMPILEOPTIONS) $(CFLAGS_NO_STRICT_ALIASING) $
 
 AMDD_SOURCES := \
 	radeonsi_gallium \
+	radeonsi_decode \
+	radeonsi_decode_h264 \
+	radeonsi_decode_hevc \
+	radeonsi_decode_vp9 \
 	amdd_posix \
 	amdd_drm \
 	amdgpu_pthread \
@@ -124,9 +136,13 @@ AMDD_SOURCES := \
 
 USER_INCLUDES := \
             -I$(AMDGPU_DIR)/include \
+            -I$(AROS_INCLUDES)/drm \
             $(MESA_INCLUDES) \
             -I$(AMDGPU_DIR)/include/uapi \
-            -I$(AMDGPU_DIR)/include/uapi/drm
+            -I$(AROS_INCLUDES)/drm/uapi \
+            -I$(AROS_INCLUDES)/drm/uapi/drm \
+            -I$(AMDGPU_DIR)/include/uapi/drm \
+            -I$(AROS_INCLUDES)/drm/uapi/drm
 
 USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) \
                 -DPACKAGE_VERSION=\"$(MESAGLVERSION)\" \

@@ -50,48 +50,63 @@ static CONST_STRPTR enc_names[] =
     (STRPTR) "WPA2"
 };
 
+struct ScanEntry
+{
+    TEXT name[MAX_SSID_LEN + 1];
+    UWORD enc;
+};
+
+
+static IPTR DestructFunc(struct Hook *hook, APTR pool, struct ScanEntry *entry)
+{
+    FreeVec(entry);
+    return 0;
+}
+
+
 void wpa_gui_amiga_inspect_scan_results(struct wpa_supplicant *wpa_s,
     struct wpa_scan_results *scan_res)
 {
-    struct wpa_scan_res *bss;
     size_t i;
-    const u8 *ie;
-    UWORD enc;
+
+    /* NOGUI still receives scan results. */
+    if (list == NULL)
+        return;
 
     DoMethod(list, MUIM_List_Clear);
 
     for (i = 0; i < scan_res->num; i++)
     {
-        bss = scan_res->res[i];
+        struct wpa_scan_res *bss = scan_res->res[i];
+        const u8 *ie = wpa_scan_get_ie(bss, WLAN_EID_SSID);
+        struct ScanEntry *entry;
 
-        ie = wpa_scan_get_ie(bss, WLAN_EID_SSID);
+        if (ie == NULL || ie[1] > MAX_SSID_LEN)
+            continue;
 
+        /* Allocate before insertion. The list takes ownership only on
+         * success and releases the whole row through its destruct hook. */
+        entry = AllocVec(sizeof(*entry), MEMF_CLEAR);
+        if (entry == NULL)
+            continue;
+
+        CopyMem(ie + 2, entry->name, ie[1]);
         if (wpa_scan_get_ie(bss, WLAN_EID_RSN) != NULL)
-            enc = 3;
+            entry->enc = 3;
         else if (wpa_scan_get_ie(bss, (u8) WPA_IE_VENDOR_TYPE) != NULL)
-            enc = 2;
+            entry->enc = 2;
         else if ((bss->caps & IEEE80211_CAP_PRIVACY) != 0)
-            enc = 1;
-        else
-            enc = 0;
+            entry->enc = 1;
 
-        STRPTR name = AllocVec(ie[1] + 1, MEMF_CLEAR);
-        CONST_STRPTR *item = AllocMem(sizeof(STRPTR) * 3, MEMF_ANY);
-
-        if (name != NULL && item != NULL)
-        {
-            CopyMem(ie + 2, name, ie[1]);
-            item[0] = name;
-            item[1] = enc_names[enc];
-            item[2] = NULL;
-            DoMethod(list, MUIM_List_InsertSingle, item,
-                MUIV_List_Insert_Top);
-        }
+        if (DoMethod(list, MUIM_List_InsertSingle, entry,
+            MUIV_List_Insert_Top) == (IPTR) -1)
+            FreeVec(entry);
     }
 }
 
 
-static IPTR DisplayFunc(struct Hook *hook, STRPTR *columns, STRPTR *entry)
+static IPTR DisplayFunc(struct Hook *hook, STRPTR *columns,
+    const struct ScanEntry *entry)
 {
     if (entry == NULL)
     {
@@ -100,8 +115,8 @@ static IPTR DisplayFunc(struct Hook *hook, STRPTR *columns, STRPTR *entry)
     }
     else
     {
-        columns[0] = entry[0];
-        columns[1] = entry[1];
+        columns[0] = (STRPTR) entry->name;
+        columns[1] = (STRPTR) enc_names[entry->enc];
     }
     return TRUE;
 }
@@ -118,7 +133,7 @@ static IPTR ScanFunc(struct Hook *hook, Object * caller, void *data)
 static IPTR ConnectFunc(struct Hook *hook, Object * caller, void *data)
 {
     LONG active = 0;
-    STRPTR *entry;
+    struct ScanEntry *entry = NULL;
     STRPTR passphrase;
 
     get(list, MUIA_List_Active, &active);
@@ -126,11 +141,13 @@ static IPTR ConnectFunc(struct Hook *hook, Object * caller, void *data)
         return FALSE;
 
     DoMethod(list, MUIM_List_GetEntry, active, &entry);
+    if (entry == NULL)
+        return FALSE;
 
     /* Look for an existing configuration for this network */
     struct wpa_ssid *ssid = wpa_sup->conf->ssid;
     while (ssid != NULL
-        && os_strncmp(ssid->ssid, entry[0], ssid->ssid_len) != 0)
+        && os_strncmp(ssid->ssid, entry->name, ssid->ssid_len) != 0)
     {
         ssid = ssid->next;
     }
@@ -143,14 +160,14 @@ static IPTR ConnectFunc(struct Hook *hook, Object * caller, void *data)
         if (ssid != NULL)
         {
             wpa_config_set_network_defaults(ssid);
-            ssid->ssid = os_strdup(entry[0]);
-            ssid->ssid_len = strlen(entry[0]);
-            if (entry[1] == enc_names[2] || entry[1] == enc_names[3])
+            ssid->ssid = os_strdup(entry->name);
+            ssid->ssid_len = os_strlen(entry->name);
+            if (entry->enc == 2 || entry->enc == 3)
             {
                 ssid->passphrase = os_strdup(passphrase);
                 wpa_config_update_psk(ssid);
             }
-            else if (entry[1] == enc_names[1])
+            else if (entry->enc == 1)
             {
             }
         }
@@ -169,6 +186,8 @@ static IPTR ConnectFunc(struct Hook *hook, Object * caller, void *data)
 VOID MUIGUI(VOID)
 {
     struct Hook scan_hook, display_hook, connect_hook;
+    struct Hook destruct_hook;
+    Object *scan_list;
     struct DiskObject *dobj;
     ULONG sigs = 0;
 
@@ -176,6 +195,8 @@ VOID MUIGUI(VOID)
 
     scan_hook.h_Entry = HookEntry;
     scan_hook.h_SubEntry = (HOOKFUNC) ScanFunc;
+    destruct_hook.h_Entry = HookEntry;
+    destruct_hook.h_SubEntry = (HOOKFUNC) DestructFunc;
     display_hook.h_Entry = HookEntry;
     display_hook.h_SubEntry = (HOOKFUNC) DisplayFunc;
     connect_hook.h_Entry = HookEntry;
@@ -192,7 +213,8 @@ VOID MUIGUI(VOID)
             MUIA_Window_Width, 256,
             WindowContents, VGroup,
                 Child, ListviewObject, MUIA_Listview_List,
-                    (list = ListObject, MUIA_List_DisplayHook, &display_hook,
+                    (scan_list = ListObject, MUIA_List_DisplayHook, &display_hook,
+                        MUIA_List_DestructHook, &destruct_hook,
                         MUIA_List_Format, "WEIGHT=500 BAR, ",
                         MUIA_List_Title, TRUE,
                         End),
@@ -211,6 +233,7 @@ VOID MUIGUI(VOID)
 
     if (app != NULL)
     {
+        list = scan_list;
         DoMethod(button1, MUIM_Notify, MUIA_Pressed, FALSE,
             (IPTR) button1, 3, MUIM_CallHook, &scan_hook, list);
 
@@ -228,6 +251,7 @@ VOID MUIGUI(VOID)
                 sigs = Wait(sigs | SIGBREAKF_CTRL_C);
         }
 
+        list = NULL;
         MUI_DisposeObject(app);
         FreeDiskObject(dobj);
     }

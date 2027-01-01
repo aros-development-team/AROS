@@ -146,8 +146,13 @@ static void v_st_state(struct VEmit *e, int rs, unsigned off);
 /* The inline access of 'bytes' (1, 2 or 4) at the guest address in areg.
    The branches in fix[] (returned: how many) go to the slow path when the
    access is not direct: past mem_size - 4, across a 4 KiB page, or on a
-   page whose flags send it to the host. May change V_SCR and V_T1. */
+   flagged page (always the last branch). May change V_SCR and V_T1. */
 static unsigned v_access_fast(struct VEmit *e, int op, int bytes, int areg, VFix fix[3]);
+
+/* Only the page branch reaches this probe. Return to the inline store
+   just after it for unmarked RAM, fall through to the slow call otherwise.
+   Like that call, the probe may also change V_F2. */
+static void v_store_probe(struct VEmit *e, int bytes, int areg, VFix page);
 
 static void v_ext64(struct VEmit *e, int is_signed, int rd, int rs);
 static void v_alu64(struct VEmit *e, int op, int rd, int ra, int rb);

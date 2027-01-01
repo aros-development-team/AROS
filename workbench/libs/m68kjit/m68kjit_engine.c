@@ -118,7 +118,6 @@ static void mj_map_take(struct M68KEngDomain *dom)
         for (p = r->lo >> M68KJIT_PAGE_SHIFT; p <= (r->hi - 1) >> M68KJIT_PAGE_SHIFT; p++)
             dom->pages[p] |= flag;
     }
-    dom->pages_generation++;
 }
 
 /* ---- the operations --------------------------------------------------------- */
@@ -209,11 +208,7 @@ static LONG mj_domain_destroy(struct M68KEngDomain *dom)
     return M68KENG_OK;
 }
 
-/* Every translation of the domain compares its guest bytes again before
-   it runs, and one whose bytes changed is dropped; the range only matters
-   for its size: 0 changes nothing. A range past 0xFFFFFFFF would end at
-   the top of the address space; checking everything covers it. A map
-   change is not this: run() drops all translations for it. */
+/* Recheck all blocks lazily, even for a range past the top of memory. */
 static LONG mj_invalidate(struct M68KEngDomain *dom, ULONG addr, ULONG size)
 {
     (void)addr;
@@ -425,6 +420,7 @@ static LONG mj_run(struct M68KEngCPU *c, ULONG budget, struct M68KEngExit *exit)
         return err;
     memset(&out, 0, sizeof(out));
     dom->busy = 1;
+    mj_tr_invalidate(dom);
     mj_tr_run(c, budget, &out, dom->fpu_exc && tail);
     dom->busy = 0;
     mj_count(&dom->counters.runs, 1);

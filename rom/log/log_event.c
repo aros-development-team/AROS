@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2023-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2023-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <proto/exec.h>
@@ -456,8 +456,7 @@ extern BOOL GM_UNIQUENAME(HaveTimer)(LIBBASETYPEPTR LIBBASE);
 
     BUGS
         No node-state or duplicate-removal check is made. If the service
-        task has stopped, the entry is unlinked but not freed. The service
-        task does not free the copied subcomponent string. Its removal
+        task has stopped, the entry is unlinked but not freed. Its removal
         notification contains a pointer that it then frees without waiting
         for listeners to consume the message.
 

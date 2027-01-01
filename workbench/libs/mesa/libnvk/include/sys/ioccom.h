@@ -1,5 +1,5 @@
 /*
-    Copyright 2026, The AROS Development Team. All rights reserved.
+    Copyright 2026-2027, The AROS Development Team. All rights reserved.
 
     The DRM uapi's ioctl numbers as nvgfx.hidd's kernel driver decodes
     them: Linux's encoding. AROS's own sys/ioccom.h has the BSD one, whose
@@ -10,6 +10,6 @@
 #ifndef NVK_SYS_IOCCOM_H
 #define NVK_SYS_IOCCOM_H
 
-#include "../../../../hidds/nvgfx/include/asm/ioctl.h"
+#include <asm/ioctl.h>
 
 #endif /* NVK_SYS_IOCCOM_H */

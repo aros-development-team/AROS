@@ -1,68 +1,99 @@
 /*
-    Copyright (C) 1995-2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Desc: More - show a text page by page in a console
 */
 
-/****************************************************************************************/
+/******************************************************************************
+
+    NAME
+
+        More
+
+    SYNOPSIS
+
+        FILE
+
+    LOCATION
+
+        SYS:Utilities
+
+    FUNCTION
+
+        Shows a text page by page in the current console window. The text
+        is read from the standard input, or from a file if one is given.
+
+        If the output isn't a console the text is copied unchanged.
+
+        When started with Run or from Workbench the text is shown in a new
+        console window. If there is no file to show a file requester is
+        opened.
+
+    INPUTS
+
+        FILE -- the file to show. Without it the standard input is read. If
+                that is the console the name of the file is asked for.
+
+    NOTES
+
+        While a prompt is shown the following keys can be used:
+
+        <Space>          Next page
+        <Return>         Next line
+        q or ctrl/c      Quit
+        h                Help
+        /string          Search for string (case sensitive)
+        .string          Search for string (not case sensitive)
+        n                Find next occurrence of string
+        CTRL/L           Refresh window
+        <                First page
+        >                Last page
+        %N               Move N% into file
+        b or <BackSpace> Previous page
+
+        The percentage is shown if the size of the text is known. At the end
+        of the text <Space> and <Return> quit.
+
+        A search starts at the first visible line and goes to the end of the
+        text. The line with the string becomes the first visible one. The
+        next occurrence is searched from the second visible line on.
+
+    EXAMPLE
+
+        More <S:Startup-Sequence
+        List | More
+        Run More S:Startup-Sequence
+
+    BUGS
+
+    SEE ALSO
+
+        Type, MultiView
+
+******************************************************************************/
 
 #include <exec/memory.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <intuition/intuition.h>
-#include <intuition/imageclass.h>
-#include <intuition/gadgetclass.h>
-#include <libraries/locale.h>
-#include <libraries/gadtools.h>
-#include <devices/rawkeycodes.h>
-#include <workbench/workbench.h>
-#include <proto/wb.h>
-
-#include <graphics/gfx.h>
-#include <utility/hooks.h>
+#include <libraries/asl.h>
 #include <workbench/startup.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
-#include <proto/intuition.h>
-#include <proto/graphics.h>
-#include <proto/gadtools.h>
-#include <proto/alib.h>
 #include <proto/utility.h>
+#include <proto/intuition.h>
+#include <proto/asl.h>
 
-#include <setjmp.h>
 #include <string.h>
-#include <stdio.h>
 
-#include "global.h"
-#include "req.h"
-#include "catalogs/catalog_version.h"
+#include "version.h"
 
-#define CATCOMP_NUMBERS
-#include "strings.h"
+const TEXT version[] = VERSIONSTR;
 
-#define DEBUG 0
-#include <aros/debug.h>
+#define ARG_TEMPLATE    "FILE"
 
-static inline int abs(int x)
-{
-    if (x < 0)
-        return -x;
-    return x;
-}
-
-static jmp_buf exit_buf;
-
-/****************************************************************************************/
-
-/* #define USE_WRITEMASK */
-#define USE_SIMPLEREFRESH 0
-
-#define DEFAULT_TABSIZE 8
-
-#define INNER_SPACING_X 2
-#define INNER_SPACING_Y 2
-
-#define MAX_TEXTLINELEN 4096
-
-#define ARG_TEMPLATE "FILE"
+#define WINDOWSPEC      "CON:0/20/640/200/More " VERSION "/CLOSE"
 
 enum
 {
@@ -70,1597 +101,1099 @@ enum
     NUM_ARGS
 };
 
-enum
+#define READSIZE        4096    /* bytes to read at once */
+#define ROWSTEP         1024    /* rows to grow the row table by */
+#define OUTSIZE         1024
+#define TABSIZE         8
+#define NAMESIZE        1024
+#define INPUTSIZE       80      /* for the strings that the user enters */
+
+#define KEY_EOF         (-1)
+#define KEY_NONE        (-2)    /* a key without a character, e.g. cursor up */
+
+#define CHR_CTRL_C      0x03
+#define CHR_BACKSPACE   0x08
+#define CHR_TAB         0x09
+#define CHR_CTRL_L      0x0c
+#define CHR_ESC         0x1b
+#define CHR_CLOSE       0x1c    /* CTRL-\, also sent by the close gadget */
+#define CHR_DEL         0x7f
+#define CHR_CSI         0x9b
+
+#define CSI             "\x9b"
+
+/* Time to wait for the console's answer to a request, in microseconds */
+#define REPLY_TIMEOUT   1000000
+
+struct More
 {
-    GAD_UPARROW,
-    GAD_DOWNARROW,
-    GAD_LEFTARROW,
-    GAD_RIGHTARROW,
-    GAD_VERTSCROLL,
-    GAD_HORIZSCROLL,
-    NUM_GADGETS
+    /* Text. It is read when it is needed. */
+    BPTR        in;
+    UBYTE      *text;
+    ULONG       textlen;        /* bytes read so far */
+    ULONG       textmax;        /* bytes allocated */
+    ULONG       filesize;       /* 0 if not known */
+    BOOL        eof;
+    LONG        error;          /* error while reading, 0 if there was none */
+
+    /* Offsets into the text where the screen rows start. A line that is
+       wider than the console has several rows. */
+    ULONG      *row;
+    ULONG       numrows;        /* known rows */
+    ULONG       maxrows;        /* allocated entries */
+    BOOL        allrows;        /* the last row is known */
+
+    /* Console */
+    BPTR        con;
+    LONG        width;
+    LONG        height;         /* rows of text, without the prompt */
+    ULONG       top;            /* first visible row */
+    ULONG       next;           /* row that follows the last visible one */
+
+    /* Search */
+    UBYTE       search[INPUTSIZE];
+    ULONG       searchlen;      /* 0 if there was no search yet */
+    BOOL        nocase;
+
+    UBYTE       out[OUTSIZE];
+    ULONG       outlen;
 };
 
-enum
+/*** Output ******************************************************************/
+
+static void out_flush(struct More *m)
 {
-    IMG_UPARROW,
-    IMG_DOWNARROW,
-    IMG_LEFTARROW,
-    IMG_RIGHTARROW,
-    IMG_SIZE,
-    NUM_IMAGES
-};
-
-/****************************************************************************************/
-
-struct LineNode
-{
-    char *text;
-    UWORD stringlen;
-    UWORD textlen;
-    BOOL invert;
-};
-
-/****************************************************************************************/
-
-struct IntuitionBase    *IntuitionBase;
-struct GfxBase          *GfxBase;
-struct Library          *GadToolsBase;
-struct Screen           *scr;
-struct DrawInfo         *dri;
-APTR                    vi;
-struct Menu             *menus;
-struct Window           *win;
-struct MsgPort          *msgport;
-struct AppWindow        *appwindow;
-
-ULONG                   gotomask, findmask;
-UBYTE                   filenamebuffer[300];
-
-/****************************************************************************************/
-
-static struct RastPort  *rp;
-static struct RDArgs    *MyArgs;
-
-static struct Gadget    *gad[NUM_GADGETS], *firstgadget, *activearrowgad;
-static struct Image     *img[NUM_GADGETS];
-
-static struct LineNode  *linearray;
-
-static UBYTE            *filebuffer;
-
-static char             *filename, *fillename_dest, s[256], *searchtext;
-
-static BPTR             fh;
-
-static UWORD            tabsize = DEFAULT_TABSIZE;
-
-static WORD             fontwidth, fontheight, borderleft, bordertop;
-static WORD             shinepen, shadowpen, bgpen, textpen;
-static LONG             borderright, borderbottom, visiblex, visibley;
-static LONG             fontbaseline, textstartx, textstarty, textendx, textendy;
-static LONG             textwidth, textheight, viewstartx, viewstarty;
-static WORD             winwidth, winheight;
-
-static ULONG            winmask, msgmask;
-static LONG             filelen, num_lines, max_textlen;
-static LONG             search_startline, found_line = -1;
-static WORD             arrowticker;
-
-static BOOL             in_main_loop;
-
-static IPTR             Args[NUM_ARGS];
-
-static BPTR             oldlock = (BPTR)-1;
-static BPTR             parentlock = (BPTR)-1;
-
-/*********************************************************************************************/
-
-WORD ShowMessage(CONST_STRPTR title, CONST_STRPTR text, CONST_STRPTR gadtext)
-{
-    struct EasyStruct es;
-    
-    es.es_StructSize   = sizeof(es);
-    es.es_Flags        = 0;
-    es.es_Title        = title;
-    es.es_TextFormat   = text;
-    es.es_GadgetFormat = gadtext;
-   
-    return EasyRequestArgs(win, &es, NULL, NULL);
+    if (m->outlen)
+        Write(m->con, m->out, m->outlen);
+    m->outlen = 0;
 }
 
-/****************************************************************************************/
-
-VOID Cleanup(CONST_STRPTR msg)
+static void out_char(struct More *m, UBYTE c)
 {
-    WORD rc, i;
+    if (m->outlen == OUTSIZE)
+        out_flush(m);
+    m->out[m->outlen++] = c;
+}
 
-    if (msg)
+static void out_str(struct More *m, CONST_STRPTR s)
+{
+    while (*s)
+        out_char(m, *s++);
+}
+
+static void out_num(struct More *m, ULONG n)
+{
+    if (n >= 10)
+        out_num(m, n / 10);
+    out_char(m, '0' + n % 10);
+}
+
+/*** Keyboard ****************************************************************/
+
+static LONG read_char(struct More *m)
+{
+    UBYTE c;
+
+    return Read(m->con, &c, 1) == 1 ? c : KEY_EOF;
+}
+
+/* Get a key. The sequences of special keys are skipped. */
+static LONG get_key(struct More *m)
+{
+    LONG c;
+
+    out_flush(m);
+
+    c = read_char(m);
+    if (c == CHR_CSI)
     {
-        if (IntuitionBase && !((struct Process *)FindTask(NULL))->pr_CLI)
+        do
         {
-            ShowMessage("More", msg, MSG(MSG_OK));
-        } else {
-            Printf("More: %s\n", msg);
-        }
-        rc = RETURN_WARN;
-    } else {
-        rc = RETURN_OK;
+            c = read_char(m);
+        } while (c != KEY_EOF && (c < 0x40 || c > 0x7e));
+
+        if (c != KEY_EOF)
+            c = KEY_NONE;
     }
 
-    CleanupRequesters();
+    return c;
+}
 
-    KillMenus();
+/* Ask the console for its size. Keys that have been pressed in advance and
+   are waiting in front of the answer get lost. Returns TRUE if the size has
+   changed. */
+static BOOL get_size(struct More *m)
+{
+    LONG par[4] = {0};
+    LONG n = -1;                /* number of the parameter, -1: outside CSI */
+    LONG width = 80, height = 24;
+    BOOL changed;
 
-    if (appwindow)
-    {
-        RemoveAppWindow(appwindow);
-    }
-    if (msgport)
-    {
-        DeleteMsgPort(msgport);
-    }
+    out_str(m, CSI "0 q");
+    out_flush(m);
 
-    if (win)
+    while (WaitForChar(m->con, REPLY_TIMEOUT))
     {
-        for(i = 0; i < NUM_GADGETS;i++)
+        LONG c = read_char(m);
+
+        if (c == KEY_EOF)
+            break;
+
+        if (c == CHR_CSI)
         {
-            if (gad[i]) RemoveGadget(win, gad[i]);
+            memset(par, 0, sizeof(par));
+            n = 0;
         }
-
-        CloseWindow(win);
-    }
-
-    for(i = 0; i < NUM_GADGETS;i++)
-    {
-        if (gad[i]) DisposeObject(gad[i]);
-    }
-    for(i = 0; i < NUM_IMAGES;i++)
-    {
-        if (img[i]) DisposeObject(img[i]);
-    }
-
-    if (vi) FreeVisualInfo(vi);
-    if (dri) FreeScreenDrawInfo(scr, dri);
-    if (scr) UnlockPubScreen(0, scr);
-
-    if (linearray) FreeVec(linearray);
-    if (filebuffer) FreeVec(filebuffer);
-
-    if (fh) Close(fh);
-
-    if (oldlock != (BPTR)-1) CurrentDir(oldlock);
-
-    if (GadToolsBase) CloseLibrary(GadToolsBase);
-    if (GfxBase) CloseLibrary((struct Library *)GfxBase);
-    if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
-
-    if (MyArgs) FreeArgs(MyArgs);
-    CleanupLocale();
-  
-    longjmp(exit_buf, rc);
-}
-
-/****************************************************************************************/
-
-static void DosError(void)
-{
-    Fault(IoErr(), 0, s, 255);
-    if (in_main_loop)
-    {
-        ShowMessage("More", s, MSG(MSG_OK));
-    } else {
-        Cleanup(s);
-    }
-}
-
-/****************************************************************************************/
-
-static void GetArguments(int argc, char **argv)
-{
-    if (argc)
-    {
-        if (!(MyArgs = ReadArgs(ARG_TEMPLATE, Args, 0)))
+        else if (n >= 0)
         {
-            DosError();
+            if (c >= '0' && c <= '9')
+            {
+                if (n < 4)
+                    par[n] = par[n] * 10 + c - '0';
+            }
+            else if (c == ';')
+                n++;
+            else if (c >= 0x40 && c <= 0x7e)
+            {
+                /* CSI 1;1;<bottom>;<right> r */
+                if (c == 'r' && n == 3)
+                {
+                    height = par[2];
+                    width = par[3];
+                    break;
+                }
+                n = -1;
+            }
         }
-
-        filename = (char *)Args[ARG_FILE];
     }
-    else
-    {
-        struct WBStartup *startup = (struct WBStartup *) argv;
-        if (startup->sm_NumArgs > 1)
-        {
-            parentlock = startup->sm_ArgList[1].wa_Lock;
-            filename   = startup->sm_ArgList[1].wa_Name;
-            if ((parentlock == BNULL) || (filename == NULL))
-                Cleanup(NULL);
 
-            oldlock = CurrentDir(parentlock);
-        }
-        
-    }
-    if (!filename) filename = GetFile(TRUE);
-    if (!filename) Cleanup(NULL);
-    
-    strncpy(filenamebuffer, filename, 299);
-    
+    /* The last row is for the prompt */
+    height--;
+    if (height < 1)
+        height = 1;
+    if (width < 1)
+        width = 1;
+
+    changed = width != m->width || height != m->height;
+    m->width = width;
+    m->height = height;
+
+    return changed;
 }
 
-/****************************************************************************************/
+/*** Text ********************************************************************/
 
-static void OpenLibs(void)
+/* Read the next part of the text. Returns FALSE if there is nothing more. */
+static BOOL read_text(struct More *m)
 {
-    if (!(IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39)))
+    LONG len;
+
+    if (m->eof)
+        return FALSE;
+
+    if (SetSignal(0, 0) & SIGBREAKF_CTRL_C)
     {
-        __sprintf(s, MSG(MSG_CANT_OPEN_LIB), "intuition.library", 39);
-        Cleanup(s);
-    }
-
-    if (!(GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39)))
-    {
-        __sprintf(s, MSG(MSG_CANT_OPEN_LIB), "graphics.library", 39);
-        Cleanup(s);
-    }
-
-    if (!(GadToolsBase = OpenLibrary("gadtools.library", 39)))
-    {
-        __sprintf(s, MSG(MSG_CANT_OPEN_LIB), "gadtools.library", 39);
-        Cleanup(s);
-    }
-}
-
-/****************************************************************************************/
-
-static UWORD CalcTextLen(char *text)
-{
-    char c;
-    UWORD rc = 0;
-
-    while((c = *text++))
-    {
-        if (c == '\t')
-        {
-            rc += tabsize;
-        } else {
-            rc++;
-        }
-}
-
-    if (rc > MAX_TEXTLINELEN) rc = MAX_TEXTLINELEN;
-
-    return rc;
-}
-
-/****************************************************************************************/
-
-static BOOL OpenFile(void)
-{
-    struct LineNode     *new_linearray;
-    UBYTE               *new_filebuffer;
-    LONG                new_filelen;
-    LONG                new_num_lines;
-
-    struct LineNode     *linepos;
-    UBYTE               *filepos;
-    LONG                flen, act_line;
-
-    BOOL                seekable;
-
-    if (!(fh = Open(filename, MODE_OLDFILE)))
-    {
-        DosError();
+        m->error = ERROR_BREAK;
+        m->eof = TRUE;
         return FALSE;
     }
 
-    if (Seek(fh, 0, OFFSET_END) >= 0) {
-        new_filelen = Seek(fh, 0, OFFSET_BEGINNING);
-        seekable = TRUE;
-    }
-    else {
-        new_filelen = 0x10000;
-        seekable = FALSE;
-    }
-
-    if (new_filelen < 0)
+    if (m->textmax - m->textlen < READSIZE)
     {
-        Close(fh); fh = 0;
-        DosError();
-        return FALSE;
-    }
+        ULONG newmax = m->textmax ? m->textmax * 2 : READSIZE * 4;
+        UBYTE *newtext = AllocVec(newmax, MEMF_ANY);
 
-    if (!(new_filebuffer = AllocVec(new_filelen + 1, MEMF_PUBLIC)))
-    {
-        Close(fh); fh = 0;
-        if (in_main_loop)
+        if (!newtext)
         {
-            ShowMessage("More", MSG(MSG_NO_MEM), MSG(MSG_OK));
+            m->error = ERROR_NO_FREE_STORE;
+            m->eof = TRUE;
             return FALSE;
         }
-        Cleanup(MSG(MSG_NO_MEM));
+        if (m->text)
+        {
+            CopyMem(m->text, newtext, m->textlen);
+            FreeVec(m->text);
+        }
+        m->text = newtext;
+        m->textmax = newmax;
     }
 
-    if ((flen=Read(fh, new_filebuffer, new_filelen)) != new_filelen && seekable)
+    /* This may take a while if the text comes from a pipe */
+    out_flush(m);
+
+    len = Read(m->in, m->text + m->textlen, READSIZE);
+    if (len <= 0)
     {
-        FreeVec(new_filebuffer);
-        Close(fh); fh = 0;
-        DosError();
+        if (len < 0)
+            m->error = IoErr();
+        m->eof = TRUE;
+        m->filesize = m->textlen;
         return FALSE;
     }
-
-    new_filelen = flen;
-    new_filebuffer[new_filelen] = '\0';
-
-    Close(fh);fh = 0;
-    
-    filepos = new_filebuffer;
-
-    new_num_lines = 1;
-
-    while(flen--)
-    {
-        if (*filepos++ == '\n') new_num_lines++;
-    }
-
-    new_linearray = AllocVec(new_num_lines * sizeof(struct LineNode), MEMF_PUBLIC | MEMF_CLEAR);
-    if (!new_linearray)
-    {
-        FreeVec(new_filebuffer);
-        if (in_main_loop)
-        {
-            ShowMessage("More", MSG(MSG_NO_MEM), MSG(MSG_OK));
-            return FALSE;
-        }
-        Cleanup(MSG(MSG_NO_MEM));
-    }
-    
-    linepos = new_linearray;
-    filepos = new_filebuffer;
-
-    act_line = 1;
-    max_textlen = 0;
-    while(act_line <= new_num_lines)
-    {
-        linepos->text = (char *)filepos;
-
-        while ((*filepos != '\n') && (*filepos != '\0'))
-        {
-            linepos->stringlen++; filepos++;
-        }
-
-        *filepos++ = '\0';
-
-        linepos->textlen = CalcTextLen(linepos->text);
-        if (linepos->textlen > max_textlen) max_textlen = linepos->textlen;
-
-        linepos++; act_line++;
-    }
-
-    if (filebuffer) FreeVec(filebuffer);
-    if (linearray) FreeVec(linearray);
-    
-    filebuffer = new_filebuffer;
-    filelen    = new_filelen;
-    linearray  = new_linearray;
-    num_lines  = new_num_lines;
+    m->textlen += len;
 
     return TRUE;
 }
 
-/****************************************************************************************/
-
-static void GetVisual(void)
+/* Get the character at an offset, or -1 at the end of the text */
+static LONG text_char(struct More *m, ULONG pos)
 {
-    if (!(scr = LockPubScreen(0)))
+    while (pos >= m->textlen)
     {
-        Cleanup(MSG(MSG_CANT_LOCK_SCR));
+        if (!read_text(m))
+            return -1;
     }
 
-    if (!(dri = GetScreenDrawInfo(scr)))
-    {
-        Cleanup(MSG(MSG_CANT_GET_DRI));
-    }
-
-    if (!(vi = GetVisualInfoA(scr, 0)))
-    {
-        Cleanup(MSG(MSG_CANT_GET_VI));
-    }
-    
-    shinepen = dri->dri_Pens[SHINEPEN];
-    shadowpen = dri->dri_Pens[SHADOWPEN];
-    textpen = dri->dri_Pens[TEXTPEN];
-    bgpen = dri->dri_Pens[BACKGROUNDPEN];
+    return m->text[pos];
 }
 
-/****************************************************************************************/
-
-static void MakeGadgets(void)
+/* Get the length of the text style sequence (CSI ... m) at an offset. Returns
+   0 if there is something else. */
+static ULONG style_len(struct More *m, ULONG pos)
 {
-    static WORD img2which[] =
+    ULONG start = pos;
+    LONG c = text_char(m, pos++);
+
+    if (c == CHR_ESC)
     {
-        UPIMAGE,
-        DOWNIMAGE,
-        LEFTIMAGE,
-        RIGHTIMAGE,
-        SIZEIMAGE
-    };
-   
-    IPTR imagew[NUM_IMAGES], imageh[NUM_IMAGES];
-    WORD v_offset, h_offset, btop, i;
-
-    for(i = 0;i < NUM_IMAGES;i++)
-    {
-        img[i] = NewObject(0, SYSICLASS, SYSIA_DrawInfo , (IPTR) dri,
-                                         SYSIA_Which    , (IPTR) img2which[i],
-                                         TAG_DONE);
-
-        if (!img[i]) Cleanup(MSG(MSG_CANT_CREATE_SYSIMAGE));
-
-        GetAttr(IA_Width, (Object *)img[i], &imagew[i]);
-        GetAttr(IA_Height, (Object *)img[i], &imageh[i]);
+        if (text_char(m, pos++) != '[')
+            return 0;
     }
+    else if (c != CHR_CSI)
+        return 0;
 
-    btop = scr->WBorTop + dri->dri_Font->tf_YSize + 1;
-
-    v_offset = imagew[IMG_DOWNARROW] / 4;
-    h_offset = imageh[IMG_LEFTARROW] / 4;
-
-    firstgadget =
-    gad[GAD_UPARROW] = NewObject(0, BUTTONGCLASS, GA_Image      , (IPTR)img[IMG_UPARROW]                                                 ,
-                                                  GA_RelRight   , -imagew[IMG_UPARROW] + 1                                              ,
-                                                  GA_RelBottom  , -imageh[IMG_DOWNARROW] - imageh[IMG_UPARROW] - imageh[IMG_SIZE] + 1   ,
-                                                  GA_ID         , GAD_UPARROW                                                           ,
-                                                  GA_RightBorder, TRUE                                                                  ,
-                                                  GA_Immediate  , TRUE                                                                  ,
-                                                  GA_RelVerify  , TRUE                                                                  ,
-                                                  TAG_DONE);
-
-    gad[GAD_DOWNARROW] = NewObject(0, BUTTONGCLASS, GA_Image            , (IPTR)img[IMG_DOWNARROW]                               ,
-                                                    GA_RelRight         , -imagew[IMG_UPARROW] + 1                      ,
-                                                    GA_RelBottom        , -imageh[IMG_UPARROW] - imageh[IMG_SIZE] + 1   ,
-                                                    GA_ID               , GAD_DOWNARROW                                 ,
-                                                    GA_RightBorder      , TRUE                                          ,
-                                                    GA_Previous         , (IPTR)gad[GAD_UPARROW]                         ,
-                                                    GA_Immediate        , TRUE                                          ,
-                                                    GA_RelVerify        , TRUE                                          ,
-                                                    TAG_DONE);
-
-    gad[GAD_VERTSCROLL] = NewObject(0, PROPGCLASS, GA_Top               , btop + 1                                                                      ,
-                                                   GA_RelRight          , -imagew[IMG_DOWNARROW] + v_offset + 1                                         ,
-                                                   GA_Width             , imagew[IMG_DOWNARROW] - v_offset * 2                                          ,
-                                                   GA_RelHeight         , -imageh[IMG_DOWNARROW] - imageh[IMG_UPARROW] - imageh[IMG_SIZE] - btop -2     ,
-                                                   GA_ID                , GAD_VERTSCROLL                                                                ,
-                                                   GA_Previous          , (IPTR)gad[GAD_DOWNARROW]                                                               ,
-                                                   GA_RightBorder       , TRUE                                                                          ,
-                                                   GA_RelVerify         , TRUE                                                                          ,
-                                                   GA_Immediate         , TRUE                                                                          ,
-                                                   PGA_NewLook          , TRUE                                                                          ,
-                                                   PGA_Borderless       , TRUE                                                                          ,
-                                                   PGA_Total            , 100                                                                           ,
-                                                   PGA_Visible          , 100                                                                           ,
-                                                   PGA_Freedom          , FREEVERT                                                                      ,
-                                                   TAG_DONE);
-
-    gad[GAD_RIGHTARROW] = NewObject(0, BUTTONGCLASS, GA_Image           , (IPTR)img[IMG_RIGHTARROW]                              ,
-                                                     GA_RelRight        , -imagew[IMG_SIZE] - imagew[IMG_RIGHTARROW] + 1,
-                                                     GA_RelBottom       , -imageh[IMG_RIGHTARROW] + 1                   ,
-                                                     GA_ID              , GAD_RIGHTARROW                                ,
-                                                     GA_BottomBorder    , TRUE                                          ,
-                                                     GA_Previous        , (IPTR)gad[GAD_VERTSCROLL]                              ,
-                                                     GA_Immediate       , TRUE                                          ,
-                                                     GA_RelVerify       , TRUE                                          ,
-                                                     TAG_DONE);
-
-    gad[GAD_LEFTARROW] = NewObject(0, BUTTONGCLASS, GA_Image            , (IPTR)img[IMG_LEFTARROW]                                                       ,
-                                                    GA_RelRight         , -imagew[IMG_SIZE] - imagew[IMG_RIGHTARROW] - imagew[IMG_LEFTARROW] + 1,
-                                                    GA_RelBottom        , -imageh[IMG_RIGHTARROW] + 1                                           ,
-                                                    GA_ID               , GAD_LEFTARROW                                                         ,
-                                                    GA_BottomBorder     , TRUE                                                                  ,
-                                                    GA_Previous         , (IPTR)gad[GAD_RIGHTARROW]                                                      ,
-                                                    GA_Immediate        , TRUE                                                                  ,
-                                                    GA_RelVerify        , TRUE                                                                  ,
-                                                    TAG_DONE);
-
-    gad[GAD_HORIZSCROLL] = NewObject(0, PROPGCLASS, GA_Left             , scr->WBorLeft,
-                                                    GA_RelBottom        , -imageh[IMG_LEFTARROW] + h_offset + 1                                                  ,
-                                                    GA_RelWidth         , -imagew[IMG_LEFTARROW] - imagew[IMG_RIGHTARROW] - imagew[IMG_SIZE] - scr->WBorRight - 2,
-                                                    GA_Height           , imageh[IMG_LEFTARROW] - (h_offset * 2)                                                 ,
-                                                    GA_ID               , GAD_HORIZSCROLL                                                                        ,
-                                                    GA_Previous         , (IPTR)gad[GAD_LEFTARROW]                                                                        ,
-                                                    GA_BottomBorder     , TRUE                                                                                   ,
-                                                    GA_RelVerify        , TRUE                                                                                   ,
-                                                    GA_Immediate        , TRUE                                                                                   ,
-                                                    PGA_NewLook         , TRUE                                                                                   ,
-                                                    PGA_Borderless      , TRUE                                                                                   ,
-                                                    PGA_Total           , 100                                                                                    ,
-                                                    PGA_Visible         , 100                                                                                    ,
-                                                    PGA_Freedom         , FREEHORIZ                                                                              ,
-                                                    TAG_DONE);
-
-    for(i = 0;i < NUM_GADGETS;i++)
+    do
     {
-        if (!gad[i]) Cleanup(MSG(MSG_CANT_CREATE_GADGET));
-    }
+        c = text_char(m, pos++);
+    } while ((c >= '0' && c <= '9') || c == ';' || c == '>');
+
+    return c == 'm' ? pos - start : 0;
 }
 
-/****************************************************************************************/
-
-static void CalcVisible(void)
+/* Go through the row that starts at an offset and print it if 'print' is
+   set. Returns the offset of the next row. */
+static ULONG do_row(struct More *m, ULONG pos, BOOL print)
 {
-    visiblex = (win->Width - borderleft - borderright -
-               INNER_SPACING_X * 2) / fontwidth;
+    LONG col = 0;
 
-    visibley = (win->Height - bordertop - borderbottom -
-               INNER_SPACING_Y * 2) / fontheight;
-
-    if (visiblex < 1) visiblex = 1;
-    if (visibley < 1) visibley = 1;
-
-    textendx = textstartx + visiblex * fontwidth - 1;
-    textendy = textstarty + visibley * fontheight - 1;
-
-    textwidth = textendx - textstartx + 1;
-    textheight = textendy - textstarty + 1;
-}
-
-/****************************************************************************************/
-
-static void MySetAPen(struct RastPort *rp, LONG reg)
-{
-    static LONG oldreg = -1;
-
-    if (reg != oldreg)
+    for (;;)
     {
-        oldreg = reg;
-        SetAPen(rp, reg);
-    }
-}
+        LONG c = text_char(m, pos);
+        ULONG len;
 
-/****************************************************************************************/
+        if (c < 0)
+            break;
 
-static void MySetBPen(struct RastPort *rp, LONG reg)
-{
-    static LONG oldreg = -1;
-
-    if (reg != oldreg)
-    {
-        oldreg = reg;
-        SetBPen(rp, reg);
-    }
-}
-
-/****************************************************************************************/
-
-static void DrawTextLine(WORD viewline, WORD columns, BOOL clearright)
-{
-    static char tempstring[MAX_TEXTLINELEN + 1];
-    static char c, *stringpos, *text;
-    LONG realline = viewline + viewstarty;
-    WORD textlen, i = 0, t, x;
-    BOOL inverted;
-
-    /* column < 0 means draw only first -column chars
-    **
-    ** column > 0 means draw only last column chars
-    **
-    ** column = 0 means draw whole line
-    */
-
-    if (columns != 0)
-    {
-        clearright = FALSE; /* because already cleared by ScrollRaster */
-    }
-
-    if ((viewline >= 0) && (viewline < visibley) &&
-        (realline >= 0) && (realline < num_lines))
-    {
-        inverted = linearray[realline].invert;
-
-        text = linearray[realline].text;
-        textlen = linearray[realline].textlen;
-
-        stringpos = tempstring;
-
-        while((c = *text++) && (i < textlen))
+        if (c == '\n')
         {
-            if (c == '\t')
-            {
-                for(t = 0; (t < tabsize) && (i < textlen);t++)
-                {
-                    *stringpos++ = ' ';
-                    i++;
-                }
-            } else {
-                *stringpos++ = c;
-                i++;
-            }
-        } /* while((c = *text++) && (i < textlen)) */
-
-        stringpos = tempstring + viewstartx;
-        i -= viewstartx;
-
-        if (i < 0)
-        {
-            i = 0;
-        } else {
-            if (i > visiblex) i = visiblex;
-
-            x = textstartx;
-            if (columns < 0)
-            {
-                if (i > (-columns)) i = (-columns);
-            } else if (columns > 0) {
-                x = textstartx + (visiblex - columns) * fontwidth;
-                stringpos += (visiblex - columns);
-                i -= (visiblex - columns);
-            }
-
-            if (i > 0)
-            {
-                MySetAPen(rp, textpen);
-                MySetBPen(rp, inverted ? shinepen : bgpen);
-
-                Move(rp, x,
-                        textstarty + (viewline * fontheight) + fontbaseline);
-
-                Text(rp, stringpos, i);
-            }
+            pos++;
+            break;
         }
 
-    } /* if ((realline >= 0) && (realline < num_lines)) */
-
-    if ((i < visiblex) && clearright)
-    {
-        MySetAPen(rp, bgpen);
-        RectFill(rp, textstartx + (i * fontwidth),
-                     textstarty + (viewline * fontheight),
-                     textendx,
-                     textstarty + (viewline * fontheight) + fontheight - 1);
-    }
-}
-
-/****************************************************************************************/
-
-static void DrawAllText(void)
-{
-    WORD y;
-
-    for(y = 0;y < visibley;y++)
-    {
-        DrawTextLine(y, 0, TRUE);
-    }
-}
-
-/****************************************************************************************/
-
-static void SetWinTitle(void)
-{
-    static UBYTE wintitle[256];
-    BPTR         lock;
-
-    strcpy(s, filename);
-    if ((lock = Lock(filename, SHARED_LOCK)))
-    {
-        NameFromLock(lock, s, 255);
-        UnLock(lock);
-    }
-    __sprintf(wintitle, MSG(MSG_WIN_TITLE), s, num_lines, filelen);
-
-    SetWindowTitles(win, wintitle, (UBYTE *)~0L);
-}
-
-/****************************************************************************************/
-
-static void HandleFileChange(void)
-{
-    strncpy(filenamebuffer, filename, 299);
-    SetWinTitle();
-    MySetAPen(rp, bgpen);
-    RectFill(rp, textstartx, textstarty, textendx, textendy);
-
-    CalcVisible();
-
-    viewstartx = viewstarty = 0;
-
-    SetGadgetAttrs(gad[GAD_HORIZSCROLL], win, 0, PGA_Top        , viewstartx    ,
-                                             PGA_Visible, visiblex      ,
-                                             PGA_Total  , max_textlen   ,
-                                             TAG_DONE);
-
-    SetGadgetAttrs(gad[GAD_VERTSCROLL], win, 0, PGA_Top , viewstarty    ,
-                                            PGA_Visible , visibley      ,
-                                            PGA_Total   , num_lines     ,
-                                            TAG_DONE);
-    DrawAllText();
-
-}
-
-/****************************************************************************************/
-
-static void MakeWin(void)
-{
-    if (!(win = OpenWindowTags(NULL, WA_PubScreen       , (IPTR)scr             ,
-                                  WA_Left               , 0                     ,
-                                  WA_Top                , scr->BarHeight + 1    ,
-                                  WA_Width              , 640                   ,
-                                  WA_Height             , 480                   ,
-                                  WA_AutoAdjust         , TRUE                  ,
-                                  USE_SIMPLEREFRESH ?
-                                  WA_SimpleRefresh  :
-                                  TAG_IGNORE            , TRUE                  ,
-                                  WA_CloseGadget        , TRUE                  ,
-                                  WA_DepthGadget        , TRUE                  ,
-                                  WA_DragBar            , TRUE                  ,
-                                  WA_SizeGadget         , TRUE                  ,
-                                  WA_SizeBBottom        , TRUE                  ,
-                                  WA_SizeBRight         , TRUE                  ,
-                                  WA_Activate           , TRUE                  ,
-                                  WA_Gadgets            , (IPTR)firstgadget     ,
-                                  WA_MinWidth           , 100                   ,
-                                  WA_MinHeight          , 100                   ,
-                                  WA_MaxWidth           , scr->Width            ,
-                                  WA_MaxHeight          , scr->Height           ,
-                                  WA_ReportMouse        , TRUE                  ,
-                                  WA_NewLookMenus       , TRUE                  ,
-                                  WA_IDCMP              , IDCMP_CLOSEWINDOW   |
-                                                          IDCMP_NEWSIZE       |
-                                                          IDCMP_GADGETDOWN    |
-                                                          IDCMP_GADGETUP      |
-                                                          IDCMP_MOUSEMOVE     |
-                                                          IDCMP_VANILLAKEY    |
-                                                          IDCMP_INTUITICKS    |
-                               (USE_SIMPLEREFRESH != 0) * IDCMP_REFRESHWINDOW |
-                                                          IDCMP_RAWKEY        |
-                                                          IDCMP_MENUPICK        ,
-                                  TAG_DONE)))
-    {
-        Cleanup(MSG(MSG_CANT_CREATE_WIN));
-    }
-    
-    SetWinTitle();
-    
-    winmask = 1L << win->UserPort->mp_SigBit;
-
-    if (!(msgport = CreateMsgPort()))
-    {
-        Cleanup(MSG(MSG_CANT_CREATE_MSGPORT));
-    }
-    if (!(appwindow = AddAppWindow(0,0,win,msgport,NULL)))
-    {
-        Cleanup(MSG(MSG_CANT_ADD_APPWINDOW));
-    }
-    msgmask = 1L << msgport->mp_SigBit;
-
-    winwidth = win->Width;
-    winheight = win->Height;
-
-    rp = win->RPort;
-
-    SetDrMd(rp, JAM2);
-
-#ifdef USE_WRITEMASK
-    SetWriteMask(rp, 0x3);
-#endif
-
-    fontwidth = rp->TxWidth;
-    fontheight = rp->TxHeight;
-    fontbaseline = rp->TxBaseline;
-
-    borderleft = win->BorderLeft;
-    bordertop = win->BorderTop;
-    borderright = win->BorderRight;
-    borderbottom = win->BorderBottom;
-
-    textstartx = borderleft + INNER_SPACING_X;
-    textstarty = bordertop + INNER_SPACING_Y;
-
-    CalcVisible();
-
-    SetGadgetAttrs(gad[GAD_HORIZSCROLL], win, 0, PGA_Top        , 0             ,
-                                                 PGA_Total      , max_textlen   ,
-                                                 PGA_Visible    , visiblex      ,
-                                                 TAG_DONE);
-
-    SetGadgetAttrs(gad[GAD_VERTSCROLL], win, 0, PGA_Top         , 0             ,
-                                                PGA_Total       , num_lines     ,
-                                                PGA_Visible     , visibley      ,
-                                                TAG_DONE);
-
-    DrawAllText();
-    
-    SetMenuStrip(win, menus);
-}
-
-/****************************************************************************************/
-
-static void NewWinSize(void)
-{
-    WORD new_winwidth, new_winheight;
-
-    new_winwidth = win->Width;
-    new_winheight = win->Height;
-
-    CalcVisible();
-
-    if ((viewstartx + visiblex) > max_textlen)
-    {
-        viewstartx = max_textlen - visiblex;
-        if (viewstartx < 0) viewstartx = 0;
-    }
-
-    if ((viewstarty + visibley) > num_lines)
-    {
-        viewstarty = num_lines - visibley;
-        if (viewstarty < 0) viewstarty = 0;
-    }
-
-    SetGadgetAttrs(gad[GAD_HORIZSCROLL], win, 0, PGA_Top        , viewstartx    ,
-                                                 PGA_Visible    , visiblex      ,
-                                                 TAG_DONE);
-
-    SetGadgetAttrs(gad[GAD_VERTSCROLL], win, 0, PGA_Top         , viewstarty    ,
-                                                PGA_Visible     , visibley      ,
-                                                TAG_DONE);
-
-    if (new_winwidth < winwidth)
-    {
-        MySetAPen(rp, bgpen);
-        RectFill(rp, textendx + 1,
-                     bordertop + INNER_SPACING_Y,
-                     new_winwidth - borderright - 1,
-                     new_winheight - borderbottom - 1);
-    }
-
-    if (new_winheight < winheight)
-    {
-        MySetAPen(rp, bgpen);
-        RectFill(rp, borderleft + INNER_SPACING_X,
-                     textendy + 1,
-                     new_winwidth - borderright - 1,
-                     new_winheight - borderbottom - 1);
-    }
-
-    if ((new_winwidth > winwidth) ||
-        (new_winheight > winheight))
-    {
-        DrawAllText();
-    }
-
-    winwidth  = new_winwidth;
-    winheight = new_winheight;
-}
-
-/****************************************************************************************/
-
-#ifdef USE_SIMPLEREFRESH
-
-/****************************************************************************************/
-
-static void RefreshAll(void)
-{
-    DrawAllText();
-}
-
-/****************************************************************************************/
-
-static void HandleRefresh(void)
-{
-    BeginRefresh(win);
-    RefreshAll();
-    EndRefresh(win, TRUE);
-}
-
-/****************************************************************************************/
-
-#endif /* USE_SIMPLEREFRESH */
-
-/****************************************************************************************/
-
-static void ScrollTo(WORD gadid, LONG top, BOOL refreshprop)
-{
-    LONG y, dx, dy;
-
-    MySetBPen(rp, bgpen);
-
-    switch(gadid)
-    {
-        case GAD_VERTSCROLL:
-            if (top + visibley > num_lines)
-            {
-                top = num_lines - visibley;
-            }
-            if (top < 0) top = 0;
-
-            if (top != viewstarty )
-            {
-                dy = top - viewstarty;
-                viewstarty = top;
-
-                if (refreshprop)
-                {
-                    SetGadgetAttrs(gad[gadid], win, 0, PGA_Top  , viewstarty,
-                                                       TAG_DONE);
-                }
-
-                if (abs(dy) >= visibley)
-                {
-                    DrawAllText();
-                } else {
-                    if (dy > 0)
-                    {
-
-                    #ifdef USE_SIMPLEREFRESH
-                        ScrollRaster(rp,
-                                     0,
-                                     fontheight * dy,
-                                     textstartx,
-                                     textstarty,
-                                     textendx,
-                                     textendy);
-
-                        if (rp->Layer->Flags & LAYERREFRESH)
-                        {
-                            HandleRefresh();
-                        }
-                    #else
-                        ClipBlit(rp, textstartx,
-                                     textstarty + dy * fontheight,
-                                 rp, textstartx,
-                                     textstarty,
-                                     textwidth,
-                                     textheight - dy * fontheight,
-                                 192);
-                    #endif
-
-                        for (y = visibley - dy;y < visibley;y++)
-                        {
-                            DrawTextLine(y, 0, TRUE);
-                        }
-                    } else {
-                        dy = -dy;
-
-                    #ifdef USE_SIMPLEREFRESH
-                        ScrollRaster(rp,
-                                     0,
-                                     -fontheight * dy,
-                                     textstartx,
-                                     textstarty,
-                                     textendx,
-                                     textendy);
-
-                        if (rp->Layer->Flags & LAYERREFRESH)
-                        {
-                            HandleRefresh();
-                        }
-
-                    #else
-                        ClipBlit(rp, textstartx,
-                                     textstarty,
-                                 rp, textstartx,
-                                     textstarty + dy * fontheight,
-                                     textwidth,
-                                     textheight - dy * fontheight,
-                                 192);
-                    #endif
-                        for (y = 0;y < dy;y++)
-                        {
-                            DrawTextLine(y, 0, TRUE);
-                        }
-                    }
-                }
-
-            } /* if (top != viewstarty ) */
-            break;
-
-        case GAD_HORIZSCROLL:
-            if (top + visiblex > max_textlen)
-            {
-                top = max_textlen - visiblex;
-            }
-            if (top < 0) top = 0;
-
-            if (top != viewstartx )
-            {
-                dx = top - viewstartx;
-                viewstartx = top;
-
-                if (refreshprop)
-                {
-                    SetGadgetAttrs(gad[gadid], win, 0, PGA_Top  , viewstartx,
-                                                       TAG_DONE);
-                }
-
-                if (abs(dx) >= visiblex)
-                {
-                    DrawAllText();
-                } else {
-                    if (dx > 0)
-                    {
-
-                    #ifdef USE_SIMPLEREFRESH
-                        ScrollRaster(rp,
-                                     fontwidth * dx,
-                                     0,
-                                     textstartx,
-                                     textstarty,
-                                     textendx,
-                                     textendy);
-
-                        if (rp->Layer->Flags & LAYERREFRESH)
-                        {
-                            HandleRefresh();
-                        }
-                    #else
-                        ClipBlit(rp, textstartx + dx * fontwidth,
-                                     textstarty,
-                                 rp, textstartx,
-                                     textstarty,
-                                     textwidth - dx * fontwidth,
-                                     textheight,
-                                 192);
-                    #endif
-                        for (y = 0;y < visibley;y++)
-                        {
-                            DrawTextLine(y, dx, TRUE);
-                        }
-
-                    } else {
-                        dx = -dx;
-
-                    #ifdef USE_SIMPLEREFRESH
-                        ScrollRaster(rp,
-                                     -fontwidth * dx,
-                                     0,
-                                     textstartx,
-                                     textstarty,
-                                     textendx,
-                                     textendy);
-
-                        if (rp->Layer->Flags & LAYERREFRESH)
-                        {
-                            HandleRefresh();
-                        }
-
-                    #else
-                        ClipBlit(rp, textstartx,
-                                     textstarty,
-                                 rp, textstartx + dx * fontwidth,
-                                     textstarty,
-                                     textwidth - dx * fontwidth,
-                                     textheight,
-                                 192);
-                    #endif
-                        for (y = 0;y < visibley;y++)
-                        {
-                            DrawTextLine(y, -dx, TRUE);
-                        }
-                    }
-                }
-
-            } /* if (top != viewstartx ) */
-            break;
-
-    } /* switch(gadid) */
-        
-}
-
-/****************************************************************************************/
-
-static void HandleScrollGadget(WORD gadid)
-{
-    struct IntuiMessage *msg;
-    IPTR top;
-    BOOL ok=FALSE;
-
-    while (!ok)
-    {
-        WaitPort(win->UserPort);
-        while ((msg = (struct IntuiMessage *)GetMsg(win->UserPort)))
+        if (c == '\r' && text_char(m, pos + 1) == '\n')
         {
-            switch (msg->Class)
+            pos++;
+            continue;
+        }
+
+        if ((c == CHR_ESC || c == CHR_CSI) && (len = style_len(m, pos)))
+        {
+            while (len--)
             {
-                case IDCMP_GADGETUP:
-                    ok=TRUE;
-                    /* fall through */
+                if (print)
+                    out_char(m, m->text[pos]);
+                pos++;
+            }
+            continue;
+        }
 
-                case IDCMP_MOUSEMOVE:
-                    GetAttr(PGA_Top, (Object *)gad[gadid], &top);
-                    ScrollTo(gadid, top, FALSE);
-                    break;
+        if (col >= m->width)
+            break;
 
-#ifdef USE_SIMPLEREFRESH
-                case IDCMP_REFRESHWINDOW:
-                    HandleRefresh();
-                    break;
-#endif
+        if (c == CHR_TAB)
+        {
+            do
+            {
+                if (print)
+                    out_char(m, ' ');
+                col++;
+            } while (col % TABSIZE && col < m->width);
+        }
+        else
+        {
+            /* Other control characters would disturb the layout */
+            if (c < 0x20 || (c >= 0x7f && c < 0xa0))
+                c = '.';
+            if (print)
+                out_char(m, c);
+            col++;
+        }
+        pos++;
+    }
 
-            } /* switch (msg->Class) */
-            ReplyMsg((struct Message *)msg);
-
-        } /* while ((msg = (struct IntuiMessage *)GetMsg(win->UserPort))) */
-
-    } /* while (!ok) */
+    return pos;
 }
 
-/****************************************************************************************/
-
-static BOOL FindString(struct LineNode *ln, char *search, LONG searchlen)
+/* Make sure that the start of a row is known. Returns FALSE if the text has
+   less rows. */
+static BOOL find_row(struct More *m, ULONG row)
 {
-    char *text = ln->text;
-    LONG textlen = ln->stringlen;
+    while (row >= m->numrows)
+    {
+        ULONG pos = 0;
+
+        if (m->allrows)
+            return FALSE;
+
+        if (m->numrows)
+            pos = do_row(m, m->row[m->numrows - 1], FALSE);
+
+        if (text_char(m, pos) < 0)
+        {
+            m->allrows = TRUE;
+            return FALSE;
+        }
+
+        if (m->numrows == m->maxrows)
+        {
+            /* Doubling keeps the copying cheap for long texts */
+            ULONG newmax = m->maxrows ? m->maxrows * 2 : ROWSTEP;
+            ULONG *newrow = AllocVec(newmax * sizeof(ULONG), MEMF_ANY);
+
+            if (!newrow)
+            {
+                m->error = ERROR_NO_FREE_STORE;
+                m->allrows = TRUE;
+                return FALSE;
+            }
+            if (m->row)
+            {
+                CopyMem(m->row, newrow, m->numrows * sizeof(ULONG));
+                FreeVec(m->row);
+            }
+            m->row = newrow;
+            m->maxrows = newmax;
+        }
+        m->row[m->numrows++] = pos;
+    }
+
+    return TRUE;
+}
+
+/* Find the row that contains an offset */
+static ULONG row_of_offset(struct More *m, ULONG pos)
+{
+    ULONG row = 0;
+
+    while (find_row(m, row + 1) && m->row[row + 1] <= pos)
+        row++;
+
+    return row;
+}
+
+/* Find the row at which the last page starts */
+static ULONG last_page(struct More *m)
+{
+    while (find_row(m, m->numrows))
+        ;
+
+    return m->numrows > m->height ? m->numrows - m->height : 0;
+}
+
+/* Search for the string from an offset on. The offset is set to the string.
+   Returns FALSE if there is none. */
+static BOOL find_string(struct More *m, ULONG *offset)
+{
+    ULONG pos = *offset;
+    LONG c;
+
+    while ((c = text_char(m, pos)) >= 0)
+    {
+        ULONG i, len;
+
+        if ((c == CHR_ESC || c == CHR_CSI) && (len = style_len(m, pos)))
+        {
+            pos += len;
+            continue;
+        }
+
+        for (i = 0; i < m->searchlen; i++)
+        {
+            c = text_char(m, pos + i);
+            if (c < 0)
+                break;
+            if (c != m->search[i] &&
+                !(m->nocase && ToUpper(c) == ToUpper(m->search[i])))
+                break;
+        }
+        if (i == m->searchlen)
+        {
+            *offset = pos;
+            return TRUE;
+        }
+        pos++;
+    }
+
+    return FALSE;
+}
+
+/*** Display *****************************************************************/
+
+/* Print the next rows below the visible ones */
+static void show_rows(struct More *m, ULONG count)
+{
+    while (count-- && find_row(m, m->next))
+    {
+        do_row(m, m->row[m->next++], TRUE);
+        out_str(m, CSI "0m\n");
+    }
+
+    /* The first rows have been scrolled out */
+    if (m->next - m->top > m->height)
+        m->top = m->next - m->height;
+}
+
+/* Clear the window and print the page that starts at a row */
+static void show_page(struct More *m, ULONG top)
+{
+    out_char(m, '\f');
+    m->top = m->next = top;
+    show_rows(m, m->height);
+}
+
+/* The size of the window may have changed since the last key. If so, the rows
+   have to be calculated again. */
+static void check_resize(struct More *m)
+{
+    ULONG toppos = 0, nextpos = 0;
+    BOOL end = !find_row(m, m->next);
+
+    if (find_row(m, m->top))
+        toppos = m->row[m->top];
+    if (!end)
+        nextpos = m->row[m->next];
+
+    if (get_size(m))
+    {
+        m->numrows = 0;
+        m->allrows = FALSE;
+        m->top = row_of_offset(m, toppos);
+        if (end)
+        {
+            last_page(m);
+            m->next = m->numrows;
+        }
+        else
+            m->next = row_of_offset(m, nextpos);
+    }
+}
+
+enum prompt
+{
+    PROMPT_NORMAL,
+    PROMPT_HELP,                /* after the help, without the percentage */
+    PROMPT_NOTFOUND
+};
+
+static void show_prompt(struct More *m, enum prompt prompt)
+{
+    out_str(m, CSI "0;3;32;41m --- ");
+
+    /* find_row() also finds out if the end has been reached */
+    if (prompt == PROMPT_NOTFOUND)
+        out_str(m, "String not found ");
+    else if (!find_row(m, m->next))
+        out_str(m, "End of File ");
+    else
+    {
+        out_str(m, "More ");
+
+        if (prompt == PROMPT_NORMAL && m->filesize)
+        {
+            ULONG p = (UQUAD)m->row[m->next] * 100 / m->filesize;
+
+            out_char(m, '(');
+            out_num(m, p > 100 ? 100 : p);
+            out_str(m, "%) ");
+        }
+    }
+
+    /* console.device fills the area scrolled in with the background colour of
+       the text printed last. Print a space without colours after the prompt. */
+    out_str(m, "--- " CSI "0m \b");
+}
+
+static void clear_prompt(struct More *m)
+{
+    out_str(m, "\r" CSI "K");
+}
+
+static void show_help(struct More *m)
+{
+    out_str(m,
+        "\n"
+        "   Commands:\n"
+        "  <Space> ........ Next Page (More)\n"
+        "  <Return> ....... Next Line\n"
+        "  q or ctrl/c .... Quit\n"
+        "  h .............. Help\n"
+        "  /string ........ Search for string (case sensitive)\n"
+        "  .string ........ Search for string (not case sensitive)\n"
+        "  n .............. Find next occurrence of string\n"
+        "  CTRL/L ......... Refresh window\n"
+        "  < .............. First Page\n"
+        "  > .............. Last Page\n"
+        "  %N ............. Move N% into file\n"
+        "  b or <BackSpace> Previous Page (Less)\n");
+}
+
+/* Let the user enter the rest of a command in place of the prompt. 'buf' has
+   INPUTSIZE bytes. Returns the length, or 0 if it was cancelled. */
+static ULONG ask_string(struct More *m, UBYTE cmd, UBYTE *buf, BOOL number)
+{
+    /* The input has to fit into one row together with the command and the
+       cursor */
+    LONG max = number ? 3 : INPUTSIZE - 1;
+    LONG len = 0;
+
+    if (max > m->width - 2)
+        max = m->width - 2;
+
+    clear_prompt(m);
+    out_char(m, cmd);
+
+    for (;;)
+    {
+        LONG c = get_key(m);
+
+        if (c == '\r' || c == '\n')
+            break;
+        else if (c == CHR_BACKSPACE && len)
+        {
+            len--;
+            out_str(m, "\b \b");
+        }
+        else if (c == KEY_EOF || c == CHR_BACKSPACE || c == CHR_ESC ||
+            c == CHR_CTRL_C || c == CHR_CLOSE)
+        {
+            len = 0;
+            break;
+        }
+        else if (number ? (c >= '0' && c <= '9') :
+            (c >= 0x20 && !(c >= 0x7f && c < 0xa0)))
+        {
+            if (len < max)
+            {
+                buf[len++] = c;
+                out_char(m, c);
+            }
+        }
+    }
+
+    buf[len] = '\0';
+    clear_prompt(m);
+
+    return len;
+}
+
+/* Search from a row on. The row with the string becomes the first visible
+   one. Returns the prompt to show. */
+static enum prompt search(struct More *m, ULONG row)
+{
+    ULONG pos;
+
+    if (!find_row(m, row))
+        return PROMPT_NOTFOUND;
+
+    pos = m->row[row];
+    if (!find_string(m, &pos))
+        return PROMPT_NOTFOUND;
+
+    show_page(m, row_of_offset(m, pos));
+
+    return PROMPT_NORMAL;
+}
+
+static void pager(struct More *m)
+{
+    enum prompt prompt = PROMPT_NORMAL;
+
+    get_size(m);
+    show_rows(m, m->height);
+
+    for (;;)
+    {
+        UBYTE buf[INPUTSIZE];
+        LONG key, value;
+        ULONG top, len;
+        BOOL end;
+
+        if (m->error == ERROR_BREAK)
+            return;
+
+        show_prompt(m, prompt);
+        prompt = PROMPT_NORMAL;
+
+        do
+        {
+            key = get_key(m);
+        } while (key == KEY_NONE);
+
+        if (key == KEY_EOF || key == CHR_CTRL_C || key == CHR_CLOSE ||
+            key == 'q' || key == 'Q')
+        {
+            clear_prompt(m);
+            return;
+        }
+
+        if (key == 'h' || key == 'H' || key == '?')
+        {
+            show_help(m);
+            prompt = PROMPT_HELP;
+            continue;
+        }
+
+        check_resize(m);
+        top = m->top;
+
+        switch (key)
+        {
+        case ' ':
+        case '\r':
+        case '\n':
+            end = !find_row(m, m->next);
+            clear_prompt(m);
+            if (end)
+                return;
+            show_rows(m, key == ' ' ? m->height : 1);
+            break;
+
+        case 'b':
+        case 'B':
+        case CHR_BACKSPACE:
+            show_page(m, top > m->height ? top - m->height : 0);
+            break;
+
+        case CHR_CTRL_L:
+            show_page(m, top);
+            break;
+
+        case '<':
+            show_page(m, 0);
+            break;
+
+        case '>':
+            show_page(m, last_page(m));
+            break;
+
+        case '%':
+            if (ask_string(m, key, buf, TRUE) && StrToLong(buf, &value) > 0)
+            {
+                ULONG last = last_page(m);
+
+                /* now the whole text has been read */
+                if (value > 100)
+                    value = 100;
+                top = row_of_offset(m, (UQUAD)m->textlen * value / 100);
+                show_page(m, top < last ? top : last);
+            }
+            break;
+
+        case '/':
+        case '.':
+            len = ask_string(m, key, buf, FALSE);
+            if (len)
+            {
+                CopyMem(buf, m->search, len);
+                m->searchlen = len;
+                m->nocase = key == '.';
+                prompt = search(m, top);
+            }
+            break;
+
+        case 'n':
+        case 'N':
+            clear_prompt(m);
+            if (m->searchlen)
+                prompt = search(m, top + 1);
+            break;
+
+        default:
+            clear_prompt(m);
+            break;
+        }
+    }
+}
+
+/*****************************************************************************/
+
+/* The output isn't a console: copy the text */
+static LONG copy_text(BPTR in, BPTR out)
+{
+    UBYTE *buf = AllocVec(READSIZE, MEMF_ANY);
+    LONG error = 0, len;
+
+    if (!buf)
+        return ERROR_NO_FREE_STORE;
+
+    while ((len = Read(in, buf, READSIZE)) > 0)
+    {
+        if (Write(out, buf, len) != len)
+        {
+            len = -1;
+            break;
+        }
+        if (SetSignal(0, 0) & SIGBREAKF_CTRL_C)
+        {
+            error = ERROR_BREAK;
+            break;
+        }
+    }
+    if (len < 0)
+        error = IoErr();
+
+    FreeVec(buf);
+
+    return error;
+}
+
+/* Show a text in a console. Returns 0 or an error code. */
+static LONG more(BPTR in, BPTR con)
+{
+    struct FileInfoBlock *fib;
+    struct More *m;
+    LONG error;
+
+    if (!(m = AllocVec(sizeof(struct More), MEMF_ANY | MEMF_CLEAR)))
+        return ERROR_NO_FREE_STORE;
+
+    m->in = in;
+    m->con = con;
+
+    /* The size that a pipe reports is only what is in its buffer just now */
+    if (!IsInteractive(in) && (fib = AllocDosObject(DOS_FIB, NULL)))
+    {
+        if (ExamineFH(in, fib) && fib->fib_DirEntryType < 0 && fib->fib_Size > 0)
+            m->filesize = fib->fib_Size;
+        FreeDosObject(DOS_FIB, fib);
+    }
+
+    if (SetMode(con, 1))
+    {
+        /* Without auto wrap a row that fills the whole width can be ended
+           with a linefeed like all others. */
+        out_str(m, CSI "?7l");
+        pager(m);
+        out_str(m, CSI "0m" CSI "?7h");
+        out_flush(m);
+        SetMode(con, 0);
+        error = m->error;
+    }
+    else
+        error = IoErr();
+
+    FreeVec(m->row);
+    FreeVec(m->text);
+    FreeVec(m);
+
+    return error;
+}
+
+#define ID_CON  AROS_MAKE_ID('C','O','N',0)
+#define ID_RAW  AROS_MAKE_ID('R','A','W',0)
+
+/* Get information about the console that a file handle belongs to. Returns
+   FALSE if it isn't a console. IsInteractive() isn't enough to find that out
+   because it is also true for pipes. The window is optional. */
+static BOOL get_console(BPTR file, struct Window **window)
+{
+    struct FileHandle *fh = BADDR(file);
+    struct InfoData *id;
+    BOOL result = FALSE;
+
+    if (!IsInteractive(file) || !fh->fh_Type)
+        return FALSE;
+
+    if ((id = AllocVec(sizeof(struct InfoData), MEMF_PUBLIC | MEMF_CLEAR)))
+    {
+        if (DoPkt(fh->fh_Type, ACTION_DISK_INFO, (SIPTR)MKBADDR(id), 0, 0, 0, 0))
+        {
+            result = id->id_DiskType == ID_CON || id->id_DiskType == ID_RAW;
+            if (result && window)
+                *window = (struct Window *)id->id_VolumeNode;
+        }
+        FreeVec(id);
+    }
+
+    return result;
+}
+
+static BOOL is_console(BPTR file)
+{
+    return get_console(file, NULL);
+}
+
+static BOOL is_nil(BPTR file)
+{
+    struct FileHandle *fh = BADDR(file);
+
+    return !fh || !fh->fh_Type;
+}
+
+/* Check if the program has been started with Run. The window of the shell
+   can't be used then because the shell reads from it, too. */
+static BOOL is_background(void)
+{
+    struct CommandLineInterface *cli = Cli();
+
+    return cli && cli->cli_Background && is_nil(cli->cli_StandardInput);
+}
+
+/* Open the console that a file handle belongs to once more. The console of
+   the process can't be used directly, on the right side of a pipe that is the
+   pipe. */
+static BPTR open_console(BPTR file)
+{
+    struct FileHandle *fh = BADDR(file);
+    struct MsgPort *old = SetConsoleTask(fh->fh_Type);
+    BPTR con = Open("*", MODE_OLDFILE);
+
+    SetConsoleTask(old);
+
+    return con;
+}
+
+/* Ask for the name of the file in the console that 'file' belongs to. 'buf'
+   has NAMESIZE bytes. The name is empty if the user wants to exit. Returns 0
+   or an error code. */
+static LONG ask_filename(BPTR file, STRPTR buf)
+{
+    static const TEXT text[] = "\nEnter filename, or <Return> to exit: ";
+    BPTR con = open_console(file);
+    LONG error = 0, len;
+
+    if (!con)
+        return IoErr();
+
+    Write(con, text, sizeof(text) - 1);
+    len = Read(con, buf, NAMESIZE - 1);
+    if (len < 0)
+    {
+        error = IoErr();
+        len = 0;
+    }
+    Close(con);
+
+    if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
+        return ERROR_BREAK;
+
+    while (len && (buf[len - 1] == '\n' || buf[len - 1] == ' '))
+        len--;
+    buf[len] = '\0';
+
+    /* The filename completion of the console puts names with spaces in
+       quotes */
+    if (len >= 2 && buf[0] == '"' && buf[len - 1] == '"')
+    {
+        buf[len - 1] = '\0';
+        memmove(buf, buf + 1, len - 1);
+    }
+
+    return error;
+}
+
+/* Let the user select a file. 'buf' has NAMESIZE bytes. The name is empty if
+   the requester was cancelled. Returns 0 or an error code. */
+static LONG request_file(struct Window *window, STRPTR buf)
+{
+    struct Library *AslBase;
+    struct FileRequester *fr;
+    LONG error = 0;
+
+    buf[0] = '\0';
+
+    if (!(AslBase = OpenLibrary("asl.library", 37)))
+        return ERROR_INVALID_RESIDENT_LIBRARY;
+
+    fr = AllocAslRequestTags(ASL_FileRequest,
+        ASLFR_Window,         (IPTR)window,
+        /* the message port of the window belongs to the console handler */
+        ASLFR_PrivateIDCMP,   TRUE,
+        ASLFR_TitleText,      (IPTR)"Text File to View",
+        ASLFR_DoPatterns,     TRUE,
+        ASLFR_InitialPattern, (IPTR)"#?",
+        TAG_DONE);
+    if (fr)
+    {
+        if (AslRequestTags(fr, TAG_DONE) && fr->fr_File[0])
+        {
+            strlcpy(buf, fr->fr_Drawer, NAMESIZE);
+            if (!AddPart(buf, fr->fr_File, NAMESIZE))
+            {
+                error = IoErr();
+                buf[0] = '\0';
+            }
+        }
+        FreeAslRequest(fr);
+    }
+    else
+        error = ERROR_NO_FREE_STORE;
+
+    CloseLibrary(AslBase);
+
+    return error;
+}
+
+/* Show a text in a new console window. 'name' is the title and can be NULL.
+   Without a name and a text the user is asked for a file. If there is only a
+   name the file couldn't be opened. Returns a return code. */
+static LONG window_main(STRPTR name, BPTR in)
+{
+    TEXT namebuf[NAMESIZE];
+    struct Window *window = NULL;
+    BPTR con, file = BNULL;
+    LONG error = 0;
+    BOOL cancelled = FALSE;
+
+    if (!(con = Open(WINDOWSPEC, MODE_OLDFILE)))
+        return RETURN_FAIL;
+
+    get_console(con, &window);
+
+    if (!name && !in)
+    {
+        error = request_file(window, namebuf);
+        if (!error && namebuf[0])
+        {
+            name = namebuf;
+            in = file = Open(name, MODE_OLDFILE);
+        }
+        else
+            cancelled = !error;
+    }
+
+    if (window && name)
+        SetWindowTitles(window, name, (STRPTR)-1);
+
+    if (in)
+        error = more(in, con);
+
+    if (!cancelled && (!in || (error && error != ERROR_BREAK)))
+    {
+        TEXT msg[FAULT_MAX];
+
+        /* Leave the message on the screen until return is pressed or the
+           window is closed */
+        if (error && Fault(error, NULL, msg, sizeof(msg)))
+            FPuts(con, msg);
+        else
+            FPuts(con, "Can't open file");
+        FPutC(con, '\n');
+        Flush(con);
+        Read(con, msg, 1);
+        error = RETURN_FAIL;
+    }
+    else
+        error = error ? RETURN_WARN : RETURN_OK;
+
+    if (file)
+        Close(file);
+    /* This also closes the window, which uses the name until then */
+    Close(con);
+
+    return error;
+}
+
+static LONG shell_main(void)
+{
+    IPTR args[NUM_ARGS] = {0};
+    TEXT namebuf[NAMESIZE];
+    STRPTR name;
+    struct RDArgs *rda;
+    BPTR in, con;
+    BOOL background = is_background();
+    BOOL cantopen = FALSE;
+    LONG error = 0, result = RETURN_OK;
+
+    if (!(rda = ReadArgs(ARG_TEMPLATE, args, NULL)))
+        error = IoErr();
+    else
+    {
+        name = (STRPTR)args[ARG_FILE];
+        if (!name && !background && is_console(Input()))
+        {
+            error = ask_filename(Input(), namebuf);
+            name = namebuf;
+        }
+
+        in = BNULL;
+        if (error || (name && !name[0]))
+            ;                   /* nothing to show */
+        else if (background && !name && is_nil(Input()))
+            result = window_main(NULL, BNULL);
+        else if (!(in = name ? Open(name, MODE_OLDFILE) : Input()))
+        {
+            error = name ? IoErr() : ERROR_REQUIRED_ARG_MISSING;
+            cantopen = name != NULL;
+        }
+        else if (background && (is_console(Output()) || is_nil(Output())))
+            result = window_main(name, in);
+        else if (!is_console(Output()))
+            error = copy_text(in, Output());
+        else if ((con = open_console(Output())))
+        {
+            /* The keys can't be read from the redirected standard input */
+            error = more(in, con);
+            Close(con);
+        }
+        else
+            error = IoErr();
+
+        if (name && in)
+            Close(in);
+        FreeArgs(rda);
+    }
+
+    if (error)
+    {
+        if (cantopen)
+            PutStr("Can't open file\n");
+        else
+            PrintFault(error, "More");
+        SetIoErr(error);
+        result = error == ERROR_BREAK ? RETURN_WARN : RETURN_FAIL;
+    }
+
+    return result;
+}
+
+static LONG wb_main(struct WBStartup *wbs)
+{
+    LONG result = RETURN_OK;
     LONG i;
-    BOOL rc = FALSE;
 
-    textlen -= searchlen;
+    /* The first argument is More itself */
+    if (wbs->sm_NumArgs < 2)
+        return window_main(NULL, BNULL);
 
-    while(textlen >= 0)
+    for (i = 1; i < wbs->sm_NumArgs; i++)
     {
-        for(i = 0;i < searchlen;i++)
-        {
-            if (ToUpper(text[i]) != ToUpper(search[i])) break;
-        }
+        STRPTR name = (STRPTR)wbs->sm_ArgList[i].wa_Name;
+        BPTR olddir = CurrentDir(wbs->sm_ArgList[i].wa_Lock);
+        BPTR in = Open(name, MODE_OLDFILE);
+        LONG rc = window_main(name, in);
 
-        if (i == searchlen)
-        {
-            rc = TRUE;
-            break;
-        }
-        text++;textlen--;
+        if (rc > result)
+            result = rc;
+        if (in)
+            Close(in);
+        CurrentDir(olddir);
     }
 
-    return rc;
+    return result;
 }
-
-/****************************************************************************************/
-
-static void DoSearch(WORD kind)
-{
-    LONG line, searchlen;
-    BOOL done = FALSE;
-
-    if (!searchtext) return;
-
-    searchlen = strlen(searchtext);
-    if (searchlen == 0) return;
-
-    line = search_startline;
-
-    if (kind == SEARCH_NEXT && line < num_lines - 1)
-        line++;
-    else if (kind == SEARCH_PREV && line > 0)
-        line--;
-
-    if (kind == SEARCH_NEW)
-    {
-        line = 0;
-        kind = SEARCH_NEXT;
-    }
-
-    while(!done)
-    {
-        if (FindString(&linearray[line], searchtext, searchlen))
-        {
-            done = TRUE;
-            if (found_line >= 0)
-            {
-                linearray[found_line].invert = FALSE;
-                DrawTextLine(found_line - viewstarty, 0, TRUE);
-            }
-
-            ScrollTo(GAD_VERTSCROLL, line - visibley / 2, TRUE);
-
-            found_line = line;
-            search_startline = line;
-            linearray[found_line].invert = TRUE;
-            DrawTextLine(found_line - viewstarty, 0, TRUE);
-        }
-
-        if (kind == SEARCH_NEXT)
-        {
-            line++;
-            if (line >= num_lines)
-            {
-                done = TRUE;
-                DisplayBeep(NULL);
-            }
-        } else {
-            line--;
-            if (line < 0)
-            {
-                done = TRUE;
-                DisplayBeep(NULL);
-            }
-        }
-
-    } /* while(!done) */
-
-}
-
-/****************************************************************************************/
-
-static BOOL HandleWin(void)
-{
-    struct IntuiMessage *msg;
-    struct MenuItem     *item;
-    WORD                gadid, delta;
-    UWORD               men, code;
-    UBYTE               key;
-    BOOL                pagescroll, maxscroll, quitme = FALSE;
-    TEXT                editorvarbuffer[300];
-    struct AppMessage  *appmsg;
-    //struct WBArg       *argptr;
-    
-    while ((appmsg = (struct AppMessage *) GetMsg(msgport)))
-    {
-        if (appmsg->am_Type == AMTYPE_APPWINDOW)
-        {
-            if (appmsg->am_NumArgs >= 1)
-            {
-                NameFromLock(appmsg->am_ArgList->wa_Lock, filenamebuffer, 299);
-                AddPart(filenamebuffer, appmsg->am_ArgList->wa_Name, 299);
-                filename = filenamebuffer;
-                D(bug("[More] appwindow received message: filename = %s\n", filename));
-            }
-        }
-
-        ReplyMsg ((struct Message *) appmsg);
-        ActivateWindow(win);
-        
-        if (OpenFile())
-            HandleFileChange();
-        
-    } /* while ((appmsg = (struct AppMessage *) GetMsg(msgport))) */
-
-    while ((msg = (struct IntuiMessage *)GetMsg(win->UserPort)))
-    {
-        switch(msg->Class)
-        {
-            case IDCMP_CLOSEWINDOW:
-                quitme = TRUE;
-                break;
-
-            case IDCMP_NEWSIZE:
-                NewWinSize();
-                break;
-
-#ifdef USE_SIMPLEREFRESH
-            case IDCMP_REFRESHWINDOW:
-                HandleRefresh();
-                break;
-#endif
-            case IDCMP_GADGETDOWN:
-                gadid = ((struct Gadget *)msg->IAddress)->GadgetID;
-                arrowticker = 3;
-                
-                switch(gadid)
-                {
-                    case GAD_HORIZSCROLL:
-                    case GAD_VERTSCROLL:
-                        HandleScrollGadget(gadid);
-                        break;
-
-                    case GAD_UPARROW:
-                        activearrowgad = (struct Gadget *)msg->IAddress;
-                        ScrollTo(GAD_VERTSCROLL, viewstarty - 1, TRUE);
-                        break;
-                        
-                    case GAD_DOWNARROW:
-                        activearrowgad = (struct Gadget *)msg->IAddress;
-                        ScrollTo(GAD_VERTSCROLL, viewstarty + 1, TRUE);
-                        break;
-                        
-                    case GAD_LEFTARROW:
-                        activearrowgad = (struct Gadget *)msg->IAddress;
-                        ScrollTo(GAD_HORIZSCROLL, viewstartx - 1, TRUE);
-                        break;
-                        
-                    case GAD_RIGHTARROW:
-                        activearrowgad = (struct Gadget *)msg->IAddress;
-                        ScrollTo(GAD_HORIZSCROLL, viewstartx + 1, TRUE);
-                        break;
-                };
-                break;
-
-            case IDCMP_INTUITICKS:
-                if (activearrowgad)
-                {
-                    if (arrowticker)
-                    {
-                        arrowticker--;
-                    }
-                    else if (activearrowgad->Flags & GFLG_SELECTED)
-                    {
-                        switch(activearrowgad->GadgetID)
-                        {
-                            case GAD_UPARROW:
-                                ScrollTo(GAD_VERTSCROLL, viewstarty - 1, TRUE);
-                                break;
-                                
-                            case GAD_DOWNARROW:
-                                ScrollTo(GAD_VERTSCROLL, viewstarty + 1, TRUE);
-                                break;
-                                
-                            case GAD_LEFTARROW:
-                                ScrollTo(GAD_HORIZSCROLL, viewstartx - 1, TRUE);
-                                break;
-                                
-                            case GAD_RIGHTARROW:
-                                ScrollTo(GAD_HORIZSCROLL, viewstartx + 1, TRUE);
-                                break;
-                        }
-                    }
-                }
-                break;
-                
-            case IDCMP_GADGETUP:
-                activearrowgad = NULL;
-                break;
-                
-            case IDCMP_VANILLAKEY:
-                key = ToUpper(msg->Code);
-                if (key == 27)
-                {
-                    quitme = TRUE;
-                }
-                else if (key == 8 || (key == ' ' && (0 != (msg->Qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)))))
-                {
-                    ScrollTo(GAD_VERTSCROLL, viewstarty - (visibley - 1), TRUE);
-                }
-                else if (key == ' ')
-                {
-                    ScrollTo(GAD_VERTSCROLL, viewstarty + visibley - 1, TRUE);
-                }
-                else if (key == 13)
-                {
-                    ScrollTo(GAD_VERTSCROLL, viewstarty + 1, TRUE);
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_TOP), key))
-                {
-                    ScrollTo(GAD_VERTSCROLL, 0, TRUE);
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_BOTTOM), key))
-                {
-                    ScrollTo(GAD_VERTSCROLL, num_lines, TRUE);
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_JUMP), key))
-                {
-                    Make_Goto_Requester();
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_FIND), key))
-                {
-                    Make_Find_Requester();
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_NEXT), key))
-                {
-                    DoSearch(SEARCH_NEXT);
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_PREV), key))
-                {
-                    DoSearch(SEARCH_PREV);
-                }
-                else if (strchr(MSG(MSG_SHORTCUT_EDITOR), key))
-                {
-                    if ( (GetVar("editor", editorvarbuffer, 299, GVF_GLOBAL_ONLY)) != -1L )
-                    {
-                        __sprintf(s, "Run QUIET \"%s\" \"%s\"", editorvarbuffer, filenamebuffer );
-                        if (SystemTags(s, TAG_END))
-                            DisplayBeep(NULL);
-                    }
-                }
-                break;
-
-            case IDCMP_RAWKEY:
-                pagescroll = (0 != (msg->Qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)));
-                maxscroll  = (0 != (msg->Qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_RALT | IEQUALIFIER_CONTROL)));
-
-                code = msg->Code; delta = 1;
-                
-                switch(code)
-                {
-                    case RAWKEY_NM_WHEEL_UP:
-                        code = CURSORUP;
-                        delta = 3;
-                        break;
-                        
-                    case RAWKEY_NM_WHEEL_DOWN:
-                        code = CURSORDOWN;
-                        delta = 3;
-                        break;
-                        
-                    case RAWKEY_NM_WHEEL_LEFT:
-                        code = CURSORLEFT;
-                        delta = 3;
-                        break;
-                        
-                    case RAWKEY_NM_WHEEL_RIGHT:
-                        code = CURSORRIGHT;
-                        delta = 3;
-                        break;
-                }
-                
-                switch(code)
-                {
-                    case CURSORUP:
-                        ScrollTo(GAD_VERTSCROLL,
-                                 maxscroll ? 0 : viewstarty - (pagescroll ? visibley - 1 : delta),
-                                 TRUE);
-                        break;
-
-                    case CURSORDOWN:
-                        ScrollTo(GAD_VERTSCROLL,
-                                 maxscroll ? num_lines : viewstarty + (pagescroll ? visibley - 1 : delta),
-                                 TRUE);
-                        break;
-
-                    case CURSORLEFT:
-                        ScrollTo(GAD_HORIZSCROLL,
-                                 maxscroll ? 0 : viewstartx - (pagescroll ? visiblex - 1 : delta),
-                                 TRUE);
-                        break;
-
-                    case CURSORRIGHT:
-                        ScrollTo(GAD_HORIZSCROLL,
-                                 maxscroll ? max_textlen : viewstartx + (pagescroll ? visiblex - 1 : delta),
-                                 TRUE);
-                        break;
-                        
-                    case RAWKEY_HOME:
-                        ScrollTo(GAD_VERTSCROLL, 0, TRUE);
-                        break;
-                        
-                    case RAWKEY_END:
-                        ScrollTo(GAD_VERTSCROLL, num_lines, TRUE);
-                        break;
-                        
-                    case RAWKEY_PAGEUP:
-                        ScrollTo(GAD_VERTSCROLL, viewstarty - (visibley - 1), TRUE);
-                        break;
-                        
-                    case RAWKEY_PAGEDOWN:
-                        ScrollTo(GAD_VERTSCROLL, viewstarty + (visibley - 1), TRUE);
-                        break;
-                        
-                } /* switch(msg->Code) */
-                break;
-
-            case IDCMP_MENUPICK:
-                men = msg->Code;
-                while(men != MENUNULL)
-                {
-                    if ((item = ItemAddress(menus, men)))
-                    {
-                        switch((IPTR)GTMENUITEM_USERDATA(item))
-                        {
-                            case MSG_MEN_PROJECT_SAVEAS:
-                                fillename_dest = GetFile(FALSE);
-                                if (!fillename_dest)
-                                    break;
-
-                            case MSG_MEN_PROJECT_PRINT:
-                                __sprintf(s, "Run >NIL: Type \"%s\" TO \"%s\"", filenamebuffer, fillename_dest ? fillename_dest : "PRT:");
-                                if (System(s, TAG_END))
-                                    DisplayBeep(NULL);
-                                fillename_dest = NULL;
-                                break;
-
-                            case MSG_MEN_PROJECT_ABOUT:
-                                About();
-                                break;
-
-                            case MSG_MEN_PROJECT_QUIT:
-                                quitme = TRUE;
-                                break;
-
-                            case MSG_MEN_PROJECT_OPEN:
-                                if ((filename = GetFile(TRUE)))
-                                {
-                                    if (OpenFile())
-                                    {
-                                        HandleFileChange();
-                                    } /* if (OpenFile()) */
-                                    
-                                } /* if ((filename = GetFile())) */
-                                
-                                break;
-
-                            case MSG_MEN_NAVIGATION_FIND:
-                                Make_Find_Requester();
-                                break;
-                                
-                            case MSG_MEN_NAVIGATION_FIND_NEXT:
-                                DoSearch(SEARCH_NEXT);
-                                break;
-                                
-                            case MSG_MEN_NAVIGATION_FIND_PREV:
-                                DoSearch(SEARCH_PREV);
-                                break;
-                        
-                            case MSG_MEN_NAVIGATION_JUMP:
-                                Make_Goto_Requester();
-                                break;
-
-                        } /* switch(GTMENUITEM_USERDATA(item)) */
-
-                        men = item->NextSelect;
-                    } else {
-                        men = MENUNULL;
-                    }
-
-                } /* while(men != MENUNULL) */
-                break;
-                                                
-        } /* switch(msg->Class) */
-
-        ReplyMsg((struct Message *)msg);
-
-    } /* while ((msg = (struct IntuiMessage *)GetMsg(win->UserPort))) */
-
-    return quitme;
-}
-
-/****************************************************************************************/
-
-static void HandleAll(void)
-{
-    ULONG sigs;
-    LONG  line;
-    WORD  search_kind;
-    BOOL  quitme = FALSE;
-
-    in_main_loop = TRUE;
-    
-    ScreenToFront(win->WScreen);
-
-    while(!quitme)
-    {
-        sigs = Wait(msgmask | winmask | gotomask | findmask);
-
-        if ( (sigs & winmask) || (sigs & msgmask) )
-            quitme = HandleWin();
-
-        if (sigs & gotomask)
-        {
-            if (Handle_Goto_Requester(&line))
-            {
-                ScrollTo(GAD_VERTSCROLL, line - 1, TRUE);
-            }
-        }
-
-        if (sigs & findmask)
-        {
-            if ((search_kind = Handle_Find_Requester(&searchtext)))
-            {
-                DoSearch(search_kind);
-            }
-        }
-
-    } /* while(!quitme) */
-}
-
-/****************************************************************************************/
 
 int main(int argc, char **argv)
 {
-    int rc;
-
-    /* This is for when Cleanup() is called */
-    rc = setjmp(exit_buf);
-    if (rc)
-        return rc;
-
-    InitLocale("System/Utilities/More.catalog", CATALOG_VERSION);
-    InitMenus();
-    GetArguments(argc, argv);
-    OpenLibs();
-    OpenFile();
-    GetVisual();
-    MakeGadgets();
-    MakeMenus();
-    MakeWin();
-    HandleAll();
-    Cleanup(0);
-    return 0;
+    return argc ? shell_main() : wb_main((struct WBStartup *)argv);
 }
-
-/****************************************************************************************/

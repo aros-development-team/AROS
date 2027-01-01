@@ -46,16 +46,20 @@ struct M68KEmuContext {
     UBYTE mem[16384]; ULONG bump,m68k_proc,seg_start,m68k_argptr,stack_top,stack_bottom;
     ULONG pc_ring[512]; ULONG pc_ring_pos; BOOL fh_refused_said;
     struct Task *emu_task;
+    BOOL main_task_reused;
+    struct { struct Task *task; } tasks[1];
     BOOL eng_active; struct Task *eng_caller;
     unsigned num_shadows; BOOL shadow_full_logged;
     struct {
         ULONG m68k_addr;
         void *native_ptr;
         UWORD type;
+        UBYTE saved_addr_only;
         UBYTE streams_valid;
         BPTR stream_native[3];
         ULONG stream_handle[3];
         ULONG child_stack_lower, child_stack_upper;
+        UBYTE exec_task;
     } shadow_map[M68KEMU_MAX_SHADOWS];
     BPTR *handles; ULONG num_handles;
     unsigned char handle_lock[1024];   /* m68k_bptr_out/m68k_bptr_drop keep the lock marks (M68KEMU_MAX_HANDLES) */
@@ -156,6 +160,7 @@ void m68k_process_windowptr(struct M68KEmuContext *ctx, ULONG a, struct Process 
 { (void)proc; m68k_write32(ctx, a + M68K_PR_WINDOWPTR, 0); }
 #include "initial.inc"
 #include "process.inc"
+static BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr) { (void)ctx; (void)addr; return FALSE; }
 #include "cli.inc"
 #include "lifetime.inc"
 static BPTR SelectInput(BPTR fh) {struct Process *me=(struct Process *)current;BPTR old=me->pr_CIS;++select_in_calls;last_selected=fh;me->pr_CIS=fh;return old;}

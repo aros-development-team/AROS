@@ -6,6 +6,7 @@ include $(SRCDIR)/config/aros.cfg
 FILES := \
     tcp \
     tapecho \
+    tapsink \
     v6diag
 
 EXEDIR := $(AROS_TESTS)/Socket
@@ -34,6 +35,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-ifalias \
     cunit-net-iflist \
     cunit-net-inet6 \
+    cunit-net-iovec \
     cunit-net-keepalive \
     cunit-net-localhost \
     cunit-net-mcast6 \
@@ -66,9 +68,11 @@ CUNITSOCKETTESTFILES := \
     cunit-net-resolvermod \
     cunit-net-rio6 \
     cunit-net-route6 \
+    cunit-net-rtobackoff \
     cunit-net-sblock \
     cunit-net-scope6 \
     cunit-net-sendto6 \
+    cunit-net-skip \
     cunit-net-slaac6 \
     cunit-net-slaaclife \
     cunit-net-socket \

@@ -4,6 +4,11 @@
     Compile the extracted production GIL, engine-busy wait, nesting count,
     and Forbid/Disable/Enable/Permit/Cause thunk functions as C11.
 */
+#include <aros/debug.h>
+#include <devices/audio.h>
+#include <exec/memory.h>
+#include <exec/tasks.h>
+
 #include "m68kemu_intern.h"
 #include "m68kemu_offsets.h"
 #include "m68kemu_thunks.h"
@@ -19,14 +24,36 @@
 #define Signal(task, mask) engine_busy_signal(task, mask)
 #define Forbid() engine_busy_forbid()
 #define Permit() engine_busy_permit()
+#define Delay(ticks) engine_busy_delay(ticks)
 #define gil_switch_task(ctx) engine_busy_gil_switch_task(ctx)
 
 #include "nesting.inc"
 #include "gil.inc"
+#define m68k_log engine_busy_removal_log
+#include "removal.inc"
+#undef m68k_log
+
+void m68k_window_flags_in(struct M68KEmuContext *ctx) { (void)ctx; }
+
+ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
+{
+    (void)ctx;
+    (void)native;
+    return 0;
+}
+
+static struct Message *WaitPort(struct MsgPort *port)
+{
+    (void)port;
+    abort();
+}
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "thunks.inc"
+#include "waitport.inc"
+static struct MsgPort *CreateMsgPort(void) { return NULL; }
+#include "ports.inc"
 #pragma GCC diagnostic pop
 
 IPTR engine_busy_thunk_Forbid(struct M68KEmuContext *ctx, void *cpu)
@@ -52,4 +79,19 @@ IPTR engine_busy_thunk_Permit(struct M68KEmuContext *ctx, void *cpu)
 IPTR engine_busy_thunk_Cause(struct M68KEmuContext *ctx, void *cpu)
 {
     return thunk_exec_Cause(ctx, cpu);
+}
+
+IPTR engine_busy_thunk_RemTask(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_exec_RemTask_m(ctx, cpu);
+}
+
+IPTR engine_busy_thunk_WaitPort(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_exec_WaitPort(ctx, cpu);
+}
+
+IPTR engine_busy_thunk_AllocEntry(struct M68KEmuContext *ctx, void *cpu)
+{
+    return thunk_exec_AllocEntry_m(ctx, cpu);
 }

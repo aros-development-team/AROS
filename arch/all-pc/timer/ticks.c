@@ -124,7 +124,7 @@ void EClockTSCInit(struct TimerBase *TimerBase)
 
     pt->tb_TSCHz = hz;
     pt->tb_TSCBase = tsc_read();
-    pt->tb_TicksBase = TimerBase->tb_ticks_total;
+    pt->tb_TicksBase = TimerEClockElapsed(TimerBase, TimerBase->tb_ticks_total);
     pt->tb_TSCMode = PCTIMER_TSC_ACTIVE;
     bug("[Timer] clock: TSC %lu kHz\n", (unsigned long)khz);
 }
@@ -151,13 +151,15 @@ static UQUAD EClockTSCTicks(struct TimerBase *TimerBase)
 static void EClockTSCUpdate(struct TimerBase *TimerBase)
 {
     UQUAD target = EClockTSCTicks(TimerBase);
+    UQUAD elapsed = TimerEClockElapsed(TimerBase, TimerBase->tb_ticks_total);
 
-    while (target > TimerBase->tb_ticks_total)
+    while (target > elapsed)
     {
-        UQUAD ticks = target - TimerBase->tb_ticks_total;
+        UQUAD ticks = target - elapsed;
         ULONG step = ticks > TimerBase->tb_eclock_rate ?
                      TimerBase->tb_eclock_rate : (ULONG)ticks;
 
+        elapsed += step;
         TimerBase->tb_ticks_total += step;
         INCTIME(TimerBase->tb_CurrentTime, TimerBase->tb_ticks_sec, step);
         INCTIME(TimerBase->tb_Elapsed, TimerBase->tb_ticks_elapsed, step);
@@ -218,16 +220,10 @@ void EClockSet(struct TimerBase *TimerBase)
     D(bug("[Timer] %s(0x%p)\n", __func__, TimerBase));
 
     flags = PITLock(TimerBase);
+    /* EClockUpdate() just sampled the PIT or TSC. Keep that reference
+     * for the next interval, including the TSC's fractional tick. */
     TimerBase->tb_ticks_sec   = usec2tick(TimerBase->tb_CurrentTime.tv_micro);
     TimerBase->tb_ticks_total = TimerBase->tb_ticks_sec + (UQUAD)TimerBase->tb_CurrentTime.tv_secs * TimerBase->tb_eclock_rate;
-
-    outb(CH0|ACCESS_LATCH, PIT_CONTROL);        /* Latch the current time value */
-    TimerBase->tb_prev_tick = ch_read(PIT_CH0); /* Read out current 16-bit time */
-    if (TimerBase->tb_Platform.tb_TSCMode == PCTIMER_TSC_ACTIVE)
-    {
-        TimerBase->tb_Platform.tb_TSCBase = tsc_read();
-        TimerBase->tb_Platform.tb_TicksBase = TimerBase->tb_ticks_total;
-    }
     PITUnlock(flags, TimerBase);
 }
 
@@ -271,10 +267,17 @@ void Timer0Setup(struct TimerBase *TimerBase)
             }
         }
     }
-#if defined(__AROSEXEC_SMP__)
-    if (ExecLockBase)
-        ReleaseLock(TimerBase->tb_ListLock, 0);
-#endif
+    /*
+     * An EClock request is due at a tick count, and the PIT counts those
+     * ticks. tb_ticks_total can be behind the hardware here, which only
+     * makes the delay longer.
+     */
+    if (TimerEClockPending(TimerBase))
+    {
+        TimerClockLock(TimerBase);
+        delay = (UWORD)TimerEClockDelay(TimerBase, TimerBase->tb_ticks_total, delay);
+        TimerClockUnlock(TimerBase);
+    }
     if (delay < TimerBase->tb_Platform.tb_ReloadMin)
         delay = TimerBase->tb_Platform.tb_ReloadMin;
 
@@ -304,4 +307,8 @@ void Timer0Setup(struct TimerBase *TimerBase)
     TimerBase->tb_prev_tick = delay;
     PITUnlock(flags, TimerBase);
     TimerClockUnlock(TimerBase);
+#if defined(__AROSEXEC_SMP__)
+    if (ExecLockBase)
+        ReleaseLock(TimerBase->tb_ListLock, 0);
+#endif
 }

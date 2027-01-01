@@ -44,6 +44,7 @@
 #include <proto/ahi_sub.h>
 
 #include <stddef.h>
+#include <string.h>
 
 #include "ahi_def.h"
 #include "debug.h"
@@ -311,6 +312,8 @@ _DevOpen(struct AHIRequest *ioreq,
                 error = TRUE;
         } else if(unit == AHI_NO_UNIT)
             InitUnit(unit, AHIBase);
+        else
+            error = TRUE;   // No such unit
     }
 
     if(!error) {
@@ -732,6 +735,53 @@ ReadConfig(struct AHIDevUnit *iounit,
     }
 
     return TRUE;
+}
+
+
+/******************************************************************************
+** ResizeUnit *****************************************************************
+******************************************************************************/
+
+// Rereads the configuration of a unit whose hardware is freed, and sizes the
+// voices and the channel info for its number of channels. Every voice is
+// left free. If the new arrays cannot be allocated, the old number of
+// channels is kept.
+
+void
+ResizeUnit(struct AHIDevUnit *iounit,
+           struct AHIBase *AHIBase)
+{
+    UWORD oldchannels = iounit->Channels;
+    int i;
+
+    ReadConfig(iounit, AHIBase);
+
+    if(iounit->Channels != oldchannels) {
+        struct Voice *voices;
+        struct AHIEffChannelInfo *info;
+
+        voices = AllocVec(sizeof(struct Voice) * iounit->Channels,
+                          MEMF_PUBLIC | MEMF_CLEAR);
+        info = AllocVec(sizeof(struct AHIEffChannelInfo) +
+                        (iounit->Channels * sizeof(ULONG)),
+                        MEMF_PUBLIC | MEMF_CLEAR);
+
+        if(voices != NULL && info != NULL) {
+            FreeVec(iounit->Voices);
+            FreeVec(iounit->ChannelInfoStruct);
+            iounit->Voices = voices;
+            iounit->ChannelInfoStruct = info;
+        } else {
+            FreeVec(voices);
+            FreeVec(info);
+            iounit->Channels = oldchannels;
+        }
+    }
+
+    for(i = 0; i < iounit->Channels; i++) {
+        memset(&iounit->Voices[i], 0, sizeof(struct Voice));
+        iounit->Voices[i].NextOffset = FREE;
+    }
 }
 
 

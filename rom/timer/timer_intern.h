@@ -37,7 +37,10 @@
 #define TL_MICROHZ	0
 #define TL_VBLANK	1
 #define TL_WAITVBL	2
-#define NUM_LISTS	3
+#define TL_ECLOCK       3
+#define TL_OVERFLOW     4   /* Relative targets beyond the EClock range */
+#define TL_WAITECLOCK   5
+#define NUM_LISTS       6
 
 /* io_Flags: completed, ReplyMsg() pending outside the list lock */
 #define TIMERF_REPLYING	0x40
@@ -62,6 +65,8 @@ struct TimerBase
 
     /* EClock counter */
     UQUAD                       tb_ticks_total;	        /* Effective EClock value				*/
+    UQUAD                       tb_EClockBase;          /* EClock just after EClockSet() */
+    UQUAD                       tb_ElapsedBase;         /* Elapsed ticks at the same instant */
     ULONG                       tb_ticks_sec;		/* Fraction of second for CurrentTime in ticks		*/
     ULONG                       tb_ticks_elapsed;	/* Fraction of second for Elapsed in ticks		*/
     ULONG                       tb_prev_tick;		/* Hardware-specific					*/
@@ -145,6 +150,60 @@ static inline void TimerClockRead(struct TimerBase *TimerBase, BOOL update,
         elapsed->tv_micro = TimerBase->tb_Elapsed.tv_micro;
     }
     TimerClockUnlock(TimerBase);
+}
+
+static inline UQUAD TimerEClockTarget(const struct timerequest *tr)
+{
+    return ((UQUAD)tr->tr_time.tv_secs << 32) | tr->tr_time.tv_micro;
+}
+
+/* The bases start at zero and change only under both locks. A driver
+ * whose EClockSet() leaves the counter alone needs no correction. */
+static inline UQUAD TimerEClockElapsed(const struct TimerBase *TimerBase, UQUAD now)
+{
+    UQUAD base = TimerBase->tb_EClockBase;
+    UQUAD elapsed = TimerBase->tb_ElapsedBase;
+    UQUAD delta;
+
+    /* Only a counter rollover can put now below the last set value. */
+    if (now < base)
+        delta = (~(UQUAD)0 - base) + 1 + now;
+    else
+        delta = now - base;
+
+    if (delta > ~(UQUAD)0 - elapsed)
+        return ~(UQUAD)0;
+    return elapsed + delta;
+}
+
+static inline BOOL TimerEClockPending(struct TimerBase *TimerBase)
+{
+    return !IsMinListEmpty(&TimerBase->tb_Lists[TL_ECLOCK]) ||
+           !IsMinListEmpty(&TimerBase->tb_Lists[TL_WAITECLOCK]);
+}
+
+static inline UQUAD TimerHeadDelay(struct MinList *list, UQUAD now, UQUAD delay)
+{
+    struct timerequest *tr = (struct timerequest *)GetHead(list);
+
+    if (tr)
+    {
+        UQUAD target = TimerEClockTarget(tr);
+
+        if (target <= now)
+            return 0;
+        if (target - now < delay)
+            return target - now;
+    }
+    return delay;
+}
+
+/* With the list locked, shorten a hardware delay measured in EClock ticks. */
+static inline UQUAD TimerEClockDelay(struct TimerBase *TimerBase, UQUAD now, UQUAD delay)
+{
+    delay = TimerHeadDelay(&TimerBase->tb_Lists[TL_WAITECLOCK], now, delay);
+    return TimerHeadDelay(&TimerBase->tb_Lists[TL_ECLOCK],
+                          TimerEClockElapsed(TimerBase, now), delay);
 }
 
 /* Call exec VBlank vector, if present */

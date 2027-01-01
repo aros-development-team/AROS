@@ -1,5 +1,4 @@
-#   Copyright © 1995-2014, The AROS Development Team. All rights reserved.
-#   $Id: Makefile 44507 2012-04-03 16:09:41Z mazze $
+#   Copyright © 1995-2026, The AROS Development Team. All rights reserved.
 #
 #   Desc: Makefile for FlexCat
 #
@@ -27,8 +26,15 @@ OBJS := main.o \
         showfuncs.o \
         swapfuncs.o \
         utils.o \
-        translators.o \
-        locale_other.o
+        translators.o
+
+# Built on AROS itself, FlexCat takes its Amiga code path, and its headers
+# describe the string table of locale.c
+ifeq ($(AROS_HOST_ARCH),aros)
+OBJS += getft.o openlibs.o locale.o
+else
+OBJS += locale_other.o
+endif
 
 OBJDIR := $(HOSTGENDIR)/tools/flexcat
 

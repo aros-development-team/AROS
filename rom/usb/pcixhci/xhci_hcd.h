@@ -87,6 +87,12 @@ struct XhciEventTaskPrivate {
     struct timerequest             *xet_TimerReq;
 };
 
+/* xhc_HaltStatus: a halt was seen (the USBSTS bits are kept alongside) */
+#define XHCI_HALT_SEEN          (1UL << 31)
+/* Devices that can be taken out of service at one time, and for how long (microframes: 10 minutes) */
+#define XHCI_QUARANTINE_MAX     4
+#define XHCI_QUARANTINE_UFRAMES (10UL * 60 * 8000)
+
 struct XhciHCPrivate {
     UWORD                               xhc_NumSlots;
     UWORD                               xhc_NumDevs;
@@ -144,6 +150,27 @@ struct XhciHCPrivate {
      * then release the device underneath it.
      */
     struct SignalSemaphore              xhc_DevLock;
+    /*
+     * A controller that stops by itself (Host System Error, Host Controller
+     * Error) completes and reports nothing again until it is reset. The
+     * interrupt handler and the NAK timeout soft interrupt notice it and
+     * leave the status they saw in xhc_HaltStatus; the port task then
+     * resets the controller and has every device on it enumerated again
+     * (xhciRecoverController).
+     */
+    ULONG                               xhc_Running;        /* started and not seen halted */
+    ULONG                               xhc_HaltStatus;     /* USBSTS when the halt was seen, XHCI_HALT_SEEN set */
+    ULONG                               xhc_LastDoorbell;   /* slot << 8 | target of the last transfer doorbell */
+    ULONG                               xhc_PortGone;       /* root ports reported disconnected after a recovery */
+    ULONG                               xhc_Recoveries;
+    ULONG                               xhc_RecoveryWait;   /* seconds before the next reset, doubled while it keeps stopping */
+    struct timeval                      xhc_LastRecovery;
+    UBYTE                               xhc_SuspectPort;    /* 1-based root port of the last suspect, 0 = none */
+    ULONG                               xhc_SuspectRoute;
+    /* Devices taken out of service after bringing the controller down twice */
+    UBYTE                               xhc_QuarPort[XHCI_QUARANTINE_MAX];  /* 1-based root port, 0 = free */
+    ULONG                               xhc_QuarRoute[XHCI_QUARANTINE_MAX];
+    ULONG                               xhc_QuarUntil[XHCI_QUARANTINE_MAX]; /* hc_FrameCounter (microframes) */
 #if defined(XHCI_NONCOHERENT_DMA)
     ULONG                               xhc_DMALine;    /* cache line size for DMA buffers */
 #endif
@@ -342,4 +369,51 @@ struct pciusbXHCIIODevPrivate {
 /* Fallback: at least prevent compiler reordering if nothing better exists. */
 # define XHCI_MMIO_BARRIER() do { } while (0)
 #endif
+
+/*
+ * Register access. A hypervisor (KVM, HVF) can only emulate a trapped
+ * access with a valid syndrome, which AArch64 writeback and pair forms
+ * lack, and the compiler may use those for a plain volatile access.
+ */
+#if defined(__aarch64__)
+static inline UBYTE xhciMMIORead8(volatile void *reg)
+{
+    ULONG v;
+
+    __asm__ __volatile__("ldrb %w0, %1" : "=r"(v) : "Q"(*(volatile UBYTE *)reg));
+    return v;
+}
+
+static inline UWORD xhciMMIORead16(volatile void *reg)
+{
+    ULONG v;
+
+    __asm__ __volatile__("ldrh %w0, %1" : "=r"(v) : "Q"(*(volatile UWORD *)reg));
+    return v;
+}
+
+static inline ULONG xhciMMIORead32(volatile void *reg)
+{
+    ULONG v;
+
+    __asm__ __volatile__("ldr %w0, %1" : "=r"(v) : "Q"(*(volatile ULONG *)reg));
+    return v;
+}
+
+static inline void xhciMMIOWrite32(volatile void *reg, ULONG v)
+{
+    __asm__ __volatile__("str %w1, %0" : "=Q"(*(volatile ULONG *)reg) : "r"(v));
+}
+#else
+#define xhciMMIORead8(reg)       (*(volatile UBYTE *)(reg))
+#define xhciMMIORead16(reg)      (*(volatile UWORD *)(reg))
+#define xhciMMIORead32(reg)      (*(volatile ULONG *)(reg))
+#define xhciMMIOWrite32(reg, v)  (*(volatile ULONG *)(reg) = (v))
+#endif
+
+/* Little endian register fields */
+#define XHCI_RD8(r)              xhciMMIORead8(&(r))
+#define XHCI_RD16(r)             AROS_LE2WORD(xhciMMIORead16(&(r)))
+#define XHCI_RD32(r)             AROS_LE2LONG(xhciMMIORead32(&(r)))
+#define XHCI_WR32(r, v)          xhciMMIOWrite32(&(r), AROS_LONG2LE(v))
 #endif /* XHCICHIP_H */

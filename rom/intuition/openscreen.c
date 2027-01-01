@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
     Copyright (C) 2001-2013, The MorphOS Development Team. All Rights Reserved.
 
     Open a new screen.
@@ -1247,6 +1247,16 @@ static const char THIS_FILE[] = __FILE__;
                         screen->IMonitorNode));
         } else {
             DEBUG_OPENSCREEN(dprintf("OpenScreen: No MonitorNode\n"));
+            ok = FALSE;
+        }
+
+        /* A planar mode has at most 8 planes: no deeper screen on it */
+        if (ok && (screen->Screen.RastPort.BitMap == NULL) &&
+            (dimensions.MaxDepth <= 8) && (ns.Depth > 8))
+        {
+            DEBUG_OPENSCREEN(dprintf("OpenScreen: Depth %ld on a mode of %ld planes\n",
+                                     ns.Depth, dimensions.MaxDepth));
+            SetError(OSERR_TOODEEP);
             ok = FALSE;
         }
 

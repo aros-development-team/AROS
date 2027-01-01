@@ -442,6 +442,7 @@ BOOL m_alloc(int howmany, int canwait);
 BOOL m_clalloc(int ncl, int canwait);
 struct mbuf * m_retry(int canwait, int type);
 void m_reclaim(void);
+void m_reclaim_pending(void);
 struct mbuf * m_get(int canwait, int type);
 struct mbuf * m_gethdr(int canwait, int type);
 struct mbuf * m_getclr(int canwait, int type);

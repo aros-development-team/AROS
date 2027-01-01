@@ -158,6 +158,7 @@ struct AmigaGuideFile
    {
       /* internal state flags */
       ULONG CloseHandle : 1;  /* close agf_Handle on om_dispose() */
+      ULONG ScanFailed : 1;   /* exclude a partially scanned database */
 
       /* document flags */
       ULONG SmartWrap : 1;    /* global smartwrap */
@@ -295,6 +296,8 @@ LONG GetGlobalCommand(struct ClassBase *cb,
 		      STRPTR cmd, STRPTR *args);
 LONG GetNodeCommand(struct ClassBase *cb,
 		    STRPTR cmd, STRPTR *args);
+LONG GetNodeCommandBounded(struct ClassBase *cb,
+                           STRPTR cmd, STRPTR end, STRPTR *args);
 
 APTR AllocAGMem(Class *cl, Object *obj, ULONG size);
 void FreeAGMem(Class *cl, Object *obj, APTR mem, ULONG size);
@@ -315,7 +318,7 @@ struct AmigaGuideObject *AllocAGObjectNode(Class *cl, Object *obj,
                                            struct AmigaGuideNode *agnode);
 void FreeAGObject(Class *cl, Object *obj, struct AmigaGuideObject *agobj);
 
-void ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf);
+BOOL ScanFile(Class *cl, Object *obj, struct AmigaGuideFile *agf);
 
 /* navigator.c functions */
 Class *MakeNavigatorClass(struct ClassBase *cb);
@@ -345,7 +348,8 @@ ULONG DoTrigger(Class *cl, Object *obj, struct GadgetInfo *ginfo, ULONG function
 ULONG GotoObject(Class *cl, Object *obj, struct GadgetInfo *ginfo, STRPTR nodename, LONG line);
 ULONG GotoObjectTag(Class *cl, Object *obj, struct GadgetInfo *ginfo, Tag tag);
 
-void ParseFontLine(Class *cl, Object *obj, STRPTR args, struct TextAttr *ta);
+BOOL ParseFontLine(Class *cl, Object *obj, STRPTR args,
+                   struct TextAttr *ta, ULONG nameCapacity);
 
 BPTR GetFileLock(Class *cl, Object *obj,
                  STRPTR file, BOOL *nodetype);

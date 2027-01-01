@@ -42,6 +42,7 @@ IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu);
+IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu);
 IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu);
 
 #ifdef __cplusplus

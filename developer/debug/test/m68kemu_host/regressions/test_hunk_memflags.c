@@ -98,6 +98,8 @@ static void m68k_engine_invalidate(struct M68KEmuContext *context) {}
 static void M68KEmu_GuestObjectsFreed(struct M68KEmuContext *context, ULONG start, ULONG end) {}
 static void m68k_own_rps_freed(struct M68KEmuContext *context, ULONG start, ULONG end) {}
 static void m68k_port_twins_freed(struct M68KEmuContext *context, ULONG start, ULONG end) {}
+static void m68k_heap_track_add(struct M68KEmuContext *context, ULONG blk, ULONG addr, ULONG size) {}
+static void m68k_heap_track_del(struct M68KEmuContext *context, ULONG blk) {}
 
 #include "hunk_placement.inc"
 

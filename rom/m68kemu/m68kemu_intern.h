@@ -53,6 +53,15 @@ struct M68KHeapRegion
     ULONG mh;                   /* its 68k MemHeader */
 };
 
+/* Live allocation record for the program heap, keyed by aligned chunk header address.
+   Kept on the host so tc_MemEntry cleanup never trusts program heap headers. */
+struct M68KHeapAlloc
+{
+    ULONG blk;                  /* aligned chunk header (0 = empty, 1 = tombstone) */
+    ULONG addr;                 /* exact 68k address returned to the caller */
+    ULONG size;                 /* exact size requested */
+};
+
 /* a free heap block is an Amiga MemChunk */
 #define FB_NEXT 0
 #define FB_SIZE 4
@@ -65,6 +74,7 @@ struct M68KGilWaiter;
 struct M68KEngineCPURef;
 struct M68KChipsetWaiter;
 struct M68KEngWaiter;
+struct M68KChild;
 
 struct M68KGil
 {
@@ -74,12 +84,20 @@ struct M68KGil
     ULONG depth;                /* used by the owner only */
 };
 
+/* Snapshot for input.device when it cannot take the program lock. */
+struct M68KInputOwner
+{
+    IPTR lower, upper;
+    BOOL waiting;
+};
+
 /* m68kemu's private wakeups use exec signal bit 2: exec reserves bits 0-15
    (tc_SigAlloc = 0xFFFF), and AROS leaves bit 2 unused, so the emulator never
    spends one of the program's 16 user bits on its own bookkeeping. */
 #ifndef SIGB_M68KEMU
 #define SIGB_M68KEMU 2
 #define SIGF_M68KEMU (1L << SIGB_M68KEMU)
+#define EXEC_REMOVE_WAIT_TICKS 50       /* native ticks for removal and WaitIO cancellation */
 #endif
 
 #define M68KEMU_MAX_LIBS        64
@@ -126,6 +144,7 @@ struct M68KTaskState
     ULONG   sv_redirect;                  /* Supervisor() user function, 0 = none */
     LONG    forbid, disable;              /* its nesting while it does not hold the program's lock */
     BOOL    running;                      /* a process of the program ends when this is cleared (the program itself: ctx->running) */
+    BOOL    exec_task;                    /* state of an AddTask runner */
     APTR    stash[16];                    /* tag data translated for an object not made yet */
     UWORD   nstash;
     struct MsgPort *cia_port;             /* timer.device requests for chipset IRQs while waiting */
@@ -168,6 +187,16 @@ struct M68KGuestSeg
 
 /* A pen the program obtained and has not released, see pen_obtained() */
 #define M68KEMU_MAX_PENS 256
+struct M68KMenuEntry
+{
+    ULONG m68k;
+    ULONG owner;  /* Original CreateMenusA result, zero for manual copies */
+    APTR native;
+    struct MenuFont *font;
+    UBYTE is_menu;
+    UBYTE images;  /* Untranslated IM_ITEM or IM_SUB, keep original links */
+};
+
 struct M68KPen
 {
     struct ColorMap *cm;
@@ -182,6 +211,20 @@ struct M68KFileHandle
     ULONG guest, token;
     ULONG port;                 /* fh_Type: this handle's own port in program memory */
     BOOL busy;                  /* a packet is using the native file */
+};
+
+struct M68KHoldWaiter
+{
+    struct M68KHoldWaiter *next;
+    struct Task *task;
+};
+
+struct M68KReadArgs
+{
+    struct RDArgs *rd;
+    ULONG key;      /* supplied address or handle returned by ReadArgs */
+    ULONG addr, size;
+    BOOL temporary; /* native copy of a structure built by the program */
 };
 
 struct M68KEmuContext
@@ -250,8 +293,10 @@ struct M68KEmuContext
 
     /* m68k Gadget <-> native copy (AddGList & co translate the list) */
     #define M68KEMU_MAX_GADGETS 256
-    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; STRPTR msi_buffer, msi_undo; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
+    /* first and children describe the native prefix of a GadTools mirror. */
+    struct { ULONG m68k; APTR native; struct Gadget *first; UWORD children, gt; ULONG msi; UWORD msi_maxc; STRPTR msi_buffer, msi_undo; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
     ULONG   num_gadmap;
+    struct GTLabels *gt_labels; /* attached listview copies in gfx_owned */
     UWORD   num_requesters;     /* classic Requester twins in the shadow map */
     UWORD   num_ended_requesters;   /* of those, ended ones kept for queued messages */
 
@@ -259,9 +304,10 @@ struct M68KEmuContext
     #define M68KEMU_MAX_MENUITEMS  512
     #define M68KEMU_MAX_MENUSTRIPS 32
     #define M68KEMU_MAX_GTMENUS    32
-    struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
+    struct M68KMenuEntry menumap[M68KEMU_MAX_MENUITEMS];
     ULONG   num_menumap;
     struct { APTR window; APTR strip; BOOL owned; } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    ULONG   menustrip_windows[M68KEMU_MAX_MENUSTRIPS];  /* program address for each live slot */
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];   /* GadTools-built strips: native owned by gadtools */
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */
@@ -272,14 +318,24 @@ struct M68KEmuContext
         struct IORequest *native;
         UBYTE kind;
         BOOL pending;
-        /* DoIO wait, or the independent copy-out hold when draining is set. */
+        /* A native operation or its final reply is outstanding. */
+        BOOL queued;
+        /* Native I/O wait, or the independent copy-out hold. */
         BOOL waiting;
         /* True while the bridge holds this request across a call that can
            release the program lock (Paula attach, holder check, free or close). */
         BOOL draining;
+        /* A close has deferred this binding; a peer cannot submit on it. */
+        BOOL close_deferred;
+        BOOL lost_process_port; /* DOS can reclaim the reply destination */
+        BOOL retry_reply_port;  /* OpenDevice saw a nonzero port outside program memory */
+        struct Task *submitter;
+        struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;
         struct M68KIoMap *audio_owner;
     } ioreqs[M68KEMU_MAX_IOREQS];
+    struct M68KChild *held_children; /* exited children awaiting their own I/O */
+    struct M68KHoldWaiter *hold_exiting; /* children inside m68k_ts_drop() taking holds */
     struct MsgPort *retired_twins;  /* disarmed port twins kept until context teardown */
     UWORD   num_port_twins;         /* port twins in shadow_map[], never fewer than there are */
     struct SignalSemaphore input_control;   /* registration, removal and input.device close */
@@ -327,7 +383,8 @@ struct M68KEmuContext
     struct { ULONG m68k; struct NotifyRequest *nr; } notify[64];   /* the program's file notifications */
     UWORD   num_notify;
     ULONG   cb_stack_top;       /* stack for 68k callbacks made with no 68k caller */
-    APTR    emu_task;           /* the native task that runs the program */
+    APTR    emu_task;           /* the first task, until a child takes its address */
+    BOOL    main_task_reused;   /* NULL emu_task after setup and native address reuse */
     struct Message *wb_startup; /* the Workbench startup message, until the program replies it */
     BOOL    wb_queued;          /* ... queued at the program's port */
     ULONG   wb_m68k, wb_args, wb_argsize;   /* ... in the program's layout, with its arguments */
@@ -353,6 +410,7 @@ struct M68KEmuContext
     LONG    forbid;             /* Forbid() nesting of the task holding it */
     LONG    disable;            /* Disable() nesting: no vertical blank meanwhile */
     LONG    num_children;       /* the program's processes still running */
+    struct M68KExecTask *detached;  /* stopped runners without a Task shadow */
     LONG    alive;              /* tasks and native programs that still use the context */
     BOOL    faulted;            /* the program stopped on an error: its processes end too */
     struct M68KTaskState tasks[M68KEMU_MAX_TASKS];
@@ -420,7 +478,7 @@ struct M68KEmuContext
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
-    struct { struct RDArgs *rd; ULONG addr; ULONG size; } rdargs_blocks[M68KEMU_MAX_RDARGS];
+    struct M68KReadArgs rdargs_blocks[M68KEMU_MAX_RDARGS];
     /* 68k copies made by NewFontContents(), freed only by DisposeFontContents() */
     #define M68KEMU_MAX_FONTCONTENTS 64
     ULONG   font_contents[M68KEMU_MAX_FONTCONTENTS];
@@ -428,6 +486,11 @@ struct M68KEmuContext
 
     ULONG   stack_top;
     ULONG   stack_bottom;
+
+    struct M68KHeapAlloc *heap_allocs;
+    ULONG   heap_alloc_cap;
+    ULONG   heap_alloc_live;
+    ULONG   heap_alloc_used;    /* live + tombstones */
 
     struct M68KFakeLibBase libs[M68KEMU_MAX_LIBS];
     UWORD   num_libs;
@@ -452,10 +515,12 @@ struct M68KEmuContext
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
         UBYTE streams_valid;
+        UBYTE saved_addr_only;
         BPTR  stream_native[3];
         ULONG stream_handle[3];
         UBYTE curdir_valid;
         BPTR  curdir_native;
+        UBYTE exec_task;               /* program-owned Task backed by a native Process */
         ULONG child_stack_lower, child_stack_upper;   /* a 68k child's allocated stack */
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
@@ -573,12 +638,26 @@ void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
 void  m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
+BOOL  m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m);
+BOOL  m68k_task_removed(struct M68KEmuContext *ctx);
+const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx);
+void  m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_delay_ticks(struct M68KEmuContext *ctx, ULONG ticks);
 void  m68k_ts_timers_free(struct M68KTaskState *ts);
 void  m68k_audio_cleanup(struct M68KEmuContext *ctx);
+#define IO_DRAIN_TICKS 50
+void  m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
+                            struct MsgPort *proc_port);
+BOOL  m68k_devices_take_hold(struct M68KEmuContext *ctx, struct Task *task,
+                             ULONG slots[2]);
+void  m68k_child_hold_clear(struct M68KEmuContext *ctx, ULONG slot);
+void  m68k_child_holds_cleanup(struct M68KEmuContext *ctx, BOOL free_mem);
+BOOL m68k_devices_busy(const struct M68KEmuContext *ctx);
+void  m68k_devices_cleanup(struct M68KEmuContext *ctx);
 void  m68k_input_init(struct M68KEmuContext *ctx);
 void  m68k_input_task_end(struct M68KEmuContext *ctx);
 void  m68k_input_cleanup(struct M68KEmuContext *ctx);
+void  m68k_gt_disp_cleanup(struct M68KEmuContext *ctx);
 BOOL  m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m);
 void  m68k_watchdog_start(struct M68KEmuContext *ctx);
 void  m68k_log(struct M68KEmuContext *ctx, const char *fmt, ...);
@@ -591,6 +670,7 @@ BOOL  M68KEmu_CallBlitNode(struct M68KEmuContext *ctx, void *outer_cpu, ULONG en
 void  M68KEmu_ServiceWaitIRQs(struct M68KEmuContext *ctx, void *cpu);
 BOOL  M68KEmu_PrepareInputCallback(struct M68KEmuContext *ctx);
 BOOL  M68KEmu_CallInputCallback(struct M68KEmuContext *ctx, ULONG entry, const ULONG regs[15], ULONG *result);
+BOOL  M68KEmu_CallSlider(struct M68KEmuContext *ctx, ULONG entry, ULONG gadget, WORD level, ULONG *result);
 void  M68KEmu_FreeInputCallback(struct M68KEmuContext *ctx);
 void  M68KEmu_FreeNestCpus(struct M68KEmuContext *ctx, struct M68KTaskState *ts);
 void  M68KEmu_StopCpu(struct M68KEmuContext *ctx, void *cpu);
@@ -604,6 +684,7 @@ void  m68k_engine_invalidate_range(struct M68KEmuContext *ctx, ULONG addr, ULONG
 BOOL  m68k_engine_map(struct M68KEmuContext *ctx);
 void  m68k_engine_report(struct M68KEmuContext *ctx);
 void  m68k_engine_say(struct M68KEmuContext *ctx, const char *fmt, ...);
+void  m68k_engine_note(struct M68KEmuContext *ctx, const char *fmt, ...);
 const char *m68k_engine_name(struct M68KEmuContext *ctx);  /* the program, short enough for a line */
 /* m68kemu_moira.cpp: the engine's accesses to the ranges the host has to see */
 ULONG M68KEmu_EngineRead(APTR host_domain, APTR host_cpu, ULONG addr, ULONG width, ULONG pc, ULONG *value);
@@ -631,15 +712,18 @@ void  m68k_gil_publish_task(struct M68KEmuContext *ctx, struct Task *task, ULONG
 /* IDNestCnt and TDNestCnt of the program's ExecBase follow ctx->disable and ctx->forbid */
 void  m68k_nest_counts(struct M68KEmuContext *ctx);
 void  m68k_gil_release(struct M68KEmuContext *ctx);
+void  m68k_gil_release_wait(struct M68KEmuContext *ctx);
+void  m68k_exec_wait_progress(struct M68KEmuContext *ctx, struct Task *task, BOOL safe);
 void  m68k_gil_hold(struct M68KEmuContext *ctx);     /* the lock alone, for a task leaving the program */
 void  m68k_gil_unhold(struct M68KEmuContext *ctx);
-BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx); /* the lock alone if free, for a native task */
+BOOL  m68k_gil_try_hold(struct M68KEmuContext *ctx, struct M68KInputOwner *owner);
 BOOL  m68k_gil_hold_until(struct M68KEmuContext *ctx, struct IORequest *until);
 void  m68k_gil_yield(struct M68KEmuContext *ctx);
 BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx);
 BOOL  m68k_eng_wake_waiters(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
+BOOL  m68k_input_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg);
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport);
 void  m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type);
 struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *own);
@@ -653,6 +737,8 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
 ULONG m68k_task_shadow(struct M68KEmuContext *ctx, struct Task *task);
 void  m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
+void M68KEmu_RunExecTask(struct M68KEmuContext *ctx, ULONG entry, ULONG final, ULONG sp,
+                        const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);
 void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);
 ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
@@ -696,6 +782,21 @@ static inline ULONG host_to_m68k(struct M68KEmuContext *ctx, void *ptr)
 {
     if (ptr == NULL) return 0;
     return (ULONG)((UBYTE *)ptr - ctx->mem);
+}
+
+/* The 68k structure at this address has Task size even though its
+   native runner is a DOS Process. */
+static inline struct Task *m68k_exec_task_at(struct M68KEmuContext *ctx, ULONG addr)
+{
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr && ctx->shadow_map[i].exec_task)
+            return (struct Task *)ctx->shadow_map[i].native_ptr;
+    return NULL;
+}
+
+static inline BOOL m68k_is_exec_task(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return m68k_exec_task_at(ctx, addr) != NULL;
 }
 
 /* Check the whole access before adding to a 32-bit guest address. */
@@ -782,6 +883,10 @@ struct M68KEmuContext *M68KEmu_CreateContextWithStack(struct M68KEmuLibBase *bas
 void   M68KEmu_DestroyContext(struct M68KEmuContext *ctx);
 LONG   M68KEmu_Execute(struct M68KEmuContext *ctx);
 ULONG  M68KEmu_HeapAlloc(struct M68KEmuContext *ctx, ULONG size, ULONG requirements);
+void   m68k_heap_track_add(struct M68KEmuContext *ctx, ULONG blk, ULONG addr, ULONG size);
+void   m68k_heap_track_del(struct M68KEmuContext *ctx, ULONG blk);
+BOOL   M68KEmu_HeapIsExact(const struct M68KEmuContext *ctx, ULONG addr, ULONG size);
+BOOL   M68KEmu_HeapFreeExact(struct M68KEmuContext *ctx, ULONG addr, ULONG size);
 ULONG  m68k_socket_open(struct M68KEmuContext *ctx, const char *name);   /* m68kemu_socket.c */
 BOOL   m68k_socket_task_open(struct M68KEmuContext *ctx);
 void   m68k_socket_task_close(struct M68KEmuContext *ctx);
@@ -829,6 +934,9 @@ ULONG  M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
                              const char *name, UWORD num_vectors,
                              const struct M68KThunkEntry *thunks, ULONG num_thunks,
                              const struct M68KThunkEntry *gen_thunks, ULONG num_gen_thunks);
+ULONG  M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                     UWORD num_vectors, const struct M68KThunkEntry *thunks,
+                                     ULONG num_thunks);
 
 /* Lookup fake base by library name (used by OpenLibrary thunk) */
 ULONG  M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name);

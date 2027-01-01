@@ -1,10 +1,8 @@
-#ifndef ZUNE_PREFSWINDOW_H
-#define ZUNE_PREFSWINDOW_H
+#ifndef ZUNE_LOGINWINDOW_H
+#define ZUNE_LOGINWINDOW_H
 
 /*
-    Copyright © 2003-2026, The AROS Development Team. All rights reserved.
-    
-    $Id$
+    Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <libraries/mui.h>
@@ -20,27 +18,27 @@
 #define MUIM_LoginWindow_Cancel                 (MUIB_LoginWindow | 0x00000001)
 
 /*** Protected Attributes ***************************************************/
-#define MUIA_LoginWindow_Title                  (MUIB_LoginWindow | 0x00000005)
-#define MUIA_LoginWindow_LoginLogo              (MUIB_LoginWindow | 0x00000006)
-#define MUIA_LoginWindow_LogoFrame              (MUIB_LoginWindow | 0x00000007)
-#define MUIA_LoginWindow_DetailsFrame           (MUIB_LoginWindow | 0x00000008)
-#define MUIA_LoginWindow_UserName               (MUIB_LoginWindow | 0x00000009)
-#define MUIA_LoginWindow_UserName_Status        (MUIB_LoginWindow | 0x0000000a)
+#define MUIA_LoginWindow_Title                  (MUIB_LoginWindow | 0x00000005) /* I--  CONST_STRPTR */
+#define MUIA_LoginWindow_LoginLogo              (MUIB_LoginWindow | 0x00000006) /* I--  Object *     */
+#define MUIA_LoginWindow_LogoFrame              (MUIB_LoginWindow | 0x00000007) /* I--  IPTR         */
+#define MUIA_LoginWindow_DetailsFrame           (MUIB_LoginWindow | 0x00000008) /* I--  IPTR         */
+#define MUIA_LoginWindow_UserName               (MUIB_LoginWindow | 0x00000009) /* ISG  CONST_STRPTR */
+#define MUIA_LoginWindow_UserName_Status        (MUIB_LoginWindow | 0x0000000a) /* I--  ULONG        */
 #   define  LWA_UNT_Input       0 /* default */
 #   define  LWA_UNT_Read        1
 #   define  LWA_UNT_Disabled    2
 #   define  LWA_UNT_None        3
-#define MUIA_LoginWindow_UserPass               (MUIB_LoginWindow | 0x0000000b)
-#define MUIA_LoginWindow_UserPass_Disabled      (MUIB_LoginWindow | 0x0000000c)
-#define MUIA_LoginWindow_Method                 (MUIB_LoginWindow | 0x0000000d)
-#define MUIA_LoginWindow_Method_Status          (MUIB_LoginWindow | 0x0000000e)
+#define MUIA_LoginWindow_UserPass               (MUIB_LoginWindow | 0x0000000b) /* --G  CONST_STRPTR */
+#define MUIA_LoginWindow_UserPass_Disabled      (MUIB_LoginWindow | 0x0000000c) /* ---               */
+#define MUIA_LoginWindow_Method                 (MUIB_LoginWindow | 0x0000000d) /* I-G  CONST_STRPTR */
+#define MUIA_LoginWindow_Method_Status          (MUIB_LoginWindow | 0x0000000e) /* I--  ULONG        */
 #   define  LWA_METH_Input      0 /* default */
 #   define  LWA_METH_Disabled   1
 #   define  LWA_METH_None       2
-#define MUIA_LoginWindow_LocalLogin_Disabled    (MUIB_LoginWindow | 0x0000000f)
-#define MUIA_LoginWindow_Cancel_Disabled        (MUIB_LoginWindow | 0x00000010)
-#define MUIA_LoginWindow_Prompt                 (MUIB_LoginWindow | 0x00000011) /* [I] text above the inputs */
-#define MUIA_LoginWindow_SystemMode             (MUIB_LoginWindow | 0x00000012) /* [I] boot login: Shutdown/Reboot instead of Cancel */
+#define MUIA_LoginWindow_LocalLogin_Disabled    (MUIB_LoginWindow | 0x0000000f) /* I--  BOOL         */
+#define MUIA_LoginWindow_Cancel_Disabled        (MUIB_LoginWindow | 0x00000010) /* ISG  BOOL         */
+#define MUIA_LoginWindow_Prompt                 (MUIB_LoginWindow | 0x00000011) /* I--  CONST_STRPTR */
+#define MUIA_LoginWindow_SystemMode             (MUIB_LoginWindow | 0x00000012) /* I--  BOOL         */
 
 /*** Macros *****************************************************************/
 #define LoginWindowObject MUIOBJMACRO_START(MUIC_LoginWindow)
@@ -54,4 +52,4 @@
 #define LWRV_OK                                 LWA_RV_OK
 
 
-#endif /* ZUNE_PREFSWINDOW_H */
+#endif /* ZUNE_LOGINWINDOW_H */
