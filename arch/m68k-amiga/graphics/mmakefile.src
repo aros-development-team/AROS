@@ -21,8 +21,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM- test-graphics-amiga-m68k : test-graphics-loadviewinterrupts
 #MM- test-graphics-amiga-m68k-quick : test-graphics-loadviewinterrupts-quick
 
-CFILES  := bltclear blittercompat changeextspritea gfxlookup loadview movesprite rastportcompat rawblit setchiprev vbeampos
-AFILES  := attemptlocklayerrom blitterabi locklayerrom rastportabi unlocklayerrom waitblit
+CFILES  := bltclear changeextspritea disownblitter draw gfxlookup loadview movesprite ownblitter rawblit setchiprev vbeampos
+AFILES  := attemptlocklayerrom locklayerrom unlocklayerrom waitblit
 
 #MM kernel-graphics-amiga-m68k : kernel-hidd-includes kernel-graphics-includes includes-asm_h kernel-hidd-graphics-includes
 #MM kernel-graphics-amiga-m68k-linklib : kernel-amiga-m68k-amigavideo-includes
