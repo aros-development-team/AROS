@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -101,8 +101,8 @@ extern struct InputEvent *cxIHandler();
     if (nb->nb_Version != NB_VERSION)
         myerr = CBERR_VERSION;
 
-    /* No duplicates allowed? */
-    if (myerr == CBERR_OK && (nb->nb_Unique & NBU_UNIQUE))
+    /* Notification does not require rejecting duplicates. */
+    if (myerr == CBERR_OK && (nb->nb_Unique & (NBU_UNIQUE | NBU_NOTIFY)))
     {
         temp = (CxObj *)FindName(&GPB(CxBase)->cx_BrokerList, nb->nb_Name);
         
@@ -113,7 +113,8 @@ extern struct InputEvent *cxIHandler();
                 CheckStatus(temp, CXCMD_UNIQUE, CxBase);
             }
             
-            myerr = CBERR_DUP;
+            if (nb->nb_Unique & NBU_UNIQUE)
+                myerr = CBERR_DUP;
         }
     }
     
