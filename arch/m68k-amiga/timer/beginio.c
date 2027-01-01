@@ -131,15 +131,29 @@ AROS_LH1(void, BeginIO,
             {
                 case UNIT_WAITUNTIL:
                 {
-                    convertunits(TimerBase, &timereq->tr_time, UNIT_VBLANK);
-                    /* Firstly, check to see if request is for past */
-                    Disable();
-                    if(!cmp64(&TimerBase->tb_vb_count, &timereq->tr_time)) {
-                        Enable();
+                    /* The system time asked for becomes a deadline on the
+                     * uptime clock of the VBLANK list (it used to be
+                     * multiplied by the vblank rate and compared with the
+                     * vblanks since boot, so it was always in the past).
+                     * A time already past is replied at once. */
+                    struct timeval sys, now;
+
+                    GetSysTime(&sys);
+                    if (!cmp64(&timereq->tr_time, &sys) || equ64(&timereq->tr_time, &sys)) {
                         timereq->tr_time.tv_secs = timereq->tr_time.tv_micro = 0;
                         timereq->tr_node.io_Error = 0;
                         replyit = TRUE;
                     } else {
+                        if (timereq->tr_time.tv_micro < sys.tv_micro) {
+                            timereq->tr_time.tv_micro += 1000000;
+                            timereq->tr_time.tv_secs--;
+                        }
+                        timereq->tr_time.tv_secs -= sys.tv_secs;
+                        timereq->tr_time.tv_micro -= sys.tv_micro;
+                        convertunits(TimerBase, &timereq->tr_time, UNIT_VBLANK);
+                        Disable();
+                        vb_now(TimerBase, &now);
+                        addticks(TimerBase, &timereq->tr_time, &now);
                         timer_addToWaitList(TimerBase, UNIT_VBLANK, timereq);
                         Enable();
                         replyit = FALSE;
@@ -157,14 +171,19 @@ AROS_LH1(void, BeginIO,
                     replyit = FALSE;
                     break;
                 case UNIT_VBLANK:
+                {
+                    struct timeval now;
+
                     convertunits(TimerBase, &timereq->tr_time, UNIT_VBLANK);
-                    add64(&timereq->tr_time, &TimerBase->tb_vb_count);
                     Disable();
+                    vb_now(TimerBase, &now);
+                    addticks(TimerBase, &timereq->tr_time, &now);
                     timer_addToWaitList(TimerBase, UNIT_VBLANK, timereq);
                     Enable();
                     timereq->tr_node.io_Flags &= ~IOF_QUICK;
                     replyit = FALSE;
                     break;
+                }
                 case UNIT_ECLOCK:
                     Disable();
                     addmicro(TimerBase, &timereq->tr_time);
@@ -223,12 +242,9 @@ static void timer_addToWaitList(struct TimerBase *TimerBase, UWORD unit, struct 
     BOOL added = FALSE, first = TRUE;
     struct MinList *list = &TimerBase->tb_Lists[unit];
 
-    if (unit == UNIT_VBLANK) {
-        // always wait at least 1 full vblank
-        if (equ64(&iotr->tr_time, &TimerBase->tb_vb_count))
-            inc64(&iotr->tr_time);
-        inc64(&iotr->tr_time);
-    }
+    /* UNIT_VBLANK: tr_time is a deadline on the uptime clock; the VERTB
+     * interrupt checks it, so a request waits at least until the next
+     * refresh, as before (see lowlevel.c). */
 
     /* Requests normally arrive in deadline order. Avoid walking the whole
      * sorted list with interrupts disabled when the new request belongs at
