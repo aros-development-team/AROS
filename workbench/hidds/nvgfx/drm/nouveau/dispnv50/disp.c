@@ -87,8 +87,10 @@ bool nv50_disp_sv_release_enabled = false;
  * loses sync. Titan 2026-10-23: for such a commit, RM's vector restored and
  * the driver waiting, RM clears each phase in 7-17 ms and 640x480 <-> 1080p
  * works. Leaving RM's vector for every update (incl. display init) made the
- * init core update time out, so the hand-over is limited to timing changes
- * of a live head until that is understood.
+ * init core update time out, so the hand-over is limited to a head being
+ * turned on and to timing changes of a live head until that is understood.
+ * A head that no firmware lit has no pixel clock yet: without RM's work its
+ * first picture stays black.
  *
  * NOUVEAU_DISP_SV_RM=0 disables the hand-over. NOUVEAU_DISP_SV_GRACE=<ms>
  * applies the waiting release to every update and logs every supervisor
@@ -2451,8 +2453,9 @@ nv50_disp_atomic_commit_tail(struct drm_atomic_state *state)
 		mutex_lock(&disp->mutex);
 
 #if defined(__AROS__)
-	/* A live head changing timing, or an overlay window being turned on
-	   or off (window/head usage, bandwidth), needs RM's supervisor work. */
+	/* A head being turned on, a live head changing timing, or an overlay
+	   window being turned on or off (window/head usage, bandwidth), needs
+	   RM's supervisor work. */
 	if (nv50_disp_sv_release_enabled && nv50_disp_sv_rm_param && nv50_disp_fe_vector_rm) {
 		struct drm_plane_state *old_plane_state;
 		static int noted;
@@ -2483,9 +2486,10 @@ nv50_disp_atomic_commit_tail(struct drm_atomic_state *state)
 			const struct drm_display_mode *om = &old_crtc_state->adjusted_mode;
 			const struct drm_display_mode *nm = &new_crtc_state->adjusted_mode;
 
-			if (old_crtc_state->active && new_crtc_state->active &&
+			if (new_crtc_state->active &&
 			    drm_atomic_crtc_needs_modeset(new_crtc_state) &&
-			    (om->clock != nm->clock || om->htotal != nm->htotal ||
+			    (!old_crtc_state->active ||
+			     om->clock != nm->clock || om->htotal != nm->htotal ||
 			     om->vtotal != nm->vtotal)) {
 				nv50_disp_sv_defer = true;
 				break;
