@@ -14,6 +14,6 @@ FILES := firewalld
 # (db/services.d/), alongside the stack's own scripts.
 %copy_files_q mmake=workbench-network-stacks-arostcp-services-firewall-svccfg \
     files="firewall" src=services.d \
-    dst=$(AROS_SYSTEM)/Network/AROSTCP/db/services.d
+    dst=$(AROS_ENVARC)/AROSTCP/db/services.d
 
 %common

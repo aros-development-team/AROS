@@ -25,7 +25,7 @@ USER_CPPFLAGS := -D__BSD_VISIBLE=1
 # The service manager script (db/services.d/timesync) ...
 %copy_files_q mmake=workbench-network-common-timesync-svccfg \
     files="timesync" src=services.d \
-    dst=$(AROS_SYSTEM)/Network/AROSTCP/db/services.d
+    dst=$(AROS_ENVARC)/AROSTCP/db/services.d
 
 # ... and the default configuration, which ENV: picks up from ENVARC:.
 %copy_files_q mmake=workbench-network-common-timesync-envarc \
