@@ -1492,9 +1492,22 @@ void amdgpu_driver_postclose_kms(struct drm_device *dev,
 	struct amdgpu_bo *pd;
 	u32 pasid;
 	int handle;
+#if defined(__AROS__)
+	int idx;
+#endif
 
 	if (!fpriv)
 		return;
+
+#if defined(__AROS__)
+	/* drmClose() does not call the release file operation */
+	if (drm_dev_enter(dev, &idx)) {
+		fpriv->evf_mgr.fd_closing = true;
+		amdgpu_eviction_fence_destroy(&fpriv->evf_mgr);
+		amdgpu_userq_mgr_fini(&fpriv->userq_mgr);
+		drm_dev_exit(idx);
+	}
+#endif
 
 	pm_runtime_get_sync(dev->dev);
 
