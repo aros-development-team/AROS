@@ -319,9 +319,15 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
     {
         io = m->native;
         m->queued = FALSE;
-        m->submitter = NULL;
         if (m->kind != DEV_AUDIO || m->pending)
             m68k_ioreq_out(ctx, msg);
+        /* Paula can have released the program lock there. A close that was
+           already in Paula can then have freed the request and its message. */
+        if (m->native != io || m->m68k != addr)
+            return addr;
+        /* A late waiter can still write the submitter's request. */
+        if (!m->waiters)
+            m->submitter = NULL;
         if (m->kind != DEV_AUDIO && !m->refused && !input_handler_command(m))
         {
             /* GetMsg unlinked this reply. Tell a waiter, which must not
@@ -332,14 +338,14 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
                 if (m->kind != DEV_TIMER)
                     msg->mn_Node.ln_Type = NT_FREEMSG;
             }
-            else if (m->native == io && m->m68k == addr)
+            else
                 io_slot_done(ctx, m);
             return addr;
         }
     }
     ctx->mem[addr + IO_MSGTYPE] = msg->mn_Node.ln_Type;
     msg->mn_Node.ln_Type = NT_FREEMSG;
-    if (io && m->native == io && m->m68k == addr)
+    if (io)
         io_slot_done(ctx, m);
     return addr;
 }
@@ -1067,7 +1073,8 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
             if (!m->native->io_Message.mn_ReplyPort)
                 return NULL;
             m->queued = FALSE;
-            m->submitter = NULL;
+            /* A quick command sets no submitter of its own. */
+            m->submitter = m->waiters ? FindTask(NULL) : NULL;
             m->result_pending = FALSE;
             io_slot_done(ctx, m);
             return m;
@@ -1116,7 +1123,7 @@ static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
         m->audio_owner = owner;
         m->native->io_Device = owner->native->io_Device;
         m->queued = FALSE;
-        m->submitter = NULL;
+        m->submitter = m->waiters ? FindTask(NULL) : NULL;
         m->result_pending = FALSE;
         io_slot_done(ctx, m);
         return m;
@@ -1304,11 +1311,12 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
     if (io->io_Flags & IOF_QUICK)
     {
         m->queued = FALSE;
-        m->submitter = NULL;
         m68k_ioreq_out(ctx, io);
         if (m->native == io && m->m68k == addr)
         {
             io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+            if (!m->waiters)
+                m->submitter = NULL;
             io_slot_done(ctx, m);
         }
     }
@@ -1462,7 +1470,8 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
     if (m->native->io_Flags & IOF_QUICK)
     {
         m->queued = FALSE;
-        m->submitter = NULL;
+        if (!m->waiters)
+            m->submitter = NULL;
         m68k_ioreq_out(ctx, m->native);
         if (m->kind != DEV_TIMER)
             m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
@@ -2376,9 +2385,15 @@ void m68k_devices_task_end(struct M68KEmuContext *ctx, struct Task *task,
         struct IORequest *io = m->native;
         ULONG addr = m->m68k;
         if (!io_drain_bounded(ctx, m, task, proc_port, TRUE, NULL) &&
-            hold && m->native == io && m->m68k == addr)
-            m->departed = task;
+            m->native == io && m->m68k == addr)
+            io_task_end_tag(m, task, hold);
     }
+    /* Only a child takes a hold, and m68k_devices_take_hold() clears its
+       address then. Another task must not leave its address behind: a later
+       child can have the same one. A peer can have taken a reply meanwhile. */
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS && !hold; i++)
+        if (ctx->ioreqs[i].submitter == task)
+            ctx->ioreqs[i].submitter = NULL;
 }
 
 /* Collect the slots this departing child left outstanding and clear its
@@ -2402,9 +2417,9 @@ BOOL m68k_devices_take_hold(struct M68KEmuContext *ctx, struct Task *task,
             slots[i / 32] |= 1UL << (i & 31);
             if (m->departed == task)
                 m->departed = NULL;
-            if (m->submitter == task)
-                m->submitter = NULL;
         }
+        if (m->submitter == task)
+            m->submitter = NULL;
     }
     return slots[0] != 0 || slots[1] != 0;
 }
@@ -3449,10 +3464,13 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL 
 }
 
 /* The first collector clears waiting. The last caller releases the
-   child's storage unless a new command already uses the same slot. */
+   child's storage unless a new command already uses the same slot. Until
+   then the submitter stays set, so that its exit still takes the hold. */
 static void io_waiter_done(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG addr)
 {
     m->waiters--;
+    if (!m->waiters && !m->queued)
+        m->submitter = NULL;
     if (!m->waiters && m->m68k == addr && !m->waiting && !m->queued && !m->pending &&
         !m->lost_process_port)
         io_slot_done(ctx, m);
@@ -3483,7 +3501,6 @@ static BYTE io_do_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG a
         {
             io_own_port_done(m);
             m->queued = FALSE;
-            m->submitter = NULL;
             if (m68k_task_removed(ctx))
             {
                 m->result_pending = !m->audio_owner && m->pending;
@@ -3522,7 +3539,6 @@ static BYTE io_do_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG a
             /* A quick command is out of the device too. */
             io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         m->queued = FALSE;
-        m->submitter = NULL;
         if (m68k_task_removed(ctx))
         {
             /* Only a timer request is marked pending here, unless it
@@ -3552,6 +3568,7 @@ IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
     if (!m)
         return (IPTR)(LONG)IOERR_NOCMD;
     m->waiters++;
+    m->submitter = FindTask(NULL);
     err = io_do_bound(ctx, m, addr);
     io_waiter_done(ctx, m, addr);
     return (IPTR)(LONG)err;
@@ -3643,7 +3660,6 @@ static BYTE io_wait_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG
         BYTE err = WaitIO(m->native);
         m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         m->queued = FALSE;
-        m->submitter = NULL;
         m68k_ioreq_out(ctx, m->native);
         return err;
     }
@@ -3663,7 +3679,6 @@ static BYTE io_wait_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG
     {
         BOOL stopped = m68k_task_removed(ctx);
         m->queued = FALSE;
-        m->submitter = NULL;
         if (stopped)
         {
             /* Collection has happened, even though the stopped task skips

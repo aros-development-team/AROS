@@ -2486,7 +2486,14 @@ the Process port is lost in between, the waiter leaves the reply there.
 
 The first collector clears `waiting`. The separate count `waiters` keeps
 the slot, native request and child storage in place until the last
-`WaitIO()` or `DoIO()` caller leaves. The program can still send the same
+`WaitIO()` or `DoIO()` caller leaves. `submitter` stays set as long,
+also on `audio.device`, so a child that has taken its own result still
+takes the hold when it exits. The last caller clears it, see the limitations.
+At the end of a task no slot keeps its address. A child leaves only a hold:
+`departed` has the address from `m68k_devices_task_end()` until
+`m68k_devices_take_hold()`, which clears it and `submitter`. A task that takes
+no hold, such as one made with `AddTask()`, leaves nothing.
+The program can still send the same
 request again at that address, but not with another reply port: the late
 waiter still uses the first one, and the program could delete it. A waiter that finds a different program
 address returns `IOERR_NOCMD` without collecting the other request.
@@ -2688,7 +2695,11 @@ finishes, and submissions on it check the waiting and draining marks. An
 already-dequeued native reply can be returned by a collector while
 Paula work is still in progress. The program lock arbitrates between a
 program's `GetMsg()` and the `WaitIO()` of a single waiter removing the same
-reply, not between two waiters on an audio request.
+reply, not between two waiters on an audio request. It does not do so either
+for the reply of an `ADCMD_ALLOCATE` or `ADCMD_FREE`: Paula can release the
+lock during the copy-out, before the collector has marked the reply free.
+Another task's `WaitIO()`, or a `CloseDevice()` that was already waiting in
+Paula, can then remove the node a second time, which can damage memory.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
 native collectors. Waiting for deferred native I/O can
@@ -3550,6 +3561,12 @@ Further limitations visible in the code:
   it. Selected voices restart from their registers only if all four channels
   can be allocated together. If that allocation is refused, the channel
   stays silent with its bit set in `DMACONR`, as after a refused first start.
+- A child can lose the hold on its `audio.device` request while a quick
+  `ADCMD_ALLOCATE` or `ADCMD_FREE` of the child, or its `GetMsg()` for the
+  reply of one, is in the audio code with the program lock released. If the
+  last earlier waiter leaves then and another task begins to wait in the same
+  release, the child's exit takes no hold. That task writes into the child's
+  freed storage when it collects.
 - When two tasks wait at the same time in `WaitIO()` or `DoIO()` for the same
   request, opened or copied, `timer.device` refuses the second waiter. On
   `audio.device` both can collect the reply. The second then removes a node

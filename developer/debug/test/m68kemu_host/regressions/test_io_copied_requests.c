@@ -415,7 +415,17 @@ static void m68k_exec_detach(const struct M68KEmuContext *ctx, const struct Task
 /* No running CPU: a timer wait takes the native path. */
 static BOOL m68k_wait_timer(const struct M68KEmuContext *ctx, const struct M68KIoMap *m) { return FALSE; }
 static void m68k_paula_attach(const struct M68KEmuContext *ctx, const struct IORequest *io) { abort(); }
-static BOOL m68k_paula_holder(const struct M68KEmuContext *ctx, const struct IORequest *io) { return FALSE; }
+/* Paula can release the program lock while it looks for the holder. */
+static void (*paula_hook)(void);
+static BOOL m68k_paula_holder(const struct M68KEmuContext *ctx, const struct IORequest *io)
+{
+    void (*hook)(void) = paula_hook;
+
+    paula_hook = NULL;
+    if (hook)
+        hook();
+    return FALSE;
+}
 static void m68k_paula_free(const struct M68KEmuContext *ctx) {}
 static void AddTime(const struct timeval *d, const struct timeval *s) {}
 static void SubTime(const struct timeval *d, const struct timeval *s) {}
@@ -837,7 +847,7 @@ static void BeginIO(struct IORequest *io)
     }
     else if (dev == KEYBOARD && io->io_Command != KBD_READMATRIX)
         io->io_Error = IOERR_NOCMD;
-    else
+    else if (dev != AUDIO)
         ((struct IOStdReq *)io)->io_Actual = io->io_Command == read_command(dev) ? device_actual[dev] : 0;
     if (!(io->io_Flags & IOF_QUICK))
         ReplyMsg(&io->io_Message);
@@ -3880,6 +3890,323 @@ enum late_action { PRESSURE, CLOSE_LATE, RESEND_GETMSG, RESEND_PORT, REARM };
 static enum late_action late_action;
 static struct Task newer_task;
 
+enum { TAKES_MESSAGE, COLLECTS_FIRST, SENDS_QUICK, REFUSED_QUICK, LEAVES_DOIO, CHILD_CASES };
+enum { HELD, UNHELD, LOST_PORT };
+static unsigned child_case, leave_end;
+static struct Task child_task;
+static struct M68KChild exit_child;
+static BOOL exit_held;
+static UBYTE reused_frame[STD_SIZE];
+
+/* As in the child's exit. Without a hold its stack goes back to the heap,
+   where the next owner of the block writes its own data. */
+static void child_exits(void)
+{
+    struct M68KHoldWaiter leaving = { NULL, &child_task };
+    ULONG slots[2];
+
+    current_task = &child_task;
+    peer_ctx->hold_exiting = &leaving;
+    m68k_devices_task_end(peer_ctx, &child_task, NULL);
+    exit_held = m68k_devices_take_hold(peer_ctx, &child_task, slots);
+    peer_ctx->hold_exiting = NULL;
+    if (exit_held)
+    {
+        exit_child.slot = (ULONG)(io_find(peer_ctx, taken_addr) - peer_ctx->ioreqs);
+        CHECK(slots[0] == 1UL << exit_child.slot && !slots[1], "the child holds only its own request");
+        peer_ctx->held_children = &exit_child;
+    }
+    else if (leave_end == HELD)
+    {
+        memset(memory + taken_addr, 0xa5, STD_SIZE);
+        memcpy(reused_frame, memory + taken_addr, STD_SIZE);
+    }
+    current_task = &task;
+}
+
+/* The task in WaitIO() sleeps while the child takes the result and ends. */
+static void child_finishes(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    delay_hook = NULL;
+    current_task = &child_task;
+    lock_held = TRUE;
+    complete(m->native, 0);
+    if (child_case == TAKES_MESSAGE)
+    {
+        struct Message *reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+        CHECK(reply && m68k_ioreq_getmsg(peer_ctx, reply) == taken_addr, "the child takes its reply");
+    }
+    else
+        CHECK(!wait_io(peer_ctx, peer_cpu, taken_addr), "the child collects its own request");
+    if (child_case == SENDS_QUICK || child_case == REFUSED_QUICK)
+    {
+        const unsigned before = begins;
+
+        command(peer_ctx, taken_addr, child_case == SENDS_QUICK ? CMD_CLEAR : NSCMD_DEVICEQUERY);
+        memory[taken_addr + IO_FLAGS] = IOF_QUICK;
+        peer_cpu->a[1] = taken_addr;
+        dev_BeginIO(peer_ctx, peer_cpu);
+        CHECK(!m->queued && m->waiters && begins == before + (child_case == SENDS_QUICK) &&
+              m->refused == (child_case == REFUSED_QUICK), "the child's quick request gets through");
+    }
+    if (leave_end != HELD)
+    {
+        /* This one was made with AddTask(). A child gets its address later. */
+        m->lost_process_port = leave_end == LOST_PORT;
+        m68k_devices_task_end(peer_ctx, &child_task, NULL);
+        CHECK(!m->submitter, "a task that takes no hold leaves no address behind");
+    }
+    child_exits();
+    lock_held = FALSE;
+}
+
+/* The other task enters WaitIO() during the child's DoIO() and is still
+   there when the DoIO() returns. One stack cannot interleave the two
+   calls, so the fixture counts the waiter and later runs its copy-out. */
+static void late_wait_begins(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    m->waiters++;
+    complete(m->native, 0);
+}
+
+static void test_child_leaves_waiter(BOOL audio, ULONG addr, unsigned how, unsigned end)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, child_cpu = { 0 };
+    const ULONG size = audio ? IOA_SIZE : STD_SIZE;
+
+    reset(&ctx, &cpu);
+    child_case = how;
+    leave_end = end;
+    exit_child.released = exit_held = FALSE;
+    CHECK(!open_device(&ctx, &cpu, audio ? AUDIO : CONSOLE, REQ, audio ? 0 : (ULONG)-1, PORT),
+          "open for a child's read");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, size);
+    copy_request(&ctx, COPY, REQ, size);
+    peer_ctx = &ctx;
+    peer_cpu = &child_cpu;
+    taken_addr = addr;
+    reads_wait = TRUE;
+    command(&ctx, addr, CMD_READ);
+    current_task = &child_task;
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    if (how == LEAVES_DOIO)
+    {
+        wait_hook = late_wait_begins;
+        CHECK(!do_io(&ctx, &child_cpu, addr) && !wait_hook, "the child's DoIO returns first");
+        child_exits();
+        struct M68KIoMap *m = io_find(&ctx, addr);
+        if (!audio)
+            m68k_ioreq_out(&ctx, m->native);
+        io_waiter_done(&ctx, m, addr);
+    }
+    else
+    {
+        send_io(&ctx, &child_cpu, addr);
+        current_task = &task;
+        delay_hook = child_finishes;
+        CHECK(!wait_io(&ctx, &cpu, addr) || how == REFUSED_QUICK, "the late waiter returns");
+        CHECK(!delay_hook, "the child ran during the wait");
+    }
+    if (end == HELD)
+    {
+        CHECK(exit_held || !memcmp(reused_frame, memory + addr, STD_SIZE),
+              "a late waiter does not write into the freed stack of a child");
+        CHECK(exit_held && exit_child.released, "the child's stack stays until the last waiter leaves");
+    }
+    else
+        CHECK(!exit_held, "a child is not held for the request of an earlier task");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(m && !m->waiters && !m->submitter && !m->queued && !bad_unlinks, "the request is idle again");
+    ctx.held_children = NULL;
+    /* Only the fixture knows that the port is still there. */
+    if (m)
+        m->lost_process_port = FALSE;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a child's exit leaves nothing behind");
+}
+
+/* A peer enters WaitIO() while the lock is free. As above, the fixture only
+   counts it and later runs the end of its call. */
+static void peer_begins_wait(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    m->waiters++;
+    m->waiting = TRUE;
+}
+
+static void test_wait_during_exit_drain(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, child_cpu = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open for a wait during the drain");
+    peer_ctx = &ctx;
+    taken_addr = REQ;
+    leave_end = UNHELD;
+    reads_wait = TRUE;
+    command(&ctx, REQ, CMD_READ);
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    current_task = &child_task;
+    send_io(&ctx, &child_cpu, REQ);
+    obtain_hook = peer_begins_wait;
+    m68k_devices_task_end(&ctx, &child_task, NULL);
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    CHECK(!obtain_hook && m->waiters == 1 && m->queued, "the drain leaves the reply to the peer");
+    CHECK(!m->submitter && !m->departed, "a task without a hold leaves no address after the drain");
+    child_exits();
+    CHECK(!exit_held, "a later child is not held for the drained request");
+    port->mp_SigTask = &task;
+    CHECK(wait_io(&ctx, &cpu, REQ) == IOERR_ABORTED, "the reply is still there");
+    io_waiter_done(&ctx, m, REQ);
+    ctx.held_children = NULL;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a wait during the drain leaves nothing behind");
+}
+
+static void test_wait_during_paula(BOOL with_getmsg, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, child_cpu = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, AUDIO, REQ, 0, PORT), "open for a wait during a Paula call");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, IOA_SIZE);
+    copy_request(&ctx, COPY, REQ, IOA_SIZE);
+    peer_ctx = &ctx;
+    taken_addr = addr;
+    leave_end = HELD;
+    exit_child.released = FALSE;
+    command(&ctx, addr, ADCMD_FREE);
+    current_task = &child_task;
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    if (with_getmsg)
+    {
+        send_io(&ctx, &child_cpu, addr);
+        struct Message *reply = GetMsg(port);
+        paula_hook = peer_begins_wait;
+        CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == addr, "the child takes its audio reply");
+    }
+    else
+    {
+        memory[addr + IO_FLAGS] = IOF_QUICK;
+        child_cpu.a[1] = addr;
+        paula_hook = peer_begins_wait;
+        dev_BeginIO(&ctx, &child_cpu);
+    }
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(!paula_hook && m->waiters == 1 && !m->queued, "the peer came in during the Paula call");
+    child_exits();
+    CHECK(exit_held && !exit_child.released, "the peer keeps the child's audio request");
+    m->waiting = FALSE;
+    io_waiter_done(&ctx, m, addr);
+    CHECK(!m->submitter && (!exit_held || exit_child.released), "the peer releases the storage");
+    ctx.held_children = NULL;
+    port->mp_SigTask = &task;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a wait during a Paula call leaves nothing behind");
+}
+
+/* A peer's GetMsg() takes the reply while the exit drain is in Paula, and
+   then releases the lock there itself. One stack cannot interleave the two,
+   so this leaves the state of that moment and the test finishes the call. */
+static struct Message *taken_reply;
+static void getmsg_begins(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    CHECK(m->draining, "the exit drains the request");
+    taken_reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+    m->queued = FALSE;
+}
+
+static void test_getmsg_during_exit_drain(BOOL child, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, sender = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, AUDIO, REQ, 0, PORT), "open for GetMsg during the exit drain");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, IOA_SIZE);
+    copy_request(&ctx, COPY, REQ, IOA_SIZE);
+    peer_ctx = &ctx;
+    taken_addr = addr;
+    leave_end = UNHELD;
+    taken_reply = NULL;
+    command(&ctx, addr, ADCMD_FREE);
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    current_task = &child_task;
+    send_io(&ctx, &sender, addr);
+    paula_hook = getmsg_begins;
+    if (child)
+        child_exits();
+    else
+        m68k_devices_task_end(&ctx, &child_task, NULL);
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(!paula_hook && taken_reply && !m->queued, "the peer took the reply during the drain");
+    CHECK(!m->submitter && !m->departed, "the ended task leaves no address on the request");
+    current_task = &task;
+    peer_begins_wait();
+    CHECK(taken_reply && m68k_ioreq_getmsg(&ctx, taken_reply) == addr, "the peer's GetMsg returns");
+    child_exits();
+    CHECK(!exit_held, "a later child is not held for the request of the ended task");
+    m->waiting = FALSE;
+    io_waiter_done(&ctx, m, addr);
+    ctx.held_children = NULL;
+    port->mp_SigTask = &task;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "GetMsg during the exit drain leaves nothing behind");
+}
+
+/* The end of a close that was already in Paula, and then another open. The
+   close would remove the reply a second time, which is a stated limit, so
+   the fixture marks the reply free first. */
+static void close_ends_during_paula(void)
+{
+    struct Cpu cpu = { 0 };
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    CHECK(audio_close_finish(peer_ctx, m, FALSE) && !io_find(peer_ctx, taken_addr), "the close frees the request");
+    memory[taken_addr + IO_MSGTYPE] = 0x5a;
+    CHECK(!open_device(peer_ctx, &cpu, AUDIO, REQ2, 0, PORT) && io_find(peer_ctx, REQ2) == m,
+          "another open takes the slot");
+    m->submitter = &child_task;
+}
+
+static void test_close_during_getmsg(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, AUDIO, REQ, 0, PORT), "open for a close during GetMsg");
+    peer_ctx = &ctx;
+    taken_addr = REQ;
+    command(&ctx, REQ, ADCMD_FREE);
+    send_io(&ctx, &cpu, REQ);
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    struct Message *reply = GetMsg(shadow_lookup(&ctx, PORT));
+    m->draining = TRUE;
+    paula_hook = close_ends_during_paula;
+    CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == REQ && !paula_hook, "GetMsg returns the program's request");
+    CHECK(memory[REQ + IO_MSGTYPE] == 0x5a, "GetMsg leaves the freed request alone");
+    CHECK(m->submitter == &child_task, "GetMsg leaves the new open alone");
+    m->submitter = NULL;
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "a close during GetMsg leaves nothing behind");
+}
+
 static void resend_during_close(void)
 {
     const unsigned before = begins;
@@ -5063,6 +5390,23 @@ int main(void)
     test_peer_takes_awaited_reply();
     test_two_waiters();
     test_late_waiter();
+    for (unsigned how = 0; how < CHILD_CASES; how++)
+        for (unsigned audio = 0; audio < 2; audio++)
+        {
+            test_child_leaves_waiter(audio, REQ, how, HELD);
+            test_child_leaves_waiter(audio, COPY, how, HELD);
+        }
+    test_child_leaves_waiter(FALSE, COPY, COLLECTS_FIRST, UNHELD);
+    test_child_leaves_waiter(FALSE, COPY, COLLECTS_FIRST, LOST_PORT);
+    test_wait_during_exit_drain();
+    test_close_during_getmsg();
+    for (unsigned with_getmsg = 0; with_getmsg < 2; with_getmsg++)
+    {
+        test_wait_during_paula(with_getmsg, REQ);
+        test_wait_during_paula(with_getmsg, COPY);
+        test_getmsg_during_exit_drain(with_getmsg, REQ);
+        test_getmsg_during_exit_drain(with_getmsg, COPY);
+    }
     for (unsigned synchronous = 0; synchronous < 2; synchronous++)
     {
         test_waiter_lifetime(synchronous, PRESSURE, COPY, FALSE);

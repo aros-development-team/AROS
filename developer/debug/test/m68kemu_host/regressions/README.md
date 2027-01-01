@@ -2351,6 +2351,18 @@ port detach, child storage, close during the wait, a resend collected
 by `GetMsg()`, a resend with another reply port, a private port armed for
 a newer call and refusal to wait for or collect a different program
 address.
+A child takes the result of its own request and exits while another task
+is still in `WaitIO()` on it. Its stack must stay until that task leaves,
+also after the child has sent another quick command and on `audio.device`.
+If a close that was already in Paula frees an audio request while
+`GetMsg()` takes its reply, `GetMsg()` must not touch it again.
+If a task that takes no hold ends instead, a later child at the same
+address must not be held for that request, also when a peer begins to
+wait while the exit drains it. A peer that begins to wait while Paula has
+the lock released, in a quick `BeginIO()` or in `GetMsg()`, must keep the
+child's storage too, if no earlier waiter leaves in the same release.
+If a peer's `GetMsg()` takes the reply while the exit drain is in Paula, the
+ended task must leave no address behind either.
 
 A child Process also ends while another task is inside `WaitIO()` for a
 request that replies to the child's port. If the child collected the reply
