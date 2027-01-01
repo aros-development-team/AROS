@@ -864,8 +864,8 @@ static BOOL HandleProject
                                 running = FALSE;
 
                                 UnLock(deftool_lock);
-                                UnLock(deftool_parent);
                             }
+                            UnLock(deftool_parent);
                             CurrentDir(old_parent);
                         }
                     }
