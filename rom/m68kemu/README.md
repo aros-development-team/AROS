@@ -247,17 +247,18 @@ A copy of an open non-audio request gets its own native request when
 `io_Device` and `io_Unit` match an open in the same program.
 
 For `clipboard.device`, use a 52-byte `IOClipReq` and set `mn_Length` to
-52. If 52 bytes fit in program memory, a length of at least 52 enables
+52. If 52 bytes fit in program memory, a zero length or one of at least 52 enables
 `io_ClipID` at byte 48. Keep the returned ID and
 offset between `CMD_WRITE` calls and finish with `CMD_UPDATE`. Reset both
 fields to zero before a new transaction. Repeat `CMD_READ` until
 `io_Actual` is zero.
 
-For a shorter or unset length or when 52 bytes do not fit, the ID stays in
+For a nonzero length below 52 or when 52 bytes do not fit, the ID stays in
 the native request. Use the same request through update or the final
 read and reset the offset for the next transaction. Both current-ID
 queries return `IOERR_BADLENGTH` locally. Never declare more bytes than
-the request has: the bridge writes the ID into them.
+the request has: the bridge writes the ID into them. Set the actual
+length on a short request to protect the following four bytes.
 
 The bridge sets `io_Error` to `IOERR_NOCMD` for
 [unsupported commands](INTERNALS.md#known-bugs-and-limitations)

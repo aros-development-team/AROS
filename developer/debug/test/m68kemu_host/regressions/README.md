@@ -2276,7 +2276,8 @@ Other cases cover stale reads and writes, a wrong update ID, a failed
 write, a read that skips bytes with null data, a result saved at task
 exit and an unread reply collected on close.
 
-The full conversation uses a 52-byte request with the length set to 52.
+The full conversation runs twice with a 52-byte request, once with the
+length set to 52 and once with it unset, including the copied read.
 Both current-ID queries overwrite `io_ClipID` with the
 unit's write ID. The program resets it to zero before starting a write.
 With no transaction open, reusing the current nonzero ID for `CMD_WRITE`
@@ -2284,14 +2285,15 @@ or `CMD_UPDATE` makes the native device release a lock it does not hold.
 The model tracks the task that owns the unit lock and its nesting depth.
 Closing the device during a write leaves the lock held.
 
-A 48-byte request, with its length declared or left unset, precedes a
-live heap block. The fixture checks
-the private ID across writes, updates and reads through the zero-byte
+A 48-byte request with a nonzero short length precedes a live heap
+block. The fixture checks the private ID across writes, updates and reads through the zero-byte
 read, including a new write after both current-ID queries were refused
 with `IOERR_BADLENGTH`. It compares the next block's header and contents,
 checks partial declarations and the end of program memory, and verifies
-that refused queries never reach the device. A full request without a
-length gets the same treatment until it declares one. A copy with an open write
+that refused queries never reach the device. An unset length still
+requires room for all 52 bytes in program memory. A full allocation with
+a short declaration keeps the ID private until the length is corrected.
+A copy with an open write
 survives slot pressure and commits. A short request built where a full
 one was starts with ID zero. Refusing `CBD_CHANGEHOOK`
 and `CBD_POST` leaves the offset and ID alone.

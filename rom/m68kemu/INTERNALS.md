@@ -2178,11 +2178,11 @@ refusal leaves the count alone and posts a reply unless the call is quick.
 For `clipboard.device`, the open and each copy use a native `IOClipReq`.
 The bridge transfers `io_Offset` at byte 44 in both directions. For the
 signed `io_ClipID` at byte 48, it checks each request's own `mn_Length`
-(big-endian word at byte 18). If the length is at least 52 and the first
-52 bytes fit in program memory, `io_prepare()` reads the ID and
+(big-endian word at byte 18). If the length is zero or at least 52
+and the first 52 bytes fit in program memory, `io_prepare()` reads the ID and
 `m68k_ioreq_out()` writes it back.
 
-For a shorter or unset (zero) length or when the first 52 bytes do not
+For a nonzero length below 52 or when the first 52 bytes do not
 fit, the bridge never accesses the ID in program memory. The native twin
 starts with ID zero and keeps the device's ID across commands
 (`private_clip`). An ID left by a full request at the same address does
@@ -2680,8 +2680,8 @@ Only devices in `known_devices[]` open: `timer.device`, `audio.device`,
 `trackdisk.device`, `clipboard.device`. `OpenDevice()` requires a 32-byte
 request header in program memory. A clipboard copy needs room for a
 48-byte `IOStdReq`. It shares the unit with the open. It can exchange IDs
-with the program only if 52 bytes fit and its own `mn_Length` is at
-least 52. Otherwise the ID stays in that copy's native request.
+with the program only if 52 bytes fit and its own `mn_Length` is zero or
+at least 52. Otherwise the ID stays in that copy's native request.
 With a valid header, an unsupported name
 fails with `IOERR_OPENFAIL` and the log message "`<device>` is not supported
 for 68k programs yet".
@@ -3358,13 +3358,10 @@ Messages the code prints mark the first group.
 Further limitations visible in the code:
 
 - Program memory bounds cannot identify allocation boundaries. If a
-  clipboard request declares 52 bytes or more in `mn_Length` and its
-  allocation is smaller, the bridge reads the next four bytes as an ID
-  and overwrites them on completion.
-- A full `IOClipReq` with `mn_Length` unset is served as a short one: its
-  `io_ClipID` is neither read nor written, the two current-ID queries
-  return `IOERR_BADLENGTH` and a copy cannot continue its transaction.
-  Nothing tells such a request from a 48-byte one that ends there.
+  clipboard request has `mn_Length` zero or at least 52 and the first
+  52 bytes fit in program memory, the bridge reads and writes the ID
+  even if the allocation ends at byte 48. A 48-byte request must set
+  its length to protect the next four bytes.
 - A private ID belongs to one native twin. Resetting the offset cannot
   cancel an unfinished transaction. If a program abandons a short read,
   writes with a stale read ID fail, unless the device's current write ID

@@ -1428,7 +1428,7 @@ static BOOL clip_result(const struct M68KEmuContext *ctx, ULONG addr, ULONG coun
            m68k_read32(ctx, addr + IO_OFFSET) == offset && m68k_read32(ctx, addr + CLIP_ID) == (ULONG)id;
 }
 
-static void test_clipboard(void)
+static void test_clipboard(UWORD length)
 {
     struct M68KEmuContext ctx;
     struct Cpu cpu;
@@ -1437,7 +1437,7 @@ static void test_clipboard(void)
     reset(&ctx, &cpu);
     /* Build a full request by hand. */
     memset(memory + REQ, 0, CLIP_SIZE);
-    m68k_write16(&ctx, REQ + MSG_LENGTH, CLIP_SIZE);
+    m68k_write16(&ctx, REQ + MSG_LENGTH, length);
     CHECK(!open_device(&ctx, &cpu, CLIPBOARD, REQ, 0, PORT), "open clipboard for direct writes");
     struct MsgPort *port = shadow_lookup(&ctx, PORT);
     memcpy(memory + POOL, "one two", 7);
@@ -1518,6 +1518,8 @@ static void test_clipboard(void)
     m68k_write32(&ctx, COPY + IO_DATA, POOL + 4);
     memset(memory + POOL + 4, 0, 3);
     send_io(&ctx, &cpu, COPY);
+    CHECK(io_find(&ctx, COPY) && !io_find(&ctx, COPY)->private_clip &&
+          clipboard.input_id == read_id + 1, "the copy takes its read ID from program memory");
     struct MsgPort *second = shadow_lookup(&ctx, PORT2);
     struct Message *reply = second ? GetMsg(second) : NULL;
     CHECK(reply && reply->mn_Length == sizeof(struct IOClipReq) &&
@@ -1735,9 +1737,8 @@ static void test_short_clipboard(UWORD length)
     finish(&ctx, "short request released");
 }
 
-/* Without a length nothing tells a full request from a short one that
-   ends where the next allocation starts. */
-static void test_unset_clipboard(BOOL full)
+/* A short declaration protects the following bytes even in a full allocation. */
+static void test_short_declaration(BOOL full)
 {
     struct M68KEmuContext ctx;
     struct Cpu cpu;
@@ -1745,7 +1746,8 @@ static void test_unset_clipboard(BOOL full)
     const ULONG req = M68KEmu_HeapAlloc(&ctx, full ? CLIP_SIZE : STD_SIZE, MEMF_PUBLIC);
     M68KEmu_HeapAlloc(&ctx, 16, MEMF_PUBLIC);
     m68k_write32(&ctx, req + CLIP_ID, 0xa5a5a5a5);
-    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, req, 0, PORT), "open without a declared length");
+    m68k_write16(&ctx, req + MSG_LENGTH, STD_SIZE);
+    CHECK(!open_device(&ctx, &cpu, CLIPBOARD, req, 0, PORT), "open with a short declaration");
     command(&ctx, req, CMD_WRITE);
     m68k_write32(&ctx, req + IO_DATA, POOL);
     m68k_write32(&ctx, req + IO_LENGTH, 1);
@@ -1765,7 +1767,7 @@ static void test_unset_clipboard(BOOL full)
               "the same request gets the ID once it declares its length");
     }
     close_device(&ctx, &cpu, req);
-    finish(&ctx, "request without a length released");
+    finish(&ctx, "request with a short declaration released");
 }
 
 static void test_short_abandoned_read(void)
@@ -1907,8 +1909,13 @@ static void test_clipboard_bounds(void)
     unsigned before = begins;
     CHECK(do_io(&ctx, &cpu, end) == IOERR_BADLENGTH && begins == before,
           "a full declaration cannot extend a copy beyond program memory");
-    close_device(&ctx, &cpu, REQ);
     m68k_write16(&ctx, end + MSG_LENGTH, 0);
+    command(&ctx, end, CBD_CURRENTREADID);
+    CHECK(do_io(&ctx, &cpu, end) == IOERR_BADLENGTH && begins == before &&
+          io_find(&ctx, end) && io_find(&ctx, end)->private_clip,
+          "an unset length cannot extend a copy beyond program memory");
+    close_device(&ctx, &cpu, REQ);
+    command(&ctx, end, CBD_CURRENTWRITEID);
     CHECK(!open_device(&ctx, &cpu, CLIPBOARD, end, 0, PORT) &&
           do_io(&ctx, &cpu, end) == IOERR_BADLENGTH && begins == before,
           "an unset length cannot extend an open beyond program memory");
@@ -4165,16 +4172,17 @@ int main(void)
     test_refused_copies();
     test_device_queries();
     test_data_spans();
-    test_clipboard();
+    test_clipboard(CLIP_SIZE);
+    test_clipboard(0);
     test_clipboard_errors();
     test_clipboard_openers(WITH_DOIO);
     test_clipboard_openers(WITH_SENDIO);
     test_clipboard_openers(WITH_BEGINIO);
     test_clipboard_stopped();
     test_short_clipboard(STD_SIZE);
-    test_short_clipboard(0);
-    test_unset_clipboard(FALSE);
-    test_unset_clipboard(TRUE);
+    test_short_clipboard(CLIP_SIZE - 1);
+    test_short_declaration(FALSE);
+    test_short_declaration(TRUE);
     test_short_abandoned_read();
     test_short_copy_eviction();
     test_short_address_reuse();

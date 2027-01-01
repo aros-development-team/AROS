@@ -148,11 +148,12 @@ static BOOL io_takes_time(const struct M68KIoMap *m)
             (m->native->io_Command == IND_SETTHRESH || m->native->io_Command == IND_SETPERIOD));
 }
 
-/* Only the declared length tells an IOClipReq from a plain IOStdReq. An
-   unset one says nothing about the four bytes after the standard fields. */
+/* A cleared IOClipReq need not have a declared length. */
 static BOOL clip_id_fits(struct M68KEmuContext *ctx, ULONG addr)
 {
-    return m68k_read16(ctx, addr + IO_MSGLENGTH) >= IO_CLIPID + 4 && m68k_in_mem(ctx, addr, IO_CLIPID + 4);
+    UWORD length = m68k_read16(ctx, addr + IO_MSGLENGTH);
+
+    return (!length || length >= IO_CLIPID + 4) && m68k_in_mem(ctx, addr, IO_CLIPID + 4);
 }
 
 static BOOL io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
