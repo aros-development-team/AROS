@@ -2475,7 +2475,8 @@ For asynchronous replies, `WaitIO` checks completion with the guest lock
 released, obtains the lock and calls native `WaitIO` to remove the
 completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
 under the same lock and marks a reply that it takes from under a waiter as
-free, so a waiter returns the result without removing the node again. A
+free, so a waiter returns the result without removing the node again. It does
+so for a `draining` request too, because a waiter can still come in then. A
 waiter marks the reply that it collects in the same way for a second waiter,
 except on `audio.device`, see the limitations. The result has then been
 copied out, or `result_pending` is set because that waiter was stopped. If

@@ -4208,6 +4208,78 @@ static void test_close_during_getmsg(void)
     finish(&ctx, "a close during GetMsg leaves nothing behind");
 }
 
+/* A peer takes the reply with GetMsg() and then calls WaitIO(), before the
+   task that marked the request as draining has the lock back. */
+static void reply_taken_then_awaited(void)
+{
+    struct Task other = { 0 };
+    struct Task *running = current_task;
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    current_task = &other;
+    lock_held = TRUE;
+    struct Message *reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+    CHECK(reply && m->draining, "the device has replied to the marked request");
+    CHECK(reply && m68k_ioreq_getmsg(peer_ctx, reply) == taken_addr, "the peer takes the reply");
+    const LONG err = (BYTE)memory[taken_addr + IO_ERROR];
+    const unsigned before = bad_unlinks;
+    CHECK(wait_io(peer_ctx, peer_cpu, taken_addr) == err && bad_unlinks == before,
+          "WaitIO does not remove a reply that GetMsg has taken");
+    CHECK(!m->waiting && !m->waiters && !m->queued, "WaitIO leaves no mark behind");
+    current_task = running;
+    lock_held = FALSE;
+}
+
+enum { DURING_SENDIO, DURING_BEGINIO, DURING_EXIT, DURING_CLOSE };
+
+static void test_reply_taken_while_draining(unsigned how, int dev, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    const ULONG size = dev == CLIPBOARD ? CLIP_SIZE : dev == TIMER ? TR_SIZE : STD_SIZE;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, dev, REQ, 0, PORT), "open for a reply taken early");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, size);
+    copy_request(&ctx, COPY, REQ, size);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    taken_addr = addr;
+    reads_wait = TRUE;
+    command(&ctx, addr, dev == CLIPBOARD ? CMD_WRITE : dev == TIMER ? TR_ADDREQUEST : KBD_READMATRIX);
+    if (dev == CLIPBOARD)
+    {
+        m68k_write32(&ctx, addr + IO_DATA, BUFFER);
+        m68k_write32(&ctx, addr + IO_LENGTH, 1);
+    }
+    if (how == DURING_SENDIO || how == DURING_BEGINIO)
+        obtain_hook = reply_taken_then_awaited;
+    cpu.a[1] = addr;
+    if (how == DURING_BEGINIO)
+        dev_BeginIO(&ctx, &cpu);
+    else
+        send_io(&ctx, &cpu, addr);
+    if (how == DURING_EXIT || how == DURING_CLOSE)
+    {
+        obtain_hook = reply_taken_then_awaited;
+        if (how == DURING_EXIT)
+            m68k_devices_task_end(&ctx, &task, NULL);
+        else
+            close_device(&ctx, &cpu, addr);
+    }
+    CHECK(!obtain_hook && !bad_waits, "the peer ran while the request was marked");
+    const struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(!m || (!m->draining && !m->queued && !m->waiting), "the request is idle after the early reply");
+    if (dev == CLIPBOARD)
+    {
+        command(&ctx, addr, CMD_UPDATE);
+        CHECK(!do_io(&ctx, &cpu, addr), "the request can be sent again");
+    }
+    if (io_find(&ctx, REQ))
+        close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a reply taken early leaves nothing behind");
+}
+
 static void resend_during_close(void)
 {
     const unsigned before = begins;
@@ -5821,6 +5893,17 @@ int main(void)
     test_child_leaves_waiter(FALSE, COPY, COLLECTS_FIRST, UNHELD);
     test_child_leaves_waiter(FALSE, COPY, COLLECTS_FIRST, LOST_PORT);
     test_wait_during_exit_drain();
+    for (unsigned copy = 0; copy < 2; copy++)
+    {
+        const ULONG addr = copy ? COPY : REQ;
+
+        test_reply_taken_while_draining(DURING_SENDIO, CLIPBOARD, addr);
+        test_reply_taken_while_draining(DURING_BEGINIO, CLIPBOARD, addr);
+        test_reply_taken_while_draining(DURING_EXIT, KEYBOARD, addr);
+        test_reply_taken_while_draining(DURING_EXIT, TIMER, addr);
+        test_reply_taken_while_draining(DURING_CLOSE, KEYBOARD, REQ);
+        test_reply_taken_while_draining(DURING_CLOSE, TIMER, REQ);
+    }
     test_close_during_getmsg();
     for (unsigned with_getmsg = 0; with_getmsg < 2; with_getmsg++)
     {

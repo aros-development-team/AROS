@@ -331,14 +331,12 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
         if (m->kind != DEV_AUDIO && !m->refused && !input_handler_command(m))
         {
             /* GetMsg unlinked this reply. Tell a waiter, which must not
-               unlink it again, and leave the slot hold to it. A timer
-               waiter looks at the queue mark, see io_collect(). */
-            if (m->waiting || m->waiters)
-            {
-                if (m->kind != DEV_TIMER)
-                    msg->mn_Node.ln_Type = NT_FREEMSG;
-            }
-            else
+               unlink it again, and leave the slot hold to it. One can
+               also come while the request is draining. A timer waiter
+               looks at the queue mark, see io_collect(). */
+            if (m->kind != DEV_TIMER && (m->waiting || m->waiters || m->draining))
+                msg->mn_Node.ln_Type = NT_FREEMSG;
+            if (!m->waiting && !m->waiters)
                 io_slot_done(ctx, m);
             return addr;
         }

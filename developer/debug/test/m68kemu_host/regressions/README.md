@@ -2363,6 +2363,9 @@ the lock released, in a quick `BeginIO()` or in `GetMsg()`, must keep the
 child's storage too, if no earlier waiter leaves in the same release.
 If a peer's `GetMsg()` takes the reply while the exit drain is in Paula, the
 ended task must leave no address behind either.
+A peer also takes a reply with `GetMsg()` and then calls `WaitIO()` while a
+clipboard `SendIO()` or `BeginIO()`, a close or an exit drain still has the
+request marked as draining. The reply must not be removed twice.
 A peer also collects the reply of a console read, an `input.device` key
 period or a timer delay with `WaitIO()` or `GetMsg()` and prepares the
 request again, in some cases after a quick command of its own. The late
