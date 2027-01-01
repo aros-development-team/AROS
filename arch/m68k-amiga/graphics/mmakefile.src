@@ -6,6 +6,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM- test-graphics-amiga-m68k-quick : test-graphics-spriteviewport-quick
 #MM- test-graphics-amiga-m68k : test-graphics-blitterregisters
 #MM- test-graphics-amiga-m68k-quick : test-graphics-blitterregisters-quick
+#MM- test-graphics-amiga-m68k : test-graphics-rastportregisters
+#MM- test-graphics-amiga-m68k-quick : test-graphics-rastportregisters-quick
 #MM- test-graphics-amiga-m68k : test-graphics-gfxlookup
 #MM- test-graphics-amiga-m68k-quick : test-graphics-gfxlookup-quick
 #MM- test-graphics-amiga-m68k : test-graphics-planarand
@@ -19,8 +21,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM- test-graphics-amiga-m68k : test-graphics-loadviewinterrupts
 #MM- test-graphics-amiga-m68k-quick : test-graphics-loadviewinterrupts-quick
 
-CFILES  := bltclear blittercompat changeextspritea gfxlookup loadview movesprite rawblit setchiprev vbeampos
-AFILES  := attemptlocklayerrom blitterabi locklayerrom unlocklayerrom waitblit
+CFILES  := bltclear blittercompat changeextspritea gfxlookup loadview movesprite rastportcompat rawblit setchiprev vbeampos
+AFILES  := attemptlocklayerrom blitterabi locklayerrom rastportabi unlocklayerrom waitblit
 
 #MM kernel-graphics-amiga-m68k : kernel-hidd-includes kernel-graphics-includes includes-asm_h kernel-hidd-graphics-includes
 #MM kernel-graphics-amiga-m68k-linklib : kernel-amiga-m68k-amigavideo-includes

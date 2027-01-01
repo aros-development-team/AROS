@@ -1,0 +1,16 @@
+Native Amiga RastPort register ABI regression
+=============================================
+
+Build with test-graphics-rastportregisters or its -quick target. The native
+Amiga graphics test group selects both; other targets do not select this test.
+
+Kickstart's SetAPen(), Move() and Draw() leave the RastPort pointer in A1
+untouched, and classic software relies on it: it loads A1 once and then calls
+several of these functions back to back. The test calls each vector with the
+arguments in registers and checks that A1 still holds the RastPort afterwards.
+It also checks that Draw() reached its end point. An unchanged ROM returns a
+different A1 and the test reports a failure.
+
+Expected result: RASTPORT REGISTERS TEST: 0 failures.
+
+Copyright (C) 2026, The AROS Development Team. All rights reserved.
