@@ -408,6 +408,7 @@ ULONG InsertText(struct InstData *data, STRPTR text, BOOL moveCursor)
   struct line_node *actline = data->actualline;
   LONG x = data->CPos_X;
   LONG realx = 0;
+  BOOL result = FALSE;
 
   ENTER();
 
@@ -480,10 +481,12 @@ ULONG InsertText(struct InstData *data, STRPTR text, BOOL moveCursor)
       data->CPos_X = realx;
       data->actualline = line;
     }
+
+    result = TRUE;
   }
 
-  RETURN(TRUE);
-  return(TRUE);
+  RETURN(result);
+  return result;
 }
 
 ///
