@@ -1,4 +1,4 @@
-# Copyright (C) 2003-2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2003-2027, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros.cfg
 
@@ -48,6 +48,7 @@ FILES := \
     readargs \
     readitem \
     readitemloop \
+    readlink \
     runcommand \
     run_redirection \
     rwverify \
