@@ -3522,6 +3522,8 @@ They reopen `input.device` with `IND_ADDHANDLER` or `IND_REMHANDLER` still
 set, then submit that command to check that a posted reply remains
 collectible. The fixture uses `input_handler_complete()` to post the reply.
 It submits again after `CheckIO()` and collects just the new handler reply.
+A child that sends a handler command with a peer's reply port and exits
+must be held until the peer collects the reply with `WaitIO()` or `GetMsg()`.
 The fixture removes a middle reply, skips poisoned links on a removed
 node and stops on a cycle. It submits two audio writes with only `CheckIO()`
 between them and repeats the pair without polling. Each write leaves one

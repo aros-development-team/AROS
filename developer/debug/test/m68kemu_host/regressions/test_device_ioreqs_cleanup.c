@@ -1318,6 +1318,53 @@ static void test_input_reply_cleanup(enum InputReplyState scenario, BOOL process
     g_cur_task = NULL;
 }
 
+/* A task sends a handler command with a peer's reply port and exits before
+   the peer collects the reply. */
+static void test_input_reply_hold(BOOL child, BOOL with_getmsg)
+{
+    struct M68KEmuContext ctx;
+    struct Process sender, peer;
+    const ULONG addr = 0x2000;
+    ULONG slots[2] = { 0, 0 };
+
+    setup_ctx(&ctx, &sender, &peer);
+    g_cur_task = &peer.pr_Task;
+    ULONG port = make_68k_port(&ctx, 0x1000, 17);
+    CHECK(open_dev(&ctx, addr, port, "input.device") == 0, "open for a child's handler command");
+    m68k_write16(&ctx, addr + IO_COMMAND, IND_REMHANDLER);
+    g_cur_task = &sender.pr_Task;
+    send_io(&ctx, addr);
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    const ULONG i = (ULONG)(m - ctx.ioreqs);
+    struct M68KHoldWaiter hw = { NULL, &sender.pr_Task };
+    ctx.hold_exiting = child ? &hw : NULL;
+    g_gil_held = TRUE;
+    m68k_ts_drop(&ctx);
+    ctx.hold_exiting = NULL;
+    const BOOL held = m68k_devices_take_hold(&ctx, &sender.pr_Task, slots);
+    CHECK(held == child && slots[i / 32] == (child ? 1UL << (i & 31) : 0) && m->queued,
+          "a child's storage stays while its handler reply waits on a peer's port");
+    CHECK(!m->submitter && !m->departed, "the exit leaves no task address on the request");
+
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_cur_task = &peer.pr_Task;
+    const int before = g_child_hold_clears;
+    if (with_getmsg)
+    {
+        struct Message *reply = native_getmsg(m->native->io_Message.mn_ReplyPort);
+        req_state(m->native)->on_reply_queue = FALSE;
+        CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == addr, "the peer takes the handler reply");
+    }
+    else
+        CHECK(!wait_io(&ctx, addr), "the peer waits for the handler reply");
+    CHECK(!m->queued && g_child_hold_clears == before + 1, "collecting the reply releases the storage");
+    ctx.held_children = NULL;
+    close_dev(&ctx, addr);
+    CHECK(!io_find(&ctx, addr), "the open closes after the reply");
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
 static void test_audio_start_only(void)
 {
     struct M68KEmuContext ctx;
@@ -3982,6 +4029,8 @@ int main(void)
     test_input_reply_cleanup(INPUT_REPLY_REOPENED, TRUE);
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, FALSE);
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, TRUE);
+    for (int i = 0; i < 4; i++)
+        test_input_reply_hold(i & 1, i >= 2);
     test_audio_start_only();
     test_idle_request();
     test_peer_takes_awaited_reply("console.device", FALSE);

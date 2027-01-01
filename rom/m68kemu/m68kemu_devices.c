@@ -3346,6 +3346,7 @@ static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap 
         if (!(flags & IOF_QUICK))
         {
             m->queued = TRUE;
+            m->submitter = FindTask(NULL);
             ReplyMsg(&io->io_Message);
         }
         m68k_ioreq_out(ctx, io);
