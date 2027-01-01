@@ -4359,7 +4359,7 @@ void nUnmountPartition(struct NepClassMS *ncm)
     struct DosList *list;
     struct DeviceNode *node;
     struct DeviceNode *oldnode = NULL;
-    char partname[32];
+    char partname[256];
     UBYTE *bstr;
 
     if(!GM_UNIQUENAME(nOpenDOS)(nh))
