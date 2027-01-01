@@ -1835,9 +1835,9 @@ static BOOL io_in_flight(struct M68KIoMap *m)
 
 /* Collect a completed request, with the program lock held. DOS may have
    reclaimed the reply port of a departed Process, so leave that one alone.
-   *mine turns FALSE if another waiter collected the reply and the program
-   sent the request again: the caller must not touch the new command. It
-   must not test again either, because the device can reply meanwhile.
+   *mine turns FALSE if a peer collected the reply: the caller must not
+   touch the request or a command that the program has sent since. It must
+   not test again either, because the device can reply meanwhile.
    Nobody waits here for a handler control, so that is always a new one. */
 static BYTE io_collect(struct M68KIoMap *m, ULONG addr, struct IORequest *io, BOOL *mine)
 {
@@ -1853,6 +1853,14 @@ static BYTE io_collect(struct M68KIoMap *m, ULONG addr, struct IORequest *io, BO
        not keep its reply type. The queue mark tells if it is on the port. */
     if (m->kind == DEV_TIMER)
         return m->queued ? WaitIO(io) : io->io_Error;
+    /* A peer has collected the reply and copied the result out. The program
+       can already have prepared the request again. */
+    if (io->io_Message.mn_Node.ln_Type == NT_FREEMSG && !m->pending && !m->result_pending)
+    {
+        m->waiting = FALSE;
+        *mine = FALSE;
+        return io->io_Error;
+    }
     /* Tell another waiter that the node is off the port. Leave any other
        type alone: the device can still be inside a quick BeginIO(). */
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
@@ -3439,6 +3447,10 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL 
         io_own_port_done(m);
         if (!io->io_Device)
             return -1;
+        /* A device can leave the node of a quick command free. That is not
+           a peer's mark if this task has sent the last command. */
+        if ((io->io_Flags & IOF_QUICK) && m->submitter == FindTask(NULL))
+            return io->io_Error;
         return io_collect(m, addr, io, mine);
     }
 
@@ -3547,7 +3559,7 @@ static BYTE io_do_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG a
             m->result_pending = m->pending || m->kind != DEV_TIMER || (io->io_Flags & IOF_QUICK);
             m->pending = FALSE;
         }
-        else
+        else if (m->kind != DEV_TIMER || m->pending || (io->io_Flags & IOF_QUICK))
         {
             /* Synchronous clipboard I/O has no pending submission mark. */
             if (m->kind == DEV_CLIPBOARD)
@@ -3678,15 +3690,19 @@ static BYTE io_wait_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG
     if (mine && m->native == io && m->m68k == addr)
     {
         BOOL stopped = m68k_task_removed(ctx);
+        /* A peer's DoIO() is neither pending nor queued. It can still be in
+           the device, unless its reply has been collected. */
+        const BOOL peer_doio = !m->queued && m->kind != DEV_AUDIO && m->kind != DEV_TIMER &&
+                               io->io_Message.mn_Node.ln_Type == NT_FREEMSG;
         m->queued = FALSE;
         if (stopped)
         {
             /* Collection has happened, even though the stopped task skips
                copy-out. Another task's CheckIO can have published already. */
-            m->result_pending = !m->audio_owner && m->pending;
+            m->result_pending = !m->audio_owner && (m->pending || peer_doio);
             m->pending = FALSE;
         }
-        else if (m->kind != DEV_AUDIO || m->pending)
+        else if ((m->kind != DEV_AUDIO && m->kind != DEV_TIMER) || m->pending)
             m68k_ioreq_out(ctx, io);
         if (m->native == io && m->m68k == addr)
         {

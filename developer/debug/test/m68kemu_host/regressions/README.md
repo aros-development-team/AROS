@@ -2363,6 +2363,19 @@ the lock released, in a quick `BeginIO()` or in `GetMsg()`, must keep the
 child's storage too, if no earlier waiter leaves in the same release.
 If a peer's `GetMsg()` takes the reply while the exit drain is in Paula, the
 ended task must leave no address behind either.
+A peer also collects the reply of a console read, an `input.device` key
+period or a timer delay with `WaitIO()` or `GetMsg()` and prepares the
+request again, in some cases after a quick command of its own. The late
+caller must return the error and leave the new fields alone. If the peer is
+stopped before it copies the result out, the late `DoIO()` must do that. If
+the peer has sent a handler command that releases the lock, the late caller
+must keep that command's mark, so that the request cannot be sent again.
+A peer also waits for and resends a request between the lock release in
+`DoIO()` and the device's first read of it, after the device has returned
+a quick result, and while the device keeps it. The device must see the
+original command once, and the `DoIO()` must copy out its own result. The
+peer's `WaitIO()` must give up the lock, and the peer's `CheckIO()` must
+not wait for the `DoIO()`.
 
 A child Process also ends while another task is inside `WaitIO()` for a
 request that replies to the child's port. If the child collected the reply
@@ -2371,7 +2384,9 @@ with `WaitIO()`, `DoIO()` or `GetMsg()`, or completed it with a quick
 returns, by the program or at its end. An audio open can only be closed. The
 cases cover `timer.device`, `audio.device` and the other devices.
 `timer.device` refuses a second caller, so the child takes the reply there
-with `GetMsg()`. For the other ways the fixture counts a caller by hand. An
+with `GetMsg()`. For the other ways the fixture counts a caller by hand.
+If the child was stopped after it collected the reply of a `DoIO()`, that
+`DoIO()` must still copy the result out. An
 unread reply, a command in flight, a running `DoIO()` and a running handler
 control still make the request lost. So does an audio request whose write
 message goes to the port of a second child. Both children then end at the

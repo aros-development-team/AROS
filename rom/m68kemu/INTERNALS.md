@@ -2477,11 +2477,25 @@ completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
 under the same lock and marks a reply that it takes from under a waiter as
 free, so a waiter returns the result without removing the node again. A
 waiter marks the reply that it collects in the same way for a second waiter,
-except on `audio.device`, see the limitations. A `timer.device` request is
-never marked free there. Its `queued` mark tells the waiter if the reply is
-still on the port. The native `AbortIO()` of a request that the timer has
-replied loops until the node has the type `NT_REPLYMSG`, and it can run
-without the program lock after another task has collected the reply. If
+except on `audio.device`, see the limitations. The result has then been
+copied out, or `result_pending` is set because that waiter was stopped. If
+a late waiter finds the free mark and no result left, it does not write to
+the program's request: the program can already have prepared the next
+command there. In three other cases it still writes the native fields there,
+except on `audio.device` and `timer.device`: if only `CheckIO()` has copied
+the result out and the reply was still on the port, if another task's new
+`DoIO()` is inside `BeginIO()` with the quick flag set, and if the Process
+port was lost during the wait. On `clipboard.device` a late `DoIO()` does so
+too, because it sets `result_pending` itself. A late `WaitIO()` there writes
+only if the request is refused, `pending` or `result_pending`.
+A device can also leave the node of a quick `DoIO()` free. Its result is
+copied out if `submitter` shows that no other task has sent a command since.
+A `timer.device` request is never marked free there. Its `queued` mark tells
+the waiter if the reply is still on the port, and its result is copied out
+only if it is still `pending` or from a quick `DoIO()`. The native
+`AbortIO()` of a request that the timer has replied loops until the node
+has the type `NT_REPLYMSG`, and it can run without the program lock after
+another task has collected the reply. If
 the Process port is lost in between, the waiter leaves the reply there.
 
 The first collector clears `waiting`. The separate count `waiters` keeps
@@ -2764,7 +2778,11 @@ m68k: DoIO / WaitIO                       DoIO retires a completed main reply an
                                           timer waits: service interrupts while pending
                                           lock released around the native wait,
                                           held again to collect the reply
-                                          io_out unless stopped during the wait
+                                          io_out unless stopped during the wait, the slot
+                                          changed, or io_collect left the request to a peer
+                                          (audio and timer: only if still pending, or after
+                                          a quick timer DoIO; clipboard WaitIO: only if
+                                          refused, pending or result_pending)
                                           WaitIO returns IOERR_NOCMD if unmapped, retained on
                                           a departed Process port or already waiting on a timer
                                           Idle open or copy returns the program's signed io_Error
