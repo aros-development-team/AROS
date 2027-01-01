@@ -409,11 +409,13 @@ struct rmxp_tao {
 /*
  * The retransmission timeout, RFC 6298 section 2.3: SRTT + max(G,
  * 4 * RTTVAR), G the timer's granularity (TCP_FASTHZ_MS; the timer runs on
- * the fast timeout). The caller bounds it (t_rttmin, TCPTV_REXMTMAX_MS).
+ * the fast timeout). Never below the minimum, t_rttmin: it is this value
+ * that a retransmission doubles (section 5.5), as in FreeBSD. The caller
+ * bounds it above (TCPTV_REXMTMAX_MS).
  */
 #define	TCP_REXMTVAL(tp) \
-	(((tp)->t_srtt >> TCP_RTT_SHIFT) + \
-	 MAX(TCP_FASTHZ_MS, (tp)->t_rttvar >> (TCP_RTTVAR_SHIFT - 2)))
+	MAX((tp)->t_rttmin, ((tp)->t_srtt >> TCP_RTT_SHIFT) + \
+	    MAX(TCP_FASTHZ_MS, (tp)->t_rttvar >> (TCP_RTTVAR_SHIFT - 2)))
 
 /* XXX
  * We want to avoid doing m_pullup on incoming packets but that

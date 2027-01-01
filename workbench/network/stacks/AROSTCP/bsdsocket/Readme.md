@@ -493,7 +493,11 @@ one that only receives would otherwise have none. `tcp_xmit_timer()` keeps SRTT 
 as RFC 6298 section 2 and FreeBSD do (scaled by 32 and 16), and the RTO is `SRTT + max(G, 4 *
 RTTVAR)`, G the fast tick, between `net.inet.tcp.rexmit_min` (200 ms; RFC 6298 section 2.4 says it
 SHOULD be 1 s, FreeBSD and Linux use about 200 ms, and so does this stack) and 64 s, doubled on
-each timeout. Before the first sample it is `net.inet.tcp.rttdflt`, 1 s (section 2.1; 4.4BSD had
+each timeout. The minimum is applied before the backoff multiplier. When the measured RTO is
+at the minimum, the backoff factors total 511, with each interval capped at 64 s. At the default
+200 ms minimum, this allows about 102 s, in line with the 100 s recommended by RFC 1122
+section 4.2.3.5. Lowering the minimum shortens this lifetime: at 100 ms it is about 51 s.
+`cunit-net-rtobackoff` checks that data still arrives after 32 s without a path. Before the first sample it is `net.inet.tcp.rttdflt`, 1 s (section 2.1; 4.4BSD had
 6 s), and 3 s once a connection is established with no sample after its SYN or SYN-ACK was
 retransmitted (section 5.7); the SYN cache resends a SYN-ACK after 1, 2, 4 and 8 s. The
 retransmission timer is a deadline (`t_rexmt_at`, also the loss probe's): a timer.device request
