@@ -914,7 +914,7 @@ static void test_stopped_poll_thunk(enum PollReply reply)
     const IPTR err = m68k_WaitIO(&ctx, &addr);
     CHECK(err == (IPTR)(LONG)IOERR_ABORTED && io_aborts == 1 && io_collections == 1 &&
           IsListEmpty(&port->mp_MsgList) && !ctx.ioreqs[0].pending &&
-          io.io_Message.mn_Node.ln_Type == NT_FREEMSG &&
+          io.io_Message.mn_Node.ln_Type == NT_REPLYMSG &&
           ctx.mem[addr + IO_ERROR] == 0x5A && ctx.mem[addr + IO_FLAGS] == 0xA5 &&
           !ctx.faulted && !ctx.ioreqs[0].waiting && !ctx.ioreqs[0].queued,
           "a stopped poller aborts unit-zero timer I/O and collects once without copy-out");

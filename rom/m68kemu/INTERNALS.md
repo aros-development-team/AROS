@@ -2449,8 +2449,8 @@ and probes at least every 20 ms of scheduled sleep, since even a live port
 can be disarmed. Native `WaitIO()` removes only that reply. If other messages
 remain on the port, the bridge restores a consumed reply signal. A nested
 `WaitIO()` on the marked timer returns `IOERR_NOCMD`. Submissions cannot
-reuse the slot. If a program `GetMsg()` takes the reply first, it marks the
-native message free and leaves the slot hold for the waiter.
+reuse the slot. If a program `GetMsg()` takes the reply first, it clears the
+`queued` mark and leaves the slot hold for the waiter.
 Quick or completed requests need no sleep. Without a current CPU, a usable
 private timer or a reply port, or with a recursive lock hold, the native
 path remains in use. A fault or removal ends service without abandoning
@@ -2459,8 +2459,8 @@ the request. If the Process port is lost during service, the waiter returns
 
 Timer `DoIO()` sets the flags to `IOF_QUICK`, clears the message type and
 calls `BeginIO()` once under the program lock. A quick command returns
-directly. Otherwise the request is pending for `AbortIO()` and uses the
-same serviced wait. Its native fallback collects with `WaitIO()`.
+directly. Otherwise the request is pending for `AbortIO()`, marked `queued`
+until its reply is off the port, and uses the same serviced wait. Its native fallback collects with `WaitIO()`.
 
 Synchronous audio `DoIO()` uses the request's existing destination,
 which can fail to wake the caller if it signals another task or has
@@ -2477,7 +2477,11 @@ completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
 under the same lock and marks a reply that it takes from under a waiter as
 free, so a waiter returns the result without removing the node again. A
 waiter marks the reply that it collects in the same way for a second waiter,
-except on `audio.device`, see the limitations. If
+except on `audio.device`, see the limitations. A `timer.device` request is
+never marked free there. Its `queued` mark tells the waiter if the reply is
+still on the port. The native `AbortIO()` of a request that the timer has
+replied loops until the node has the type `NT_REPLYMSG`, and it can run
+without the program lock after another task has collected the reply. If
 the Process port is lost in between, the waiter leaves the reply there.
 
 The first collector clears `waiting`. The separate count `waiters` keeps
@@ -2488,13 +2492,15 @@ waiter still uses the first one, and the program could delete it. A waiter that 
 address returns `IOERR_NOCMD` without collecting the other request.
 
 If the Process that owns the reply port exits while such a caller is still
-inside, a collected request is not lost. If a request is not queued and its
-native type is `NT_FREEMSG`, its reply is off the port and no device has it.
-Only a running input handler control can look the same. `DoIO()` sets that
-type after a quick command too, except on `timer.device`. A `WaitIO()` stopped
-by `RemTask()` sets it on `audio.device` and `timer.device`, after it has
-collected the request. On other devices it sets it only if it took a reply off
-the port, because another task's `DoIO()` can still be inside the device.
+inside, a collected request is not lost. On `timer.device` that is a request
+that is complete and not queued. Elsewhere it must also have the native type
+`NT_FREEMSG`. Only a running input handler control can look the same. It is
+told apart by its `waiting` mark, which a late caller leaves alone. `WaitIO()`
+sets the free type when it takes the reply, and `GetMsg()` when it takes the
+reply from under a caller. `DoIO()` and a quick `BeginIO()` set it when the
+command is done. A `WaitIO()` that finds no reply leaves the type and the
+`waiting` mark alone, except on `audio.device` and `timer.device`, because
+another task's `DoIO()` can still be inside the device.
 
 The request gives up the port and refuses submissions until the last caller
 returns. The child's storage is held until then. After that the request can
@@ -2502,14 +2508,16 @@ be closed. It can also be sent again with a live reply port, except an
 `audio.device` open, which must be closed and opened again. These requests
 still become lost while a caller is inside:
 - a request that is queued, also with an unread reply on the port;
-- a request with another node type, because a `DoIO()` can still be inside
-  the device even if its `waiting` mark is clear. A quick `BeginIO()` sent
-  while a late waiter is inside can leave such a type as well;
-- an input handler control, which keeps the old type while it runs;
+- a request with another node type, except on `timer.device`, because a
+  `DoIO()` can still be inside the device;
+- an input handler control while it runs;
+- an `audio.device` request that Paula is being attached to or freed from, which
+  has it marked `draining`;
 - an `audio.device` request with a write message port, unless that port and
-  the reply port are both the child's;
-- a `timer.device` or `audio.device` request whose reply `GetMsg()` took
-  while `WaitIO()` still has it marked `waiting`.
+  the reply port are both the child's.
+
+`timer.device` lets no second caller in while one waits. There the child can
+only take the reply of another task's `WaitIO()` or `DoIO()` with `GetMsg()`.
 
 On an idle open or bound copy, `WaitIO()` returns the program's signed `io_Error` at
 once. This also applies after collection with `GetMsg()` or `WaitIO()`.
@@ -2702,7 +2710,8 @@ returns. If the request is still incomplete at the locked sample after
 50 one-tick delays, the poller detaches itself so the remover can return.
 It keeps the binding marked and polls until it can collect the reply.
 The program must keep the request and its buffers live throughout. Collection
-clears pending and sets `NT_FREEMSG` if the mapping still matches. The
+clears pending if the mapping still matches, and a collected reply gets the
+type `NT_FREEMSG`, except on `timer.device`. The
 runner's `WaitIO()` thunk then skips copy-out.
 `DeleteIORequest()` can poll a draining audio copy during release. After the
 release attempt, it logs and refuses deletion if a native request is
@@ -3562,20 +3571,18 @@ Further limitations visible in the code:
     early, as described in the next entry.
   - If `GetMsg()` has taken its reply, the late waiter sees the free node
     and leaves it alone.
+  - If it is an input handler control, the late waiter returns `IOERR_NOCMD`
+    and leaves it alone.
   - A late waiter that is being removed with `RemTask()` can abort it.
 - `WaitIO()` can return early if another task is still inside `DoIO()` for
   the same request on a device other than `timer.device` and `audio.device`.
   Until the device's `BeginIO()` returns, the quick flag that `DoIO()` set
-  makes the request look complete. The early return also clears the waiting
-  mark of that `DoIO()`. Until the `DoIO()` has returned, the program must
-  not use the request again. The bridge allows another submission, so a
-  request that the device has queued can be linked twice, which can damage
-  memory. A console read is not affected. One more result of the same
-  window:
+  makes the request look complete. The `DoIO()` keeps its waiting mark, so
+  the bridge refuses to send the request again until it has returned. A
+  console read is not affected. One more result of the same window:
   - `WaitIO()` can return `IOERR_NOCMD` although nothing was sent again. This
     happens if the device clears the quick flag between the two tests that
-    `WaitIO()` makes, or if a third task's early return has cleared the
-    waiting mark. Only the result is wrong, the request is left alone.
+    `WaitIO()` makes. Only the result is wrong, the request is left alone.
 - A task waiting in `WaitIO()` or `DoIO()` on a device other than
   timer.device, or in a DOS call that blocks, is not served chipset
   interrupts until the call returns.

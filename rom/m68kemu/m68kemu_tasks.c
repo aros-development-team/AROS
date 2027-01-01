@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     m68kemu.library — more than one task in a 68k program: its processes,
     and the messages they and other programs send each other.
@@ -289,7 +289,8 @@ BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
             return FALSE;
     }
     BOOL done = CheckIO(io) != NULL && !m68k_task_removed(ctx);
-    if (done)
+    /* GetMsg() can have taken the reply already, see io_collect(). */
+    if (done && m->queued)
         WaitIO(io);
     if (consumed && !IsListEmpty(&port->mp_MsgList) &&
         (port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task)

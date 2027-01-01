@@ -2354,12 +2354,24 @@ address.
 
 A child Process also ends while another task is inside `WaitIO()` for a
 request that replies to the child's port. If the child collected the reply
-with `WaitIO()`, `DoIO()` or `GetMsg()`, the request can be sent again and
-closed after the late caller returns, by the program or at its end. An
+with `WaitIO()`, `DoIO()` or `GetMsg()`, or completed it with a quick
+`BeginIO()`, the request can be sent again and closed after the late caller
+returns, by the program or at its end. An audio open can only be closed. The
+cases cover `timer.device`, `audio.device` and the other devices.
+`timer.device` refuses a second caller, so the child takes the reply there
+with `GetMsg()`. For the other ways the fixture counts a caller by hand. An
 unread reply, a command in flight, a running `DoIO()` and a running handler
 control still make the request lost. So does an audio request whose write
 message goes to the port of a second child. Both children then end at the
-same time, and the storage of the first one must stay held.
+same time, and the storage of the first one must stay held. While a `DoIO()`
+is inside the device, another task's early `WaitIO()` returns but the request
+cannot be sent again.
+
+The fixture's `timer.device` has the private flag that the native one sets
+with a reply. The test fails if `AbortIO()` finds that flag on a node without
+the reply type, where the native device would loop. The timer expires and a
+peer takes the reply just before `CloseDevice()` or a stopped `WaitIO()`
+aborts the request.
 
 For `console.device` the runner extracts the typed Window lookup. The
 fixture passes a mapped Window to units 0, 1 and 3,
@@ -2955,7 +2967,7 @@ The timer `WaitIO()` and `DoIO()` cases run with all user signals allocated.
 They check `DoIO()` submission through `BeginIO()` and quick return,
 VBlank deadlines inside the call, outer registers, quick and completed
 requests, stale and shared signals, ignored and foreign ports, reuse from a server
-and `AbortIO()`.
+and `AbortIO()`. The collected request must keep its reply type.
 
 ## Chipset sources armed during Wait
 

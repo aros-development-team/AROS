@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
     Author: Michele Dipace (@kaffeine1)
 
     Run 68k child code on Moira with a deterministic E-clock and native Wait.
@@ -577,6 +577,8 @@ static IPTR timer_call(M68KEmuContext *ctx, void *cpu)
     IPTR result = (host.synchronous) ? m68k_DoIO(ctx, cpu) : m68k_WaitIO(ctx, cpu);
     assert(host.begins == ((host.synchronous) ? 2u : 0u));
     host.returned = true;
+    assert(host.program->io_Message.mn_Node.ln_Type == NT_REPLYMSG &&
+           "a collected timer node keeps its reply type");
     for (int n = 0; n < 8; ++n)
     {
         assert(data[n] == M68KEmu_GetD(cpu, n));

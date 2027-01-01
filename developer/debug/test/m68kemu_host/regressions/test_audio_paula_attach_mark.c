@@ -1336,7 +1336,7 @@ static void test_marked_refusal_completion(BOOL quick)
             prep_audio_copy(&ctx, COPY_ADDR, 0x1000, 1, ADCMD_ALLOCATE, IOF_QUICK);
             g_next_begin_quick = TRUE;
             call_io(&ctx, do_beginio, COPY_ADDR);
-            CHECK(!copy->pending && io->io_Message.mn_Node.ln_Type == NT_MESSAGE &&
+            CHECK(!copy->pending && io->io_Message.mn_Node.ln_Type == NT_FREEMSG &&
                   (io->io_Flags & IOF_QUICK),
                   "completion: the old quick BeginIO completed without a native reply");
         }

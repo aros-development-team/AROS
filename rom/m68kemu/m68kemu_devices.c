@@ -325,9 +325,13 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
         if (m->kind != DEV_AUDIO && !m->refused && !input_handler_command(m))
         {
             /* GetMsg unlinked this reply. Tell a waiter, which must not
-               unlink it again, and leave the slot hold to it. */
+               unlink it again, and leave the slot hold to it. A timer
+               waiter looks at the queue mark, see io_collect(). */
             if (m->waiting || m->waiters)
-                msg->mn_Node.ln_Type = NT_FREEMSG;
+            {
+                if (m->kind != DEV_TIMER)
+                    msg->mn_Node.ln_Type = NT_FREEMSG;
+            }
             else if (m->native == io && m->m68k == addr)
                 io_slot_done(ctx, m);
             return addr;
@@ -1303,7 +1307,10 @@ static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE f
         m->submitter = NULL;
         m68k_ioreq_out(ctx, io);
         if (m->native == io && m->m68k == addr)
+        {
+            io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
             io_slot_done(ctx, m);
+        }
     }
 }
 
@@ -1457,6 +1464,8 @@ static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
         m->queued = FALSE;
         m->submitter = NULL;
         m68k_ioreq_out(ctx, m->native);
+        if (m->kind != DEV_TIMER)
+            m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
         io_slot_done(ctx, m);
     }
     else
@@ -1819,16 +1828,22 @@ static BOOL io_in_flight(struct M68KIoMap *m)
    reclaimed the reply port of a departed Process, so leave that one alone.
    *mine turns FALSE if another waiter collected the reply and the program
    sent the request again: the caller must not touch the new command. It
-   must not test again either, because the device can reply meanwhile. */
+   must not test again either, because the device can reply meanwhile.
+   Nobody waits here for a handler control, so that is always a new one. */
 static BYTE io_collect(struct M68KIoMap *m, ULONG addr, struct IORequest *io, BOOL *mine)
 {
-    *mine = m->m68k == addr && m->native == io && !io_in_flight(m);
+    *mine = m->m68k == addr && m->native == io && !io_in_flight(m) && !input_handler_command(m);
     if (!*mine)
         return IOERR_NOCMD;
     if (m->lost_process_port)
         return io->io_Error;
-    if (m->kind == DEV_AUDIO || m->kind == DEV_TIMER)
+    /* The caller marks an audio request after it has copied out the type. */
+    if (m->kind == DEV_AUDIO)
         return WaitIO(io);
+    /* AbortIO() of timer.device can wait for ever if a replied request does
+       not keep its reply type. The queue mark tells if it is on the port. */
+    if (m->kind == DEV_TIMER)
+        return m->queued ? WaitIO(io) : io->io_Error;
     /* Tell another waiter that the node is off the port. Leave any other
        type alone: the device can still be inside a quick BeginIO(). */
     if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
@@ -1886,7 +1901,6 @@ static BYTE io_wait(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG addr,
 {
     const BOOL *stop = NULL;
     struct IORequest *io = m->native;
-    BYTE err;
 
 again:
     if (m->m68k != addr || m->native != io)
@@ -1908,10 +1922,7 @@ again:
         while (m->m68k == addr && m->native == io)
         {
             if (stop && __atomic_load_n(stop, __ATOMIC_RELAXED))
-            {
-                err = io_wait_cancel(ctx, m, addr, io, mine);
-                goto collected;
-            }
+                return io_wait_cancel(ctx, m, addr, io, mine);
             if (CheckIO(io))
                 break;
             Delay(1);
@@ -1925,16 +1936,7 @@ again:
         if (m->native == io && m->m68k == addr && m->waiting && !m->lost_process_port && io_in_flight(m))
             goto again;
     }
-    err = io_collect(m, addr, io, mine);
-collected:
-    /* io_collect() marks the other kinds, and leaves a DoIO() that is still
-       inside the device alone. */
-    if (*mine && stop && __atomic_load_n(stop, __ATOMIC_RELAXED) && m->m68k == addr &&
-        (m->kind == DEV_AUDIO || m->kind == DEV_TIMER))
-    {
-        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
-    }
-    return err;
+    return io_collect(m, addr, io, mine);
 }
 
 static BOOL audio_drain(struct M68KIoMap *m, BOOL teardown)
@@ -2286,11 +2288,12 @@ static void io_task_end_proc_port(struct M68KEmuContext *ctx, struct M68KIoMap *
                            (start_port == proc_port && io->io_Message.mn_ReplyPort == proc_port);
     /* A free node is off the port and out of the device, so its callers only
        have to return. With another type a DoIO() can still be inside the
-       device, even if an early WaitIO() cleared its waiting mark. A handler
-       control leaves the old type while it runs. */
-    const BOOL collected = io->io_Message.mn_Node.ln_Type == NT_FREEMSG && own_ports &&
-                           !input_handler_command(m) &&
-                           (!m->waiting || (m->kind != DEV_AUDIO && m->kind != DEV_TIMER));
+       device. A running handler control keeps the old type and its waiting
+       mark. The queue mark of a timer request is clear only when nothing is
+       left to collect. */
+    const BOOL collected = own_ports &&
+        (m->kind == DEV_TIMER ? !m->queued :
+         io->io_Message.mn_Node.ln_Type == NT_FREEMSG && !(m->waiting && input_handler_command(m)));
 
     if ((!held || collected) && !m->draining && !keep_input)
     {
@@ -3421,7 +3424,7 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL 
         io_own_port_done(m);
         if (!io->io_Device)
             return -1;
-        return (io->io_Flags & IOF_QUICK) ? io->io_Error : io_collect(m, addr, io, mine);
+        return io_collect(m, addr, io, mine);
     }
 
     /* Match Exec DoIO's submission. Once BeginIO has run, even a fallback
@@ -3433,6 +3436,7 @@ static BYTE io_do_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, BOOL 
         return io->io_Error;
 
     m->pending = TRUE;
+    m->queued = TRUE;
     if (m68k_wait_timer(ctx, m))
         return io->io_Error;
     if (m->native != io || m->m68k != addr || m->lost_process_port)
@@ -3673,7 +3677,12 @@ static BYTE io_wait_bound(struct M68KEmuContext *ctx, struct M68KIoMap *m, ULONG
         {
             if (m->kind == DEV_AUDIO)
                 io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
-            m->waiting = FALSE;
+            /* With another type a DoIO() is still inside the device. It
+               keeps the mark, so that nobody sends the request again.
+               timer.device never drops the lock there. */
+            const UBYTE type = io->io_Message.mn_Node.ln_Type;
+            if (m->kind == DEV_TIMER || type == NT_FREEMSG || type == NT_REPLYMSG)
+                m->waiting = FALSE;
         }
     }
     return err;

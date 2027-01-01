@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Host regression for device IORequest task-end draining and context teardown:
     - Departing task drains its own in-flight async IORequests with GIL released
@@ -2081,8 +2081,8 @@ static void test_doio_release(void)
     m68k_write16(&ctx, addr + IO_COMMAND, CMD_WRITE);
     g_next_begin_quick = TRUE;
     begin_io(&ctx, addr);
-    CHECK(m->native->io_Message.mn_Node.ln_Type == NT_MESSAGE && !m->queued,
-          "quick completion left an unlinked message");
+    CHECK(m->native->io_Message.mn_Node.ln_Type == NT_FREEMSG && !m->queued,
+          "quick completion left a free node");
     ctx.mem[addr + IO_FLAGS] = 0;
     g_race_ctx = &ctx;
     g_gil_release_hook = inspect_doio_release;
