@@ -86,6 +86,7 @@
 #else
     cond->cond_clock = (attr != NULL) ? attr->cond_clock : 0;
 #endif
+    SemaphorePublish(&cond->semaphore);
 
     return 0;
 }

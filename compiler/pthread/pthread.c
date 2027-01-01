@@ -54,6 +54,9 @@ static ThreadInfo mainthread;
 struct SignalSemaphore thread_sem;
 TLSKey tlskeys[PTHREAD_KEYS_MAX];
 struct SignalSemaphore tls_sem;
+// serialises lazy initialisation of static mutexes, conditions and rwlocks
+static struct SignalSemaphore init_sem;
+static BOOL init_ready;
 // set once the program exits: remaining threads end without TLS destructors
 volatile BOOL __pthread_exiting;
 
@@ -77,11 +80,51 @@ static LONG selfslot;
 // Helper functions
 //
 
+// ss_Link.ln_Name marks the semaphore of an initialised mutex, condition or
+// rwlock; static initializers leave it NULL. Lazy initialisation runs under
+// init_sem, so two tasks never initialise one object at once, and the mark
+// is published last, so no CPU sees a half-made semaphore as valid. Every
+// copy of this static library sees the same SysBase.
+// The name of a private semaphore is never read.
+#define SEMMARK_VALID ((char *)SysBase)
+
 int SemaphoreIsInvalid(struct SignalSemaphore *sem)
 {
     DB2(bug("%s(%p)\n", __FUNCTION__, sem));
 
-    return (!sem || sem->ss_Link.ln_Type != NT_SIGNALSEM || sem->ss_WaitQueue.mlh_Tail != NULL);
+    return (!sem || __atomic_load_n(&sem->ss_Link.ln_Name, __ATOMIC_ACQUIRE) != SEMMARK_VALID);
+}
+
+void SemaphorePublish(struct SignalSemaphore *sem)
+{
+    __atomic_store_n(&sem->ss_Link.ln_Name, SEMMARK_VALID, __ATOMIC_RELEASE);
+}
+
+// TRUE, holding init_sem once it is set up, if the caller must initialise the object and then
+// call SemaphoreInitDone(). A task finding another one initialising it
+// blocks on init_sem rather than spinning on it.
+int SemaphoreClaimInit(struct SignalSemaphore *sem)
+{
+    if (!SemaphoreIsInvalid(sem))
+        return FALSE;
+
+    // before __pthread_Init_Func() no other pthread exists
+    if (!init_ready)
+        return TRUE;
+
+    ObtainSemaphore(&init_sem);
+    if (!SemaphoreIsInvalid(sem))
+    {
+        ReleaseSemaphore(&init_sem);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void SemaphoreInitDone(void)
+{
+    if (init_ready)
+        ReleaseSemaphore(&init_sem);
 }
 
 int SemaphoreIsMine(struct SignalSemaphore *sem)
@@ -1134,6 +1177,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     InitSemaphore(&lock->semaphore);
+    SemaphorePublish(&lock->semaphore);
 
     return 0;
 }
@@ -1229,8 +1273,11 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
+    if (SemaphoreClaimInit(&lock->semaphore))
+    {
         pthread_rwlock_init(lock, NULL);
+        SemaphoreInitDone();
+    }
 
     ret = AttemptSemaphoreShared(&lock->semaphore);
 
@@ -1277,8 +1324,11 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
+    if (SemaphoreClaimInit(&lock->semaphore))
+    {
         pthread_rwlock_init(lock, NULL);
+        SemaphoreInitDone();
+    }
 
     ret = AttemptSemaphore(&lock->semaphore);
 
@@ -1328,8 +1378,11 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
     pthread_testcancel();
 
     // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
+    if (SemaphoreClaimInit(&lock->semaphore))
+    {
         pthread_rwlock_init(lock, NULL);
+        SemaphoreInitDone();
+    }
 
     // "Results are undefined if the calling thread holds a write lock on rwlock at the time the call is made."
     /*
@@ -1439,8 +1492,11 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
     pthread_testcancel();
 
     // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
+    if (SemaphoreClaimInit(&lock->semaphore))
+    {
         pthread_rwlock_init(lock, NULL);
+        SemaphoreInitDone();
+    }
 
     if (SemaphoreIsMine(&lock->semaphore))
         return EDEADLK;
@@ -1545,8 +1601,11 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
+    if (SemaphoreClaimInit(&lock->semaphore))
+    {
         pthread_rwlock_init(lock, NULL);
+        SemaphoreInitDone();
+    }
 
     //if (!SemaphoreIsMine(&lock->semaphore))
     // if no one has obtained the semaphore don't unlock the rwlock
@@ -2800,6 +2859,8 @@ int __pthread_Init_Func(void)
 
     InitSemaphore(&thread_sem);
     InitSemaphore(&tls_sem);
+    InitSemaphore(&init_sem);
+    init_ready = TRUE;
 
     // reserve ID 0 for the main thread
     ThreadInfo *inf = &mainthread;

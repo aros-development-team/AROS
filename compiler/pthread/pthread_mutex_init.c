@@ -36,6 +36,7 @@ int _pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr,
         mutex->kind = PTHREAD_MUTEX_DEFAULT;
     InitSemaphore(&mutex->semaphore);
     mutex->incond = 0;
+    SemaphorePublish(&mutex->semaphore);
 
     return 0;
 }
