@@ -565,7 +565,8 @@ static LONG executeLine(ShellState *ss, STRPTR commandArgs)
         pr->pr_Task.tc_Node.ln_Name = command;
 
         mem_before = FindVar("__debug_mem", LV_VAR) ? AvailMem(MEMF_ANY) : 0;
-        cli->cli_ReturnCode = RunCommand(seglist, defaultStack, cmd, len);
+        /* The command's "$STACK:" cookie, as AmigaOS 3.2's Shell */
+        cli->cli_ReturnCode = RunCommand(seglist, ScanStackToken(seglist, defaultStack), cmd, len);
         error = (cli->cli_ReturnCode == RETURN_OK) ? 0 : IoErr();
 
         /* Update the state of the cli_Interactive field */
