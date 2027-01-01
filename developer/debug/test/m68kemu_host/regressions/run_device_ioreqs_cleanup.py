@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the device IORequest task-end drain and context cleanup regression."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
 import argparse
 import os
@@ -53,7 +53,8 @@ def event_classes(root):
     header = root / 'compiler/include/devices/inputevent.h'
     return definitions(header.read_text(encoding='latin1'), (
         'IECLASS_NULL', 'IECLASS_RAWKEY', 'IECLASS_RAWMOUSE', 'IECLASS_POINTERPOS',
-        'IECLASS_TIMER', 'IECLASS_DISKINSERTED', 'IECLASS_NEWPOINTERPOS', 'IECLASS_NEWMOUSE'))
+        'IECLASS_TIMER', 'IECLASS_DISKINSERTED', 'IECLASS_NEWPOINTERPOS', 'IECLASS_NEWMOUSE',
+        'IESUBCLASS_COMPATIBLE', 'IESUBCLASS_PIXEL', 'IESUBCLASS_TABLET', 'IESUBCLASS_NEWTABLET'))
 
 
 def console_types(root, output):

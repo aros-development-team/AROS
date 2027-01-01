@@ -2333,7 +2333,9 @@ same address. An input command does not return an earlier error, and the
 key repeat intervals reach the device as times, also from a copy with
 only the 40 bytes of a `timerequest` left in program memory. Reusing that
 copy for `IND_WRITEEVENT` fails locally. The event cases check previous
-key bytes, position words, unsupported classes and incomplete chains.
+key bytes, ignored links to valid and out-of-range events, incomplete
+first events, signed position words including COMPATIBLE, and refusal
+of PIXEL, TABLET and NEWTABLET with and without an address.
 The program sees the quick flag cleared as soon as the device keeps a request.
 
 A peer opens an equal timer and closes the original while another

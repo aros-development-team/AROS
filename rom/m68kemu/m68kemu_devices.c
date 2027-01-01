@@ -3266,14 +3266,14 @@ static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap 
 }
 
 /* Events written with IND_WRITEEVENT are translated before submission. */
-static struct InputEvent input_events[16];
+static struct InputEvent input_event;
 
 /* Handler commands and refused events complete here with the given flags. */
 static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
 {
     struct IOStdReq *sr = (struct IOStdReq *)m->native;
     ULONG a = m->m68k, e;
-    int n = 0;
+    struct InputEvent *ie = &input_event;
 
     if (input_handler_command(m))
     {
@@ -3289,41 +3289,32 @@ static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE
     if (m->kind != DEV_INPUT || m->native->io_Command != IND_WRITEEVENT)
         return FALSE;
     e = m68k_read32(ctx, a + IO_DATA);
-    do
+    if (!m68k_in_mem(ctx, e, 22))
     {
-        struct InputEvent *ie;
-        if (n == 16 || !m68k_in_mem(ctx, e, 22))
-        {
-            io_refuse(ctx, m, flags, IOERR_BADLENGTH);
-            return TRUE;
-        }
-        ie = &input_events[n];
-        memset(ie, 0, sizeof(*ie));
-        ie->ie_Class = ctx->mem[e + 4];
-        ie->ie_SubClass = ctx->mem[e + 5];
-        ie->ie_Code = m68k_read16(ctx, e + 6);
-        ie->ie_Qualifier = m68k_read16(ctx, e + 8);
-        if (ie->ie_Class == IECLASS_RAWKEY)
-            memcpy(&ie->ie_position, ctx->mem + e + 10, 4);
-        else if (ie->ie_Class == IECLASS_NULL || ie->ie_Class == IECLASS_RAWMOUSE ||
-                 ie->ie_Class == IECLASS_POINTERPOS || ie->ie_Class == IECLASS_TIMER ||
-                 ie->ie_Class == IECLASS_NEWMOUSE)
-        {
-            ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
-            ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
-        }
-        else if (m68k_read32(ctx, e + 10))
-        {
-            /* Other classes can hold a program address here. */
-            io_refuse(ctx, m, flags, IOERR_NOCMD);
-            return TRUE;
-        }
-        if (n)
-            input_events[n - 1].ie_NextEvent = ie;
-        n++;
-        e = m68k_read32(ctx, e);
-    } while (e);
-    sr->io_Data = &input_events[0];
+        io_refuse(ctx, m, flags, IOERR_BADLENGTH);
+        return TRUE;
+    }
+    /* input.device queues only this event and ignores ie_NextEvent. */
+    memset(ie, 0, sizeof(*ie));
+    ie->ie_Class = ctx->mem[e + 4];
+    ie->ie_SubClass = ctx->mem[e + 5];
+    ie->ie_Code = m68k_read16(ctx, e + 6);
+    ie->ie_Qualifier = m68k_read16(ctx, e + 8);
+    if (ie->ie_Class == IECLASS_RAWKEY)
+        memcpy(&ie->ie_position, ctx->mem + e + 10, 4);
+    else if (ie->ie_Class == IECLASS_NULL || ie->ie_Class == IECLASS_TIMER || input_has_xy(ie))
+    {
+        ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
+        ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
+    }
+    else if (ie->ie_Class == IECLASS_NEWPOINTERPOS || m68k_read32(ctx, e + 10))
+    {
+        /* Other classes can hold a program address here. The pointer
+           subclasses always do: Intuition follows it without a check. */
+        io_refuse(ctx, m, flags, IOERR_NOCMD);
+        return TRUE;
+    }
+    sr->io_Data = ie;
     sr->io_Length = sizeof(struct InputEvent);
     return FALSE;
 }

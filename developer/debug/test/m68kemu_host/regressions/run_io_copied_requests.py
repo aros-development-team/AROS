@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the focused io-copied-requests regression against an AROS source tree."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
 import argparse
 import os
@@ -23,7 +23,7 @@ def device_bridge(source, intern):
                       re.findall(rf'^#define (?:{names}) [^\n]+', intern, re.M))
     bridge = source[source.index('void *shadow_lookup'):]
     start = bridge.index('/* The m68k InputEvent union')
-    end = bridge.index('static struct InputEvent input_events', start)
+    end = bridge.index('static struct InputEvent input_event;', start)
     return prelude + bridge[:start] + bridge[end:]
 
 
@@ -39,6 +39,7 @@ def prepare(root, output):
     bridge = root / 'rom/m68kemu'
     lookup = ''.join(extract_function(bridge / 'm68kemu_shadow.c', name)
                      for name in ('is_window_shadow', 'm68k_windowptr_in'))
+    lookup += extract_function(bridge / 'm68kemu_devices.c', 'input_has_xy')
     (output / 'io_copy_bridge.inc').write_text(
         lookup + console_units(root, output) + device_bridge(source, intern))
     thunks = (root / 'rom/m68kemu/m68kemu_thunks.c').read_text()

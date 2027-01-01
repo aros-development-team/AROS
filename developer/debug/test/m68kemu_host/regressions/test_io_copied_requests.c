@@ -3996,7 +3996,11 @@ static void test_input_intervals(void)
 static void test_write_events(void)
 {
     static const UBYTE keys[] = { 0x12, 0x34, 0x56, 0x78 };
-    static const UBYTE classes[] = { IECLASS_RAWMOUSE, IECLASS_POINTERPOS, IECLASS_TIMER, IECLASS_NEWMOUSE, IECLASS_NULL };
+    static const UBYTE classes[] = {
+        IECLASS_RAWMOUSE, IECLASS_POINTERPOS, IECLASS_TIMER, IECLASS_NEWMOUSE, IECLASS_NULL,
+        IECLASS_NEWPOINTERPOS
+    };
+    static const UBYTE addresses[] = { IESUBCLASS_PIXEL, IESUBCLASS_TABLET, IESUBCLASS_NEWTABLET };
     const ULONG tail = sizeof(memory) - 22;
     struct M68KEmuContext ctx;
     struct Cpu cpu;
@@ -4012,38 +4016,48 @@ static void test_write_events(void)
     m68k_write16(&ctx, COPY + MSG_LENGTH, TR_SIZE);
     check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "a declared short copy cannot write an event");
     m68k_write16(&ctx, COPY + MSG_LENGTH, STD_SIZE);
-    m68k_write32(&ctx, BUFFER, tail);
+    memory[tail + 4] = IECLASS_RAWMOUSE;
     m68k_write16(&ctx, tail + 10, 0xff23);
     m68k_write16(&ctx, tail + 12, 0x4567);
+    for (unsigned i = 0; i < 2; i++)
+    {
+        m68k_write32(&ctx, BUFFER, i ? sizeof(memory) : tail);
+        CHECK(!do_io(&ctx, &cpu, COPY) && begins == i + 1 && last_begin &&
+              ((struct IOStdReq *)last_begin)->io_Length == sizeof(struct InputEvent),
+              "the device receives one event regardless of the link");
+        struct InputEvent *key = last_begin ? ((struct IOStdReq *)last_begin)->io_Data : NULL;
+        CHECK(key && !key->ie_NextEvent && key->ie_Class == IECLASS_RAWKEY &&
+              !memcmp(key->ie_position.keys, keys, sizeof(keys)), "only the first event reaches the device");
+    }
+
+    m68k_write32(&ctx, COPY + IO_DATA, tail);
+    memory[tail + 5] = IESUBCLASS_COMPATIBLE;
     for (unsigned i = 0; i < sizeof(classes); i++)
     {
         memory[tail + 4] = classes[i];
-        CHECK(!do_io(&ctx, &cpu, COPY) && begins == i + 1 && last_begin &&
-              ((struct IOStdReq *)last_begin)->io_Length == sizeof(struct InputEvent),
-              "the device receives a translated event chain");
-        struct InputEvent *key = last_begin ? ((struct IOStdReq *)last_begin)->io_Data : NULL;
-        CHECK(key && key->ie_Class == IECLASS_RAWKEY &&
-              !memcmp(key->ie_position.keys, keys, sizeof(keys)), "previous key bytes stay in order");
-        struct InputEvent *next = key ? key->ie_NextEvent : NULL;
-        CHECK(next && next->ie_Class == classes[i] && next->ie_X == -221 &&
-              next->ie_Y == 0x4567 && !next->ie_NextEvent, "position words are native and signed");
+        CHECK(!do_io(&ctx, &cpu, COPY) && begins == i + 3, "the device accepts a position");
+        struct InputEvent *ie = last_begin ? ((struct IOStdReq *)last_begin)->io_Data : NULL;
+        CHECK(ie && ie->ie_Class == classes[i] && ie->ie_SubClass == IESUBCLASS_COMPATIBLE &&
+              ie->ie_X == -221 && ie->ie_Y == 0x4567 && !ie->ie_NextEvent,
+              "position words are native and signed");
     }
 
     memory[tail + 4] = IECLASS_DISKINSERTED;
     m68k_write32(&ctx, tail + 10, 0);
-    CHECK(!do_io(&ctx, &cpu, COPY) && begins == sizeof(classes) + 1,
+    CHECK(!do_io(&ctx, &cpu, COPY) && begins == sizeof(classes) + 3,
           "a class without position data passes");
     m68k_write32(&ctx, tail + 10, BUFFER);
     memory[tail + 4] = IECLASS_NEWPOINTERPOS;
-    m68k_write32(&ctx, COPY + IO_ACTUAL, 1234);
-    send_io(&ctx, &cpu, COPY);
-    CHECK((BYTE)memory[COPY + IO_ERROR] == IOERR_NOCMD && wait_io(&ctx, &cpu, COPY) == IOERR_NOCMD &&
-          begins == sizeof(classes) + 1 && m68k_read32(&ctx, COPY + IO_ACTUAL) == 1234,
-          "a pointer class refuses the whole chain and replies locally");
-    m68k_write32(&ctx, BUFFER, tail + 1);
-    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "truncated second event");
-    m68k_write32(&ctx, BUFFER, BUFFER);
-    check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "a cycle exceeds the event array");
+    for (unsigned i = 0; i < 2 * sizeof(addresses); i++)
+    {
+        memory[tail + 5] = addresses[i / 2];
+        m68k_write32(&ctx, tail + 10, (i % 2) ? 0 : BUFFER);
+        m68k_write32(&ctx, COPY + IO_ACTUAL, 1234);
+        send_io(&ctx, &cpu, COPY);
+        CHECK((BYTE)memory[COPY + IO_ERROR] == IOERR_NOCMD && wait_io(&ctx, &cpu, COPY) == IOERR_NOCMD &&
+              begins == sizeof(classes) + 3 && m68k_read32(&ctx, COPY + IO_ACTUAL) == 1234,
+              "PIXEL, TABLET and NEWTABLET are refused locally, also without an address");
+    }
     m68k_write32(&ctx, COPY + IO_DATA, tail + 1);
     check_refusal(&ctx, &cpu, COPY, IOERR_BADLENGTH, "truncated first event");
     m68k_write32(&ctx, COPY + IO_DATA, 0);

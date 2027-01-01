@@ -2789,7 +2789,7 @@ and the native event is left alone. Inserted events, copies and their
 payloads are backed by native storage for the rest of the dispatch.
 `IND_REMHANDLER`, `CloseDevice`, and task exit wait for the input task to
 remove the handler before freeing that storage. `IND_WRITEEVENT` translates
-up to 16 chained `InputEvent`s.
+only the `InputEvent` at `io_Data` and passes a null `ie_NextEvent`.
 
 ### IORequest Shadow Layouts
 
@@ -3241,12 +3241,13 @@ Messages the code prints mark the first group.
   would read the program's events with native fields.
 - `IND_WRITEEVENT` copies the four previous-key bytes for `IECLASS_RAWKEY`
   and two words for `IECLASS_NULL`, `IECLASS_RAWMOUSE`, `IECLASS_POINTERPOS`,
-  `IECLASS_TIMER` and `IECLASS_NEWMOUSE`. Any other class passes only when
-  its position is zero, since it can hold an address there. Otherwise the
-  chain is refused with `IOERR_NOCMD`.
-  A short bound request, a missing or incomplete 22-byte event or more
-  than 16 events returns `IOERR_BADLENGTH`. All requests share one
-  translated chain. Wait for one request before sending the next.
+  `IECLASS_TIMER`, `IECLASS_NEWMOUSE` and `IECLASS_NEWPOINTERPOS` with
+  `IESUBCLASS_COMPATIBLE`. The other subclasses of `IECLASS_NEWPOINTERPOS`
+  hold an address and are refused with `IOERR_NOCMD`. So is any other class
+  whose position is not zero, since it can hold an address there.
+  A short bound request or a missing or incomplete 22-byte event returns
+  `IOERR_BADLENGTH`. All requests share one translated event.
+  Wait for one request before sending the next.
 - `keyboard.device` refuses `KBD_READEVENT` with `IOERR_NOCMD`. The driver
   would write native events into the buffer. `KBD_READMATRIX` transfers bytes.
 - `AbortIO()` returns zero whatever the native device answers. Collect the

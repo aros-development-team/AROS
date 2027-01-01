@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the focused audio-copied-requests regression against an AROS source tree."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
 import argparse
@@ -34,7 +34,7 @@ def audio_device_bridge(root, source, intern):
     bridge = source[source.index('void *shadow_lookup'):]
     bridge = submission_commands(root) + event_classes(root) + device_prelude(intern) + bridge
     start = bridge.index('/* The m68k InputEvent union')
-    end = bridge.index('static struct InputEvent input_events', start)
+    end = bridge.index('static struct InputEvent input_event;', start)
     # A call to either input-only operation is a dispatch error in these tests.
     stubs = '''static void input_remove_handlers(struct M68KEmuContext *ctx,
                                   struct M68KIoMap *map, struct Task *task)
@@ -49,7 +49,7 @@ static void input_handler_complete(struct M68KEmuContext *ctx,
 }
 
 '''
-    return bridge[:start] + stubs + bridge[end:]
+    return bridge[:start] + stubs + function(source, 'input_has_xy') + '\n' + bridge[end:]
 
 
 def prepare(root, output):

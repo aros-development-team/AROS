@@ -266,7 +266,8 @@ that use clipboard hooks (`CBD_CHANGEHOOK`) or deferred posting (`CBD_POST`),
 disk change interrupts, extended `trackdisk.device` requests, keyboard
 reset handlers or `IND_ADDEVENT`. It also refuses `NSCMD_DEVICEQUERY`,
 `TD_GETGEOMETRY`, keyboard and gameport event reads, gameport trigger
-commands and unsupported event classes in `IND_WRITEEVENT`.
+commands and unsupported event classes in `IND_WRITEEVENT`. These include
+the PIXEL, TABLET and NEWTABLET subclasses of `IECLASS_NEWPOINTERPOS`.
 
 When the program holds the lock and waits for input.device in
 `DoSyncAction()`, its 68k input handlers pass the chain on when they detect the wait,
