@@ -304,7 +304,13 @@ static void writedecl(FILE *out, struct config *cfg)
                     "    ULONG taskopencount;\n"
                     "    struct Task *task;\n"
                     "    APTR retaddr;\n"
+                    "    /* The base this task had before, restored when this one closes */\n"
                     "    LIBBASETYPEPTR oldpertaskbase;\n"
+                    "    /* The base this one was opened under: the one above or, without\n"
+                    "       one, the base of the parent task. Only valid while it is open. */\n"
+                    "    LIBBASETYPEPTR parentbase;\n"
+                    "    struct Task *parenttask;\n"
+                    "    struct MinNode opennode;\n"
             );
         }
         fprintf(out,
@@ -320,9 +326,50 @@ static void writedecl(FILE *out, struct config *cfg)
             }
             fprintf(out,
                     "static LONG __pertaskslot;\n"
+                    "/* All open per-task bases. A pointer from a task storage slot may name\n"
+                    "   a base that has been closed and freed since, so it must be found\n"
+                    "   here before it is dereferenced. Forbid() protects the list; on SMP\n"
+                    "   LDDemon also serializes the opens and closes of one library. */\n"
+                    "static struct MinList __openbases;\n"
+                    "/* Returns base if it is open and belongs to task, or else NULL. The\n"
+                    "   memory of a closed base may hold the base of another task by now. */\n"
+                    "static LIBBASETYPEPTR __GM_CheckOpenBase(LIBBASETYPEPTR base, struct Task *task)\n"
+                    "{\n"
+                    "    struct MinNode *node;\n"
+                    "    LIBBASETYPEPTR result = NULL;\n"
+                    "\n"
+                    "    if (base == NULL)\n"
+                    "        return NULL;\n"
+                    "    Forbid();\n"
+                    "    for (node = __openbases.mlh_Head; node->mln_Succ != NULL; node = node->mln_Succ)\n"
+                    "    {\n"
+                    "        if (node == &((struct __GM_DupBase *)base)->opennode)\n"
+                    "        {\n"
+                    "            if (((struct __GM_DupBase *)base)->task == task)\n"
+                    "                result = base;\n"
+                    "            break;\n"
+                    "        }\n"
+                    "    }\n"
+                    "    Permit();\n"
+                    "    return result;\n"
+                    "}\n"
+                    "static inline void __GM_AddOpenBase(LIBBASETYPEPTR base)\n"
+                    "{\n"
+                    "    Forbid();\n"
+                    "    AddTail((struct List *)&__openbases, (struct Node *)&((struct __GM_DupBase *)base)->opennode);\n"
+                    "    Permit();\n"
+                    "}\n"
+                    "static inline void __GM_RemOpenBase(LIBBASETYPEPTR base)\n"
+                    "{\n"
+                    "    Forbid();\n"
+                    "    Remove((struct Node *)&((struct __GM_DupBase *)base)->opennode);\n"
+                    "    Permit();\n"
+                    "}\n"
                     "LIBBASETYPEPTR __GM_GetBaseParent(LIBBASETYPEPTR base)\n"
                     "{\n"
-                    "    return ((struct __GM_DupBase *)base)->oldpertaskbase;\n"
+                    "    struct __GM_DupBase *dupbase = (struct __GM_DupBase *)base;\n"
+                    "\n"
+                    "    return __GM_CheckOpenBase(dupbase->parentbase, dupbase->parenttask);\n"
                     "}\n"
                     "static inline LIBBASETYPEPTR __GM_GetPerTaskBase(void)\n"
                     "{\n"
@@ -1361,6 +1408,9 @@ static void writeinitlib(FILE *out, struct config *cfg)
     if (cfg->options & OPTION_PERTASKBASE)
         fprintf(out,
                 "    __pertaskslot = AllocTaskStorageSlot();\n"
+                "    __openbases.mlh_Head = (struct MinNode *)&__openbases.mlh_Tail;\n"
+                "    __openbases.mlh_Tail = NULL;\n"
+                "    __openbases.mlh_TailPred = (struct MinNode *)&__openbases.mlh_Head;\n"
         );
 
     if (!(cfg->options & OPTION_NOEXPUNGE) && cfg->modtype!=RESOURCE)
@@ -1543,24 +1593,25 @@ static void writeopenlib(FILE *out, struct config *cfg)
             if (cfg->options & OPTION_PERTASKBASE)
                 fprintf(out,
                         "    struct Task *thistask = FindTask(NULL);\n"
-                        "    LIBBASETYPEPTR oldpertaskbase = __GM_GetPerTaskBase();\n"
-                        "    if (!oldpertaskbase)\n"
-                        "       oldpertaskbase = __GM_GetParentPerTaskBase();\n"
+                        "    /* The slot may still name a dup that another task closed and\n"
+                        "       freed (an expunge sweep closing the bases a library init\n"
+                        "       opened, for instance), or a dup of an earlier incarnation of\n"
+                        "       this library that got the same slot id. Drop it then. */\n"
+                        "    LIBBASETYPEPTR oldpertaskbase = __GM_CheckOpenBase(__GM_GetPerTaskBase(), thistask);\n"
+                        "    LIBBASETYPEPTR parentbase = oldpertaskbase;\n"
+                        "    struct Task *parenttask = thistask;\n"
+                        "    if (!parentbase)\n"
+                        "    {\n"
+                        "        struct ETask *et = GetETask(thistask);\n"
+                        "        parenttask = et ? (struct Task *)et->et_Parent : NULL;\n"
+                        "        parentbase = __GM_CheckOpenBase(__GM_GetParentPerTaskBase(), parenttask);\n"
+                        "    }\n"
                         "    newlib = (struct Library *)oldpertaskbase;\n"
                         "    if (newlib)\n"
                         "    {\n"
                         "        struct __GM_DupBase *dupbase = (struct __GM_DupBase *)newlib;\n"
-                        "        /* The slot may still name a dup that another task closed and\n"
-                        "           freed (an expunge sweep closing the bases a library init\n"
-                        "           opened, for instance), or a dup of an earlier incarnation of\n"
-                        "           this library that got the same slot id. A dup is a copy of\n"
-                        "           the root it was made from, so its name pointer identifies\n"
-                        "           that root; anything else is stale and must not be reused. */\n"
-                        "        if (dupbase->task != thistask\n"
-                        "            || ((struct Library *)newlib)->lib_Node.ln_Name != ((struct Library *)LIBBASE)->lib_Node.ln_Name)\n"
-                        "            newlib = NULL;\n"
-                        "        else if (thistask->tc_Node.ln_Type == NT_PROCESS\n"
-                        "                 && dupbase->retaddr != ((struct Process *)thistask)->pr_ReturnAddr\n"
+                        "        if (thistask->tc_Node.ln_Type == NT_PROCESS\n"
+                        "            && dupbase->retaddr != ((struct Process *)thistask)->pr_ReturnAddr\n"
                         "        )\n"
                         "            newlib = NULL;\n"
                         "        else\n"
@@ -1603,7 +1654,10 @@ static void writeopenlib(FILE *out, struct config *cfg)
                         "        if (thistask->tc_Node.ln_Type == NT_PROCESS)\n"
                         "             dupbase->retaddr = ((struct Process *)thistask)->pr_ReturnAddr;\n"
                         "        dupbase->oldpertaskbase = oldpertaskbase;\n"
+                        "        dupbase->parentbase = parentbase;\n"
+                        "        dupbase->parenttask = parenttask;\n"
                         "        dupbase->taskopencount = 1;\n"
+                        "        __GM_AddOpenBase((LIBBASETYPEPTR)newlib);\n"
                         "        __GM_SetPerTaskBase((LIBBASETYPEPTR)newlib);\n"
                 );
             fprintf(out,
@@ -1615,7 +1669,8 @@ static void writeopenlib(FILE *out, struct config *cfg)
                     "        {\n");
             if (cfg->options & OPTION_PERTASKBASE)
                 fprintf(out,
-                    "            __GM_SetPerTaskBase(oldpertaskbase);\n");
+                    "            __GM_SetPerTaskBase(oldpertaskbase);\n"
+                    "            __GM_RemOpenBase((LIBBASETYPEPTR)newlib);\n");
             fprintf(out,
                     "            __freebase(newlib);\n"
                     "            ((struct Library *)LIBBASE)->lib_OpenCnt--;\n"
@@ -1742,11 +1797,11 @@ static void writecloselib(FILE *out, struct config *cfg)
             fprintf(out,
                     "    /* Only the owning task's slot chain is ours to unwind. When another\n"
                     "       task closes this dup (an expunge sweep, typically) its own slot\n"
-                    "       must be left alone; the owner's slot keeps pointing here, so mark\n"
-                    "       the dup dead before it is freed so OpenLib rejects it. */\n"
+                    "       must be left alone; the owner's slot keeps pointing here, and\n"
+                    "       OpenLib rejects it because it is no longer in the list. */\n"
                     "    if (dupbase->task == FindTask(NULL))\n"
-                    "        __GM_SetPerTaskBase(dupbase->oldpertaskbase);\n"
-                    "    dupbase->task = NULL;\n"
+                    "        __GM_SetPerTaskBase(__GM_CheckOpenBase(dupbase->oldpertaskbase, dupbase->task));\n"
+                    "    __GM_RemOpenBase(LIBBASE);\n"
             );
         fprintf(out,
                 "    __freebase(LIBBASE);\n"
