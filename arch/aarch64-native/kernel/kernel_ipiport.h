@@ -14,9 +14,6 @@
 #include "kernel_cpu.h"
 
 #define KRN_IPICALL
-#define KRN_IPICALL_MAXCPUS     4
-/* The queues are set up before exec's allocator can be used */
-#define KRN_IPICALL_STATIC
 
 /* IPI_CALL_HOOK (kernel_ipi.h): the IPI_* messages are the request bits here */
 #define KRN_IPIF_CALL           0x040

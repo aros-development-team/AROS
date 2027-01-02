@@ -230,6 +230,7 @@ static IPTR bcm2712_probe(struct ARM_Implementation *krnARMImpl, struct TagItem 
     krnARMImpl->ARMI_IRQDisable = &gic400_irq_disable;
     krnARMImpl->ARMI_IRQProcess = &gic400_irq_process;
     krnARMImpl->ARMI_IRQSetTarget = &gic400_irq_settarget;
+    krnARMImpl->ARMI_IRQTargets = GIC400_MAXCPUS;
     krnARMImpl->ARMI_IRQGetTarget = &gic400_irq_gettarget;
 
     krnARMImpl->ARMI_Init = &bcm27xx_init;

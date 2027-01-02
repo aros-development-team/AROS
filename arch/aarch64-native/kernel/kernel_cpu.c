@@ -23,6 +23,7 @@
 #include "kernel_intern.h"
 #include "kernel_debug.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 #include <kernel_objects.h>
 #include "kernel_syscall.h"
 #include "kernel_scheduler.h"
@@ -126,12 +127,6 @@ asm(
 
 spinlock_t startup_lock;
 
-#if defined(__AROSEXEC_SMP__)
-/* Filled in by exec as it creates the idle tasks. */
-struct Task *aarch64_IdleTask[AARCH64_MAXCPUS];
-struct aarch64_CPULoadData aarch64_CPULoad[AARCH64_MAXCPUS];
-#endif
-
 void cpu_Register()
 {
     uint64_t tmp;
@@ -168,7 +163,7 @@ void cpu_Register()
     if (__tls->ThisTask == NULL)
     {
         /* cpu_Init counted it as running, but it will never schedule */
-        __atomic_and_fetch(&__arm_arosintern.ARMI_AffinityMask, ~(1U << cpunum), __ATOMIC_RELEASE);
+        krnCPUMaskUnset(__arm_arosintern.ARMI_AffinityMask, cpunum);
         bug("[Kernel:%02d] FATAL : no bootstrap task - core parked\n", cpunum);
         KrnSpinUnLock(&startup_lock);
         for (;;)
@@ -332,24 +327,22 @@ void cpu_Probe(struct ARM_Implementation *krnARMImpl)
     krnARMImpl->ARMI_Delay = &cpu_Delay;
 }
 
-uint64_t aarch64_CPUHwID[AARCH64_MAXCPUS];
+uint32_t aarch64_CPUCount = 1;
+tls_t *aarch64_TLS;
 
 void cpu_Init(struct ARM_Implementation *krnARMImpl, struct TagItem *msg)
 {
     cpuid_t cpunum = GetCPUNumber();
+    uint64_t mpidr;
 
-    if (cpunum < AARCH64_MAXCPUS)
-    {
-        uint64_t mpidr;
-
-        asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-        /* Aff3 (39:32) and Aff2..Aff0 (23:0) - the hardware id */
-        aarch64_CPUHwID[cpunum] = mpidr & 0xff00ffffffULL;
-    }
+    asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    /* Aff3 (39:32) and Aff2..Aff0 (23:0) - the hardware id */
+    aarch64_TLS[cpunum].CPUHwID = mpidr & 0xff00ffffffULL;
 
     core_SetupMMU(msg);
 
-    __arm_arosintern.ARMI_AffinityMask |= (1 << cpunum);
+    /* One core starts at a time, under startup_lock */
+    krnCPUMaskSet(__arm_arosintern.ARMI_AffinityMask, cpunum);
 
     /* Enable FP/NEON access via CPACR_EL1 */
     {

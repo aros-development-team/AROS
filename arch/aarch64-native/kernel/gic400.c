@@ -52,8 +52,6 @@
 
 #define GIC400_SPURIOUS 1023
 
-#define GIC400_MAXCPUS  4
-
 static uintptr_t gic_dist;
 static uintptr_t gic_cpuif;
 
@@ -73,17 +71,10 @@ void gic400_setbase(uintptr_t dist, uintptr_t cpuif)
 }
 
 #if defined(__AROSEXEC_SMP__)
-extern void handle_ipi(uint32_t, uint32_t);
+extern void handle_ipi(uint32_t);
 
-/* SGIs carry no payload: one slot per (target, source) so two senders
- * can't clobber each other's data word. */
-struct gic_ipislot
-{
-    volatile uint32_t   is_Msg;
-    volatile uint32_t   is_Data;
-};
-
-static struct gic_ipislot gic_ipi_slot[GIC400_MAXCPUS][GIC400_MAXCPUS];
+/* SGIs carry no payload: the IPI_* bits for each core */
+static uint32_t gic_ipi_msg[GIC400_MAXCPUS];
 #endif
 
 /* PMR, GICC_CTLR and the first ISENABLER are banked per core */
@@ -278,35 +269,21 @@ void gic400_run_irq(struct KernelBase *KernelBase, int irq)
 #endif
 }
 
-void gic400_send_ipi(uint32_t ipi, uint32_t ipi_data, uint32_t cpumask)
+void gic400_send_ipi(uint32_t cpu, uint32_t ipi)
 {
 #if defined(__AROSEXEC_SMP__)
-    int src = GetCPUNumber();
-    uint32_t targets = 0;
-    int cpu;
+    if (cpu >= GIC400_MAXCPUS)
+        return;
 
-    /* Disable() keeps a Signal from re-entering. */
-    Disable();
+    __atomic_fetch_or(&gic_ipi_msg[cpu], ipi, __ATOMIC_RELEASE);
 
-    for (cpu = 0; cpu < GIC400_MAXCPUS; cpu++)
-    {
-        if (!(cpumask & (1 << cpu)))
-            continue;
-
-        gic_ipi_slot[cpu][src].is_Data = ipi_data;
-        __atomic_fetch_or(&gic_ipi_slot[cpu][src].is_Msg, ipi, __ATOMIC_RELEASE);
-        targets |= gic_cpu_mask(cpu);
-    }
-
-    /* Order the Normal-memory slots before the Device SGIR write */
+    /* Order the Normal-memory word before the Device SGIR write */
     dsb();
 
     /* Bits 23:16 are the CPU target list */
-    GICD(GICD_SGIR) = (targets << 16) | GIC400_IPI_SGI;
-
-    Enable();
+    GICD(GICD_SGIR) = (gic_cpu_mask(cpu) << 16) | GIC400_IPI_SGI;
 #else
-    (void)ipi; (void)ipi_data; (void)cpumask;
+    (void)cpu; (void)ipi;
 #endif
 }
 
@@ -314,44 +291,17 @@ void gic400_handle_ipi(void)
 {
 #if defined(__AROSEXEC_SMP__)
     int cpu = GetCPUNumber();
-    int src;
+    uint32_t msg;
 
-    for (src = 0; src < GIC400_MAXCPUS; src++)
-    {
-        /* Bits set after the exchange arrive with a fresh SGI */
-        uint32_t msg = __atomic_exchange_n(&gic_ipi_slot[cpu][src].is_Msg, 0,
-                                           __ATOMIC_ACQUIRE);
+    if (cpu >= GIC400_MAXCPUS)
+        return;
 
-        if (msg)
-            handle_ipi(msg, gic_ipi_slot[cpu][src].is_Data);
-    }
+    /* Bits set after the exchange arrive with a fresh SGI */
+    msg = __atomic_exchange_n(&gic_ipi_msg[cpu], 0, __ATOMIC_ACQUIRE);
+    if (msg)
+        handle_ipi(msg);
 #endif
 }
-
-/*
- * A source that is never acknowledged is re-presented as a fresh exception
- * rather than looping inside one dispatch, so the run length has to be
- * tracked across calls to be seen at all.
- *
- * It is tracked on the core that takes the interrupt. A shared interrupt
- * is taken where it is targeted, so its run shows on that core, and two
- * cores do not reset or tear each other's count. No source is recorded
- * as INTID 0: that is an SGI, which is never counted.
- */
-struct irq_storm
-{
-    uint32_t        last;
-    unsigned int    repeats;
-    uint64_t        since;
-};
-
-#if defined(__AROSEXEC_SMP__)
-static struct irq_storm irq_storm[AARCH64_MAXCPUS];
-#define IRQ_STORM()     (&irq_storm[GetCPUNumber()])
-#else
-static struct irq_storm irq_storm[1];
-#define IRQ_STORM()     (&irq_storm[0])
-#endif
 
 void gic400_irq_process(void)
 {
@@ -389,7 +339,7 @@ void gic400_irq_process(void)
         asm volatile("mrs %0, cntpct_el0" : "=r"(now));
         asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
 
-        storm = IRQ_STORM();
+        storm = &TLS_PTR_GET()->IRQStorm;
 
         /* Only a burst within 250ms counts, not a merely busy source */
         if ((intid != storm->last) || (now - storm->since > freq / 4))

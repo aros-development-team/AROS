@@ -31,7 +31,6 @@ LONG Processor_Init(struct ProcessorBase * ProcessorBase)
     unsigned int i;
 #if defined(__AROSEXEC_SMP__)
     struct Task *me = FindTask(NULL);
-    IPTR online = KrnGetSystemAttr(KATTR_AffinityMask);
     unsigned int cpu = 0;
     ULONG waitmask = 0;
     BYTE sigbits[ProcessorBase->cpucount];
@@ -59,9 +58,9 @@ LONG Processor_Init(struct ProcessorBase * ProcessorBase)
             /* Slot i is the i-th running core, which need not be core i */
             do
                 cpu++;
-            while ((cpu < sizeof(online) * 8) && !(online & ((IPTR)1 << cpu)));
+            while (KrnGetCPUAttr(KATTR_CPUHardwareID, cpu) == -1);
 
-            if ((cpu < sizeof(online) * 8) && ((cpuMask = KrnAllocCPUMask()) != NULL))
+            if ((cpuMask = KrnAllocCPUMask()) != NULL)
             {
                 KrnGetCPUMask(cpu, cpuMask);
                 sigbits[i] = AllocSignal(-1);

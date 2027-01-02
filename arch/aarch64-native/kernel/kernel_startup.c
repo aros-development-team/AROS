@@ -33,6 +33,7 @@
 #include "kernel_debug.h"
 #include "kernel_romtags.h"
 #include "kernel_fb.h"
+#include "kernel_cpumask.h"
 
 #include "exec_platform.h"
 
@@ -183,6 +184,7 @@ void __attribute__((used)) kernel_cstart(struct TagItem *msg)
     uart_puts("[Kernel] kernel_cstart entered\n");
     BootMsg = msg;
     tls_t *__tls;
+    IPTR tlssize;
 
     /* First find the device tree */
     while (msg->ti_Tag != TAG_DONE)
@@ -195,6 +197,7 @@ void __attribute__((used)) kernel_cstart(struct TagItem *msg)
         msg++;
     }
     msg = BootMsg;
+    aarch64_CPUCount = dt_count_cpus();
 
     uart_puts("[Kernel] calling cpu_Probe\n");
     /* Probe the CPU */
@@ -272,16 +275,20 @@ void __attribute__((used)) kernel_cstart(struct TagItem *msg)
     /* Record the framebuffer so the graphics HIDD can wrap it later. */
     krn_fb_set(fb_base, fb_w, fb_h, fb_depth, fb_pitch);
 
-    /* Allocate TLS from the protected area */
-    __tls = (void *)protupper;
-    protupper += (sizeof(tls_t) + 4095) & ~4095;
+    /* Allocate every CPU's TLS from the protected area, and the mask of
+     * running cores behind them: cpu_Init() needs both, long before there
+     * is an AllocMem() */
+    tlssize = aarch64_CPUCount * sizeof(tls_t) + krnCPUMaskSize();
+    aarch64_TLS = __tls = (void *)protupper;
+    protupper += (tlssize + 4095) & ~4095;
 
     /*
      * Zero the whole TLS block: QEMU hands us zeroed RAM, but real DRAM
      * after a warm reboot does not -- garbage ScheduleFlags/nest counts
      * would survive into steady state.
      */
-    memset(__tls, 0, sizeof(tls_t));
+    memset(__tls, 0, tlssize);
+    __arm_arosintern.ARMI_AffinityMask = __tls + aarch64_CPUCount;
 
     __tls->KernelBase = NULL;
     __tls->SysBase = NULL;

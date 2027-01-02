@@ -11,6 +11,8 @@
 
 #include <kernel_base.h>
 
+#include "kernel_cpumask.h"
+
 AROS_LH2(void, KrnGetCPUMask,
         AROS_LHA(uint32_t, id, D0),
         AROS_LHA(void *, mask, A0),
@@ -19,7 +21,7 @@ AROS_LH2(void, KrnGetCPUMask,
     AROS_LIBFUNC_INIT
 
     if (mask && (IPTR)mask != TASKAFFINITY_ANY)
-        ((uint32_t *)mask)[id >> 5] |= (1U << (id & 31));
+        krnCPUMaskSet(mask, id);
 
     AROS_LIBFUNC_EXIT
 }

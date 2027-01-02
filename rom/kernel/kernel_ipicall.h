@@ -24,10 +24,10 @@
     for ports with one CPU):
 
         KRN_IPICALL                     defined, to build this code
-        KRN_IPICALL_MAXCPUS             the most CPUs the port can have
         KRN_IPICALL_STATIC              optional: keep the queues in the kernel's
                                         own data, for a port that sets them up
                                         before exec's allocator can be used
+        KRN_IPICALL_MAXCPUS             the size of those, with KRN_IPICALL_STATIC
         KRN_IPIF_CALL                   the pending bit that means "calls"
         ULONG krnIPIPortThisCPU(void)   the number of the calling CPU
         void krnIPIPortRaise(ULONG cpu, ULONG bits)
@@ -60,7 +60,7 @@ struct IPIHook
 
 #if defined(KRN_IPICALL)
 
-/* Set up the queues of the first 'cpus' CPUs. Needs exec's allocator; can be called again for more. */
+/* Set up the queues of the first 'cpus' CPUs, once. Needs exec's allocator, unless KRN_IPICALL_STATIC. */
 void krnIPICallInit(ULONG cpus);
 
 /*

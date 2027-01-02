@@ -11,15 +11,14 @@
 
 #include <kernel_base.h>
 
-/* raspi tops out at 4 cores, so one word covers any affinity. */
-#define AARCH64_CPUMASK_BYTES   sizeof(uint32_t)
+#include "kernel_cpumask.h"
 
 AROS_LH0(void *, KrnAllocCPUMask,
         struct KernelBase *, KernelBase, 42, Kernel)
 {
     AROS_LIBFUNC_INIT
 
-    return AllocMem(AARCH64_CPUMASK_BYTES, MEMF_CLEAR | MEMF_PUBLIC);
+    return AllocMem(krnCPUMaskSize(), MEMF_CLEAR | MEMF_PUBLIC);
 
     AROS_LIBFUNC_EXIT
 }

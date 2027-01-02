@@ -11,14 +11,21 @@
 
 #include <kernel_base.h>
 
+#include "kernel_cpumask.h"
+
 AROS_LH1(void, KrnClearCPUMask,
         AROS_LHA(void *, mask, A0),
         struct KernelBase *, KernelBase, 44, Kernel)
 {
     AROS_LIBFUNC_INIT
 
+    uint32_t i;
+
     if (mask && (IPTR)mask != TASKAFFINITY_ANY)
-        *(uint32_t *)mask = 0;
+    {
+        for (i = 0; i < krnCPUMaskWords(); i++)
+            ((uint32_t *)mask)[i] = 0;
+    }
 
     AROS_LIBFUNC_EXIT
 }

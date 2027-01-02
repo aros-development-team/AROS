@@ -17,6 +17,7 @@ struct KernelBase;
 #include <kernel_syscall.h>
 
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 
 #define AROS_NO_ATOMIC_OPERATIONS
 #include <exec_platform.h>
@@ -43,20 +44,12 @@ static ULONG core_TaskUsageStamp = 0;
 /* iet_CpuAffinity is a cpumask buffer or the TASKAFFINITY_ANY sentinel,
  * never a raw bitmask. NULL is invalid and matches no CPU - masks only
  * count once exec has given every task one (EXECF_CPUAffinity). */
-static inline BOOL core_AffinityMatch(struct Task *t, uint32_t cpumask)
+static inline BOOL core_AffinityMatch(struct Task *t, uint32_t cpunum)
 {
-    void *aff;
-
     if (!(PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity))
         return TRUE;
 
-    aff = (void *)(IPTR)GetIntETask(t)->iet_CpuAffinity;
-    if ((IPTR)aff == TASKAFFINITY_ANY)
-        return TRUE;
-    if (!aff || (IPTR)aff == TASKAFFINITY_ALL_BUT_SELF)
-        return FALSE;
-
-    return (((uint32_t *)aff)[0] & cpumask) != 0;
+    return krnCPUInMask(cpunum, GetIntETask(t)->iet_CpuAffinity);
 }
 
 /* Runlist spinlock guarding a task in this state; NULL if it has no runlist. */
@@ -81,7 +74,6 @@ static inline spinlock_t *core_TaskListSpinLock(ULONG state)
 BOOL core_Schedule(void)
 {
     int cpunum = GetCPUNumber();
-    uint32_t cpumask = (1 << cpunum);
     struct Task *task = GET_THIS_TASK;
     BOOL corereschedule = TRUE;
 
@@ -119,7 +111,7 @@ BOOL core_Schedule(void)
                 */
             for (nexttask = (struct Task *)GetHead(&SysBase->TaskReady); nexttask != NULL; nexttask = (struct Task *)GetSucc(nexttask))
             {
-                if (core_AffinityMatch(nexttask, cpumask))
+                if (core_AffinityMatch(nexttask, cpunum))
                 {
                     if ((task->tc_State != TS_SPIN) &&
                         (nexttask->tc_Node.ln_Pri <= task->tc_Node.ln_Pri))
@@ -291,7 +283,6 @@ struct Task *core_Dispatch(void)
     struct Task *task = GET_THIS_TASK;
     BOOL fromReady = FALSE;
     int cpunum = GetCPUNumber();
-    uint32_t cpumask = (1 << cpunum);
     /* The run list locks are taken with interrupts off, everywhere.
      * Nestable across the recursive call below. */
     unsigned int __if = EXEC_IRQFIQ_DISABLE();
@@ -315,7 +306,7 @@ struct Task *core_Dispatch(void)
 
     for (newtask = (struct Task *)GetHead(&SysBase->TaskReady); newtask != NULL; newtask = (struct Task *)GetSucc(newtask))
     {
-        if (core_AffinityMatch(newtask, cpumask))
+        if (core_AffinityMatch(newtask, cpunum))
         {
             Remove(&newtask->tc_Node);
             if (GetIntETask(newtask))

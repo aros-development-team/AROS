@@ -13,6 +13,8 @@
 
 #include <kernel_base.h>
 
+#include "kernel_cpumask.h"
+
 AROS_LH1(void *, KrnFreeCPUMask,
         AROS_LHA(void *, mask, A0),
         struct KernelBase *, KernelBase, 43, Kernel)
@@ -21,7 +23,7 @@ AROS_LH1(void *, KrnFreeCPUMask,
 
     /* TASKAFFINITY_ANY is a sentinel, not an allocated buffer. */
     if (mask && (IPTR)mask != TASKAFFINITY_ANY)
-        FreeMem(mask, sizeof(uint32_t));
+        FreeMem(mask, krnCPUMaskSize());
 
     return NULL;
 

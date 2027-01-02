@@ -7,7 +7,7 @@
 
 /*
  * Private kernel IPI message types. Bit flags, so the mailbox SET
- * register's OR-coalescing cannot lose one. Source CPU in the top 4 bits.
+ * register's OR-coalescing cannot lose one.
  */
 
 #define IPI_NOP                 0x000
@@ -30,7 +30,7 @@ extern int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
                           int nargs, IPTR *args, APTR _KB);
 
 /* Post msg to every core in the mask; a core that has it pending already is not interrupted again */
-extern void core_SendIPI(ULONG msg, uint32_t mask);
+extern void core_SendIPI(ULONG msg, void *cpu_mask);
 
 /*
  * Drop the queued calls for one hook and object (ih_Args[1]) and wait for

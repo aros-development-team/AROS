@@ -54,15 +54,11 @@ extern struct Task *cpu_InitBootStrap(struct ExecBase *, cpuid_t);
 extern void cpu_DisposeBootStrap(struct Task *, struct ExecBase *);
 extern void aarch64_flush_cache(uintptr_t, uint32_t);
 #if defined(__AROSEXEC_SMP__)
-extern void handle_ipi(uint32_t, uint32_t);
+extern void handle_ipi(uint32_t);
 extern void core_IPIInit(void);
 
-struct cpu_ipidata
-{
-    uint32_t    ipi_data[4];
-};
-
-static struct cpu_ipidata *bcm27xx_cpuipid[4] = { 0, 0, 0, 0 };
+/* The BCM2836 has four cores, with four mailboxes each */
+#define BCM2836_CPUS    4
 
 /* Per-core scheduler heartbeat: the system timer only reaches core 0, so
  * every core arms its own CNTP as an FIQ, from the target core. */
@@ -149,16 +145,14 @@ void bcm27xx_init_cntp_timer(void)
 
 #if defined(__AROSEXEC_SMP__)
 /* AArch64 firmware parks secondaries on the spin-table, not the BCM2836
- * mailbox the 32-bit stub answers to. Address is board data:
- * /cpus/cpu@N/cpu-release-addr; 0xd8 + 8*cpu is the fallback. */
+ * mailbox the 32-bit stub answers to. Address is board data: the CPU
+ * node's cpu-release-addr; 0xd8 + 8*cpu is the fallback. */
 static volatile uint64_t *bcm27xx_cpu_release_addr(int cpu)
 {
-    char nodename[16] = "/cpus/cpu@0";
-    void *node, *prop;
+    void *node = dt_find_cpu(cpu);
+    void *prop;
     uint32_t *cells;
 
-    nodename[10] = '0' + cpu;
-    node = dt_find_node(nodename);
     prop = node ? dt_find_property(node, "cpu-release-addr") : NULL;
 
     if (prop && dt_get_prop_len(prop) >= 8)
@@ -174,11 +168,9 @@ static volatile uint64_t *bcm27xx_cpu_release_addr(int cpu)
 /* "spin-table" on the Pi 2/3/4, "psci" on the Pi 5 */
 static const char *bcm27xx_cpu_enable_method(int cpu)
 {
-    char nodename[16] = "/cpus/cpu@0";
-    void *node, *prop;
+    void *node = dt_find_cpu(cpu);
+    void *prop;
 
-    nodename[10] = '0' + cpu;
-    node = dt_find_node(nodename);
     prop = node ? dt_find_property(node, "enable-method") : NULL;
 
     return prop ? (const char *)dt_get_prop_value(prop) : NULL;
@@ -186,12 +178,10 @@ static const char *bcm27xx_cpu_enable_method(int cpu)
 
 static uint64_t bcm27xx_cpu_mpidr(int cpu)
 {
-    char nodename[16] = "/cpus/cpu@0";
-    void *node, *prop;
+    void *node = dt_find_cpu(cpu);
+    void *prop;
     uint32_t *cells;
 
-    nodename[10] = '0' + cpu;
-    node = dt_find_node(nodename);
     prop = node ? dt_find_property(node, "reg") : NULL;
 
     if (!prop || (dt_get_prop_len(prop) < 4))
@@ -345,7 +335,7 @@ void bcm27xx_init(APTR _kernelBase, APTR _sysBase)
     asm volatile("mrs %0, mair_el1" : "=r"(tmp));
     ((uint64_t *)(trampoline_dst + trampoline_data_offset))[5] = tmp; /* MAIR */
 
-    for (cpu = 1; cpu < 4; cpu++)
+    for (cpu = 1; cpu < aarch64_CPUCount; cpu++)
     {
         const char *method = bcm27xx_cpu_enable_method(cpu);
         int psci = method && (method[0] == 'p');
@@ -359,18 +349,17 @@ void bcm27xx_init(APTR _kernelBase, APTR _sysBase)
         cpu_stack = (uint64_t *)AllocMem(AROS_STACKSIZE * sizeof(uint64_t), MEMF_CLEAR);
         ((uint64_t *)(trampoline_dst + trampoline_data_offset))[2] = (uint64_t)&cpu_stack[AROS_STACKSIZE - sizeof(IPTR)];
 
-        __tls = (tls_t *)AllocMem(sizeof(tls_t) + sizeof(struct cpu_ipidata), MEMF_CLEAR);
+        __tls = &aarch64_TLS[cpu];
         __tls->SysBase = _sysBase;
         __tls->KernelBase = _kernelBase;
         __tls->CPUNumber = cpu;     /* logical id - GetCPUNumber reads this */
         /* The core itself must not allocate before it has a task */
         if ((__tls->ThisTask = cpu_InitBootStrap(SysBase, cpu)) == NULL)
         {
-            FreeMem(__tls, sizeof(tls_t) + sizeof(struct cpu_ipidata));
             FreeMem(cpu_stack, AROS_STACKSIZE * sizeof(uint64_t));
             continue;
         }
-        aarch64_flush_cache(((uintptr_t)__tls) & ~63, 512);
+        aarch64_flush_cache((uintptr_t)__tls, sizeof(tls_t));
         ((uint64_t *)(trampoline_dst + trampoline_data_offset))[3] = (uint64_t)__tls;
 
         D(bug("[Kernel:BCM27xx] %s: Attempting to wake CPU #%02d (%s)\n", __PRETTY_FUNCTION__, cpu, psci ? "psci" : "spin-table"));
@@ -428,9 +417,6 @@ void bcm27xx_init_cpu(APTR _kernelBase, APTR _sysBase)
     struct ExecBase *SysBase = (struct ExecBase *)_sysBase;
     struct KernelBase *KernelBase = (struct KernelBase *)_kernelBase;
     (void)SysBase;
-#if defined(__AROSEXEC_SMP__)
-    tls_t   *__tls = TLS_PTR_GET();
-#endif
     int cpunum = GetCPUNumber();
 
     D(bug("[Kernel:BCM27xx] %s(#%02d)\n", __PRETTY_FUNCTION__, cpunum));
@@ -447,9 +433,6 @@ void bcm27xx_init_cpu(APTR _kernelBase, APTR _sysBase)
     wr32le(BCM2836_MAILBOX3_CLR0 + (16 * cpunum), 0xffffffff);
 
 #if defined(__AROSEXEC_SMP__)
-    bcm27xx_cpuipid[cpunum] = (struct cpu_ipidata *)((uintptr_t)__tls + sizeof(tls_t));
-    D(bug("[Kernel:BCM27xx] %s: CPU #%02d IPI data @ 0x%p\n", __PRETTY_FUNCTION__, cpunum, bcm27xx_cpuipid[cpunum]));
-
     /* FIQ on all 4 mailboxes: senders index by source CPU, so enabling
      * only mailbox 0 drops every IPI from CPU 1-3. */
     wr32le(BCM2836_MAILBOX_INT_CTRL0 + (0x4 * cpunum), 0xf0);
@@ -471,31 +454,16 @@ uint64_t bcm27xx_get_time(void)
     return ((uint64_t)hi << 32) | lo;
 }
 
-void bcm27xx_send_ipi(uint32_t ipi, uint32_t ipi_data, uint32_t cpumask)
+void bcm27xx_send_ipi(uint32_t cpu, uint32_t ipi)
 {
-    int cpu;
 #if defined(__AROSEXEC_SMP__)
-    /* Index by source CPU so (sender, target) pairs never OR-collide in
-     * the SET register. Same-sender coalescing is lossless: the messages
-     * are bit flags. Disable() keeps a Signal from re-entering. */
-    int mbno = GetCPUNumber();
-    Disable();
-#endif
-
-    for (cpu = 0; cpu < 4; cpu++)
+    /* The SET register ORs, and the messages are bit flags: none is lost */
+    if (cpu < BCM2836_CPUS)
     {
-#if defined(__AROSEXEC_SMP__)
-        if ((cpumask & (1 << cpu)) && bcm27xx_cpuipid[cpu])
-        {
-            bcm27xx_cpuipid[cpu]->ipi_data[mbno] = ipi_data;
-            dsb();
-            wr32le(BCM2836_MAILBOX0_SET0 + 4 * mbno + (0x10 * cpu), ipi);
-        }
-#endif
+        /* What was posted must be seen before the interrupt */
+        dsb();
+        wr32le(BCM2836_MAILBOX0_SET0 + 4 * GetCPUNumber() + (0x10 * cpu), ipi);
     }
-
-#if defined(__AROSEXEC_SMP__)
-    Enable();
 #endif
 }
 
@@ -527,10 +495,7 @@ void bcm27xx_fiq_process()
                 /* Ack before handling: an IPI sent meanwhile must raise a new FIQ */
                 wr32le(BCM2836_MAILBOX0_CLR0 + 4 * mbno + (16 * cpunum), fiq_data);
 #if defined(__AROSEXEC_SMP__)
-                /* Pairs with the sender's dsb. */
-                dsb();
-                if (bcm27xx_cpuipid[cpunum])
-                    handle_ipi(fiq_data, bcm27xx_cpuipid[cpunum]->ipi_data[mbno]);
+                handle_ipi(fiq_data);
 #endif
             }
         }

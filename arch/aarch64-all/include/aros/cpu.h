@@ -17,7 +17,7 @@
 #endif
 
 typedef	unsigned int	cpuid_t;
-typedef	unsigned int	cpumask_t;
+typedef	void		*cpumask_t;
 
 /* Information about size and alignment,
  * the defines have to be numeric constants */

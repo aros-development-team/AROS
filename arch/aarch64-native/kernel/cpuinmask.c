@@ -11,6 +11,8 @@
 
 #include <kernel_base.h>
 
+#include "kernel_cpumask.h"
+
 AROS_LH2(BOOL, KrnCPUInMask,
         AROS_LHA(uint32_t, id, D0),
         AROS_LHA(void *, mask, A0),
@@ -18,17 +20,7 @@ AROS_LH2(BOOL, KrnCPUInMask,
 {
     AROS_LIBFUNC_INIT
 
-    /* A NULL mask is invalid and selects no CPU (exec never stores one). */
-    if (!mask)
-        return FALSE;
-
-    /* TASKAFFINITY_ANY is a sentinel, not a buffer pointer. */
-    if ((IPTR)mask == TASKAFFINITY_ANY)
-        return TRUE;
-    if ((IPTR)mask == TASKAFFINITY_ALL_BUT_SELF)
-        return (id != GetCPUNumber());
-
-    return (((uint32_t *)mask)[id >> 5] & (1U << (id & 31))) ? TRUE : FALSE;
+    return krnCPUInMask(id, mask);
 
     AROS_LIBFUNC_EXIT
 }

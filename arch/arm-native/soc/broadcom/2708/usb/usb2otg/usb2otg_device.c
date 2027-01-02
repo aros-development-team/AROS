@@ -282,11 +282,12 @@ static int FNAME_DEV(Init)(LIBBASETYPEPTR USB2OTGBase)
                                     USB2OTGBase->hd_Unit->hu_NakTimeoutInt.is_Data = USB2OTGBase->hd_Unit;
                                     USB2OTGBase->hd_Unit->hu_NakTimeoutInt.is_Code = (VOID_FUNC)FNAME_DEV(NakTimeoutInt);
 
-                                    USB2OTGBase->hd_Unit->hu_WorkerAffinity = 0;
-                                    KrnGetCPUMask(0, &USB2OTGBase->hd_Unit->hu_WorkerAffinity);
+                                    if (!(USB2OTGBase->hd_Unit->hu_WorkerAffinity = KrnAllocCPUMask()))
+                                        return FALSE;
+                                    KrnGetCPUMask(0, USB2OTGBase->hd_Unit->hu_WorkerAffinity);
                                     USB2OTGBase->hd_Unit->hu_WorkerTask = NewCreateTask(
                                         TASKTAG_NAME, "USB2OTG Worker",
-                                        TASKTAG_AFFINITY, &USB2OTGBase->hd_Unit->hu_WorkerAffinity,
+                                        TASKTAG_AFFINITY, USB2OTGBase->hd_Unit->hu_WorkerAffinity,
                                         /* Stands in for the software
                                          * interrupt the non-SMP build uses,
                                          * so it must outrank application

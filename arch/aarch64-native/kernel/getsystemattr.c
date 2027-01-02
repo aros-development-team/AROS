@@ -19,6 +19,7 @@
 #if defined(__AROSEXEC_SMP__)
 #include "etask.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 #endif
 
 #include <proto/kernel.h>
@@ -43,22 +44,21 @@
  */
 void core_CPULoadTick(void)
 {
-    unsigned int cpu = GetCPUNumber();
-    struct aarch64_CPULoadData *cl;
+    tls_t *__tls = TLS_PTR_GET();
+    struct aarch64_CPULoadData *cl = &__tls->CPULoad;
     struct Task *idler;
     struct IntETask *iet;
     UQUAD now;
     ULONG idleNow, window, load = 0;
 
-    if ((cpu >= AARCH64_MAXCPUS) || !__arm_arosintern.ARMI_GetTime)
+    if (!__arm_arosintern.ARMI_GetTime)
         return;
 
     /* Pairs with the release store in Exec_ARMCreateIdleTask() */
-    idler = __atomic_load_n(&aarch64_IdleTask[cpu], __ATOMIC_ACQUIRE);
+    idler = __atomic_load_n(&__tls->IdleTask, __ATOMIC_ACQUIRE);
     if (!idler || !(iet = GetIntETask(idler)))
         return;
 
-    cl = &aarch64_CPULoad[cpu];
     now = __arm_arosintern.ARMI_GetTime();
 
     /* The window is still open */
@@ -90,12 +90,12 @@ void core_CPULoadTick(void)
 
 /* 0 until the core has ticked through its first window, and for a core
  * that never started */
-static intptr_t krnCPULoad(unsigned int cpu)
+intptr_t krnCPULoad(unsigned int cpu)
 {
-    if (cpu >= AARCH64_MAXCPUS)
+    if (cpu >= aarch64_CPUCount)
         return 0;
 
-    return (intptr_t)__atomic_load_n(&aarch64_CPULoad[cpu].cpl_LastLoad, __ATOMIC_RELAXED);
+    return (intptr_t)__atomic_load_n(&aarch64_TLS[cpu].CPULoad.cpl_LastLoad, __ATOMIC_RELAXED);
 }
 #endif
 
@@ -119,7 +119,16 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
         return (intptr_t)__arm_arosintern.ARMI_PeripheralBase;
 
     case KATTR_AffinityMask:
-        return (intptr_t)__arm_arosintern.ARMI_AffinityMask;
+    {
+        /* IPTR-wide, so it describes at most the first 64 */
+        const uint32_t *online = __arm_arosintern.ARMI_AffinityMask;
+        IPTR mask = online[0];
+
+        if (krnCPUMaskWords() > 1)
+            mask |= (IPTR)online[1] << 32;
+
+        return (intptr_t)mask;
+    }
 
     case KATTR_FrameBuffer:
         return (intptr_t)krn_fb_base();

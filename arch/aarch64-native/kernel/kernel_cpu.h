@@ -85,55 +85,25 @@ static inline int GetCPUNumber() {
     return (int)__tls->CPUNumber;
 }
 
-static inline void SendIPISelf(uint32_t ipi, uint32_t ipi_param)
-{
-    int cpu = GetCPUNumber();
-    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, (1 << cpu));
-}
+/* CPUs in the device tree, running or not. Set before the first mask is
+ * made and fixed from then on: a mask is freed by the size it was made. */
+extern uint32_t aarch64_CPUCount;
 
-static inline void SendIPIOthers(uint32_t ipi, uint32_t ipi_param)
-{
-    int cpu = GetCPUNumber();
-    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, 0xf & ~(1 << cpu));
-}
-
-static inline void SendIPIAll(uint32_t ipi, uint32_t ipi_param)
-{
-    int cpu = GetCPUNumber();
-    __arm_arosintern.ARMI_SendIPI((ipi & 0x0fffffff) | (cpu << 28), ipi_param, 0xf);
-}
+/* The TLS of each of them, by CPU number; zero for a core that never ran */
+extern tls_t *aarch64_TLS;
 
 /* Refreshes iet_CpuUsage for TaskTag_CPUUsage, from the timer IRQ. */
 #define TASKUSAGE_WINDOW        1000000 /* microseconds */
 
 void core_TaskCPUUsage(void);
 
-#define AARCH64_MAXCPUS     4
-
-/* Each core's MPIDR_EL1 affinity fields, recorded by cpu_Init() on that
-   core (KATTR_CPUHardwareID) */
-extern uint64_t aarch64_CPUHwID[AARCH64_MAXCPUS];
-
 #if defined(__AROSEXEC_SMP__)
-/*
- * Per-core load for KrnGetSystemAttr(KATTR_CPULoad + cpu): the inverse of
- * the idle task's share of the window. Its busy time is already in
- * iet_private2, so only the previous sample is kept here. A core writes
- * its own entry, from its tick; cpl_LastLoad is what other cores read.
- */
-struct aarch64_CPULoadData
-{
-    UQUAD       cpl_LastIdle;       /* idle busy time at the last sample */
-    UQUAD       cpl_LastStamp;      /* when that sample was taken (us)   */
-    ULONG       cpl_LastLoad;       /* the load that sample produced     */
-};
-
 /* How long a core's load is measured over, and so how old the figure a
  * caller gets can be. */
 #define CPULOAD_WINDOW          1000000 /* microseconds */
 
-extern struct Task *aarch64_IdleTask[AARCH64_MAXCPUS];
-extern struct aarch64_CPULoadData aarch64_CPULoad[AARCH64_MAXCPUS];
+/* The load of any core, as KATTR_CPULoad reports it */
+intptr_t krnCPULoad(unsigned int cpu);
 
 /* Closes the calling core's window when it is due. From the core's tick. */
 void core_CPULoadTick(void);

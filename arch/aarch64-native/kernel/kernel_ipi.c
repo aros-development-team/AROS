@@ -25,6 +25,7 @@
 #include "etask.h"
 
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 #include "kernel_intern.h"
 #include "kernel_debug.h"
 #include "kernel_scheduler.h"
@@ -43,7 +44,7 @@
  */
 void core_IPIInit(void)
 {
-    krnIPICallInit(KRN_IPICALL_MAXCPUS);
+    krnIPICallInit(aarch64_CPUCount);
 }
 
 /* The IPI is an FIQ or an IRQ, depending on the board: with either one
@@ -67,11 +68,7 @@ BOOL krnIPIPortCanServe(void)
 void krnIPIPortRaise(ULONG cpu, ULONG bits)
 {
     if (__arm_arosintern.ARMI_SendIPI)
-    {
-        __arm_arosintern.ARMI_SendIPI(
-            (bits & 0x0fffffff) | (GetCPUNumber() << 28),
-            0, 1U << cpu);
-    }
+        __arm_arosintern.ARMI_SendIPI(cpu, bits);
 }
 
 static void core_HandleCallHookIPI(void)
@@ -92,12 +89,33 @@ void krnIPIPortServe(void)
     krnIPIPortIntrRestore(flags);
 }
 
-void core_SendIPI(ULONG msg, uint32_t mask)
+/* Copy a mask to one that is sure to be a bitmap: the sentinels become the
+ * running cores. On the caller's stack, as interrupts cannot allocate. */
+static void core_IPIResolveMask(void *cpu_mask, ULONG *mask)
 {
-    int cpu;
+    const ULONG *from = cpu_mask;
+    ULONG i;
 
-    for (cpu = 0; cpu < KRN_IPICALL_MAXCPUS; cpu++)
-        if (mask & (1U << cpu))
+    if (((IPTR)cpu_mask == TASKAFFINITY_ANY) ||
+        ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF))
+        from = __arm_arosintern.ARMI_AffinityMask;
+
+    for (i = 0; i < krnCPUMaskWords(); i++)
+        mask[i] = from[i];
+
+    if ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF)
+        krnCPUMaskUnset(mask, GetCPUNumber());
+}
+
+void core_SendIPI(ULONG msg, void *cpu_mask)
+{
+    ULONG mask[krnCPUMaskWords()];
+    ULONG cpu;
+
+    core_IPIResolveMask(cpu_mask, mask);
+
+    for (cpu = 0; cpu < aarch64_CPUCount; cpu++)
+        if (krnCPUInMask(cpu, mask))
             krnIPIPost(cpu, msg);
 }
 
@@ -109,8 +127,7 @@ void core_CancelCallIPIs(APTR hookEntry, IPTR matchArg)
 int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
                    int nargs, IPTR *args, APTR _KB)
 {
-    int srcCpu = GetCPUNumber();
-    ULONG mask;
+    ULONG mask[krnCPUMaskWords()];
 
     (void)_KB;
 
@@ -119,34 +136,20 @@ int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
     if (nargs > IPI_CALL_HOOK_MAX_ARGS)
         return 0;
 
-    /*
-     * TASKAFFINITY_ANY / TASKAFFINITY_ALL_BUT_SELF are sentinels, not
-     * buffer pointers - resolve them to bitmaps before dereference.
-     */
-    if ((IPTR)cpu_mask == TASKAFFINITY_ANY)
-        mask = __arm_arosintern.ARMI_AffinityMask;      /* the online cores */
-    else if ((IPTR)cpu_mask == TASKAFFINITY_ALL_BUT_SELF)
-        mask = __arm_arosintern.ARMI_AffinityMask & ~(1U << srcCpu);
-    else
-        mask = *(uint32_t *)cpu_mask;
-
-    krnIPICall(hook, &mask, 1, async ? TRUE : FALSE, nargs, args);
+    core_IPIResolveMask(cpu_mask, mask);
+    krnIPICall(hook, mask, krnCPUMaskWords(), async ? TRUE : FALSE, nargs, args);
 
     return 1;
 }
 
-void handle_ipi(uint32_t ipi, uint32_t ipi_data)
+void handle_ipi(uint32_t ipi_msg)
 {
-    int cpu = GetCPUNumber();
-    uint32_t ipi_src = (ipi >> 28) & 0xF;
-    uint32_t ipi_msg = ipi & ~(0xF << 28);
-
     /* What was posted for this core. Taking it here means that a request
      * posted from now on interrupts again. */
     ipi_msg |= krnIPIAck(~0UL);
 
-    D(bug("[Kernel:IPI] %s: Core #%02d IPI Msg %08x:%08x from Core #%02d\n",
-        __PRETTY_FUNCTION__, cpu, ipi_msg,  ipi_data, ipi_src));
+    D(bug("[Kernel:IPI] %s: Core #%02d IPI Msg %08x\n",
+        __PRETTY_FUNCTION__, GetCPUNumber(), ipi_msg));
 
     /* Bit flags: the mailbox SET register OR-coalesces, so one delivery
      * can carry several messages. Test each bit. */

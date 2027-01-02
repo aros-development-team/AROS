@@ -3,9 +3,9 @@
 
     Desc: KrnGetCPUAttr() - AArch64.
 
-    The documented per-CPU form of the attributes. The load is read
-    through KrnGetSystemAttr(KATTR_CPULoad + n), the older form, which
-    stays for compatibility; each core works its own out from its tick.
+    The documented per-CPU form of the attributes. The older form of the
+    load, KrnGetSystemAttr(KATTR_CPULoad + n), stays for compatibility and
+    reaches only the first 32; each core works its own out from its tick.
 */
 
 #include <aros/kernel.h>
@@ -15,6 +15,7 @@
 
 #include "kernel_intern.h"
 #include "kernel_cpu.h"
+#include "kernel_cpumask.h"
 
 #include <proto/kernel.h>
 
@@ -27,20 +28,21 @@ AROS_LH2(intptr_t, KrnGetCPUAttr,
 {
     AROS_LIBFUNC_INIT
 
-    if (cpu >= KrnGetCPUCount())
+    /* Any running CPU, also one above a hole in the numbering */
+    if ((cpu >= aarch64_CPUCount) || !krnCPUInMask(cpu, __arm_arosintern.ARMI_AffinityMask))
         return -1;
 
     switch (id)
     {
     case KATTR_CPULoad:
-        if (cpu < (KATTR_CPULoad_END - KATTR_CPULoad))
-            return KrnGetSystemAttr(KATTR_CPULoad + cpu);
-        break;
+#if defined(__AROSEXEC_SMP__)
+        return krnCPULoad(cpu);
+#else
+        return KrnGetSystemAttr(KATTR_CPULoad);
+#endif
 
     case KATTR_CPUHardwareID:
-        if (cpu < AARCH64_MAXCPUS)
-            return (intptr_t)aarch64_CPUHwID[cpu];
-        break;
+        return (intptr_t)aarch64_TLS[cpu].CPUHwID;
     }
 
     return -1;
