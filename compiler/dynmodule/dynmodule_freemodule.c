@@ -32,13 +32,21 @@ void dynmodule__InternalFreeModule(int slotid)
     msg.Message.mn_ReplyPort    = replyport;
     msg.IFMsgType               = DMIFMSG_Close;
 
-    if ((dmmport = FindPort((CONST_STRPTR)dynmoduleslots[slotid].pnam)) == dynmod->dmi_IFMsgPort) {
-        __dynmodulemsg_t *reply;
-        D(bug("[DynLink] %s: Sending IF Close Msg to Port @ 0x%p\n", __func__, dmmport));
+    /* The module may delete its port at any time outside Forbid() */
+    Forbid();
+    dmmport = FindPort((CONST_STRPTR)dynmoduleslots[slotid].pnam);
+    if (dmmport == dynmod->dmi_IFMsgPort)
         PutMsg(dmmport, (struct Message *)&msg);
-        while ((reply = (__dynmodulemsg_t *)GetMsg(replyport)) == NULL) {
+    Permit();
+
+    if (dmmport == dynmod->dmi_IFMsgPort) {
+        D(bug("[DynLink] %s: Sent IF Close Msg to Port @ 0x%p\n", __func__, dmmport));
+        while (GetMsg(replyport) == NULL) {
             Delay(2);
-            if (FindPort((CONST_STRPTR)dynmoduleslots[slotid].pnam) != dynmod->dmi_IFMsgPort)
+            Forbid();
+            dmmport = FindPort((CONST_STRPTR)dynmoduleslots[slotid].pnam);
+            Permit();
+            if (dmmport != dynmod->dmi_IFMsgPort)
                 break;
         }
     }
