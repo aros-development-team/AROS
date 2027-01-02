@@ -2583,6 +2583,8 @@ VOID int_openscreen(struct OpenScreenActionMsg *msg,
 
         rmsg.lock = FALSE;
         int_RethinkDisplay(&rmsg,IntuitionBase);
+        /* Set the initial pointer position before the first window opens. */
+        notify_mousemove_screensandwindows(IntuitionBase);
     }
 
 #ifdef SKINS
