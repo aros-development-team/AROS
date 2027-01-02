@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2010-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 2010-2027, The AROS Development Team. All rights reserved.
 
     Desc: GetCPUInfo() - Provides information about installed CPUs
 */
@@ -7,8 +7,10 @@
 #define DEBUG 0
 
 #include <aros/debug.h>
+#include <aros/kernel.h>
 #include <exec/types.h>
 #include <aros/libcall.h>
+#include <proto/kernel.h>
 #include <proto/utility.h>
 #include <resources/processor.h>
 
@@ -257,7 +259,11 @@
             *((UQUAD *)passedTag->ti_Data) = 0;
             break;
         case(GCIT_ProcessorLoad):
-            *((ULONG *)passedTag->ti_Data) = 0;
+            {
+                intptr_t load = KrnGetCPUAttr(KATTR_CPULoad, selected);
+
+                *((ULONG *)passedTag->ti_Data) = (load == -1) ? 0 : (ULONG)load;
+            }
             break;
         case(GCIT_FrontsideSpeed):
             *((UQUAD *)passedTag->ti_Data) = 0;

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2014, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <exec/execbase.h>
@@ -32,7 +32,7 @@ struct KernelBase *AllocKernelBase(struct ExecBase *SysBase)
     /* Skip past the vector table */
     KernelBase = mem + i;
 
-    KernelBase->kb_PlatformData = AllocMem(sizeof(struct PlatformData), MEMF_ANY);
+    KernelBase->kb_PlatformData = AllocMem(sizeof(struct PlatformData), MEMF_CLEAR);
     D(bug("[KRN] PlatformData %p\n", KernelBase->kb_PlatformData));
 
     if (!KernelBase->kb_PlatformData)

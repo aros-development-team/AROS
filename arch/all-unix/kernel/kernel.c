@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Initialize the interface to the "hardware".
 */
@@ -155,6 +155,13 @@ static void core_IRQ(int sig, regs_t *sc)
     /* Just additional protection - what if there's more than 32 signals? */
     if (sig < IRQ_COUNT)
         krnRunIRQHandlers(KernelBase, sig);
+
+#if DEBUG
+    if (sig == SIGVTALRM)
+#else
+    if (sig == SIGALRM)
+#endif
+        cpu_LoadTick(KernelBase->kb_PlatformData);
 
     if (UKB(KernelBase)->SupervisorCount == 1)
         core_ExitInterrupt(sc);

@@ -95,6 +95,11 @@ struct PlatformData
 #ifdef HOST_OS_darwin
     void                   *aros_host_thread;   /* pthread_self() of AROS's thread */
 #endif
+    /* CPU load, see cpu_LoadTick() */
+    struct Task            *running;        /* Task on the CPU, NULL when idle      */
+    uint64_t                load_wall;      /* Start of the current window, ns      */
+    uint64_t                load_cpu;       /* CPU time used by then, ns            */
+    uint32_t                load;           /* Load in the last complete window     */
 };
 
 struct SignalTranslation
@@ -107,3 +112,4 @@ struct SignalTranslation
 extern struct SignalTranslation const sigs[];
 
 void cpu_DispatchContext(struct Task *task, regs_t *regs, struct PlatformData *pdata);
+void cpu_LoadTick(struct PlatformData *pdata);
