@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: AMDGPU Hidd initialisation code
 */
@@ -13,6 +13,8 @@
 #define __OOP_NOATTRBASES__
 
 #include <proto/exec.h>
+#include <proto/dos.h>
+#include <dos/dostags.h>
 #include <proto/oop.h>
 #include <exec/types.h>
 #include <exec/lists.h>
@@ -32,6 +34,55 @@ static struct OOP_ABDescr abd[] =
     { IID_Hidd_PixFmt,  &HiddPixFmtAttrBase },
     { NULL,             NULL                }
 };
+
+struct Amdgpu_KMS_Start
+{
+    struct Amdgpu_KMS   *kms;
+    struct Task         *parent;
+    LONG                sigbit;
+    BOOL                ok;
+    volatile BOOL       done;
+};
+
+static void Amdgpu_KMS_StartMain(void)
+{
+    struct Amdgpu_KMS_Start *ks = FindTask(NULL)->tc_UserData;
+
+    ks->ok = Amdgpu_KMS_Init(ks->kms);
+    ks->done = TRUE;
+    Signal(ks->parent, 1UL << ks->sigbit);
+}
+
+/*
+ * A library loaded from disk is initialised under Forbid(). Bringing the
+ * card up waits for the driver's own tasks, so it is done in a process.
+ */
+static BOOL Amdgpu_KMS_Start(struct Amdgpu_KMS *kms)
+{
+    struct Amdgpu_KMS_Start ks;
+
+    ks.kms = kms;
+    ks.parent = FindTask(NULL);
+    ks.ok = FALSE;
+    ks.done = FALSE;
+    ks.sigbit = AllocSignal(-1);
+    if (ks.sigbit < 0)
+        return FALSE;
+
+    if (CreateNewProcTags(
+            NP_Name, (IPTR)"amdgpu start",
+            NP_Entry, (IPTR)Amdgpu_KMS_StartMain,
+            NP_StackSize, 512 * 1024,
+            NP_UserData, (IPTR)&ks,
+            TAG_DONE))
+    {
+        while (!ks.done)
+            Wait(1UL << ks.sigbit);
+    }
+    FreeSignal(ks.sigbit);
+
+    return ks.ok;
+}
 
 static int Amdgpu_Init(LIBBASETYPEPTR LIBBASE)
 {
@@ -55,7 +106,7 @@ static int Amdgpu_Init(LIBBASETYPEPTR LIBBASE)
      * The amdgpu driver finds the card, brings it up and owns it from
      * here on; the hidd talks to it as a DRM client.
      */
-    if (!Amdgpu_KMS_Init(&xsd->kms))
+    if (!Amdgpu_KMS_Start(&xsd->kms))
     {
         /* with its tasks up the driver cannot be unloaded; the class just declines */
         if (xsd->kms.started)
