@@ -23,6 +23,7 @@ void  close_port  ( void );					/* Shutdown port */
 void  handle_port ( void );
 void  handle_menu ( LONG MenuID );
 void  handle_kbd  ( Project );
+void  close_panel ( Project );
 
 char send_pref(PREFS *prefs, ULONG class);
 char find_janoed( StartUpArgs *args );
