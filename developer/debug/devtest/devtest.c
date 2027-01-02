@@ -2834,8 +2834,8 @@ bandwidth_wait(UWORD iocmd, struct IOExtTD *tio, uint64_t offset,
 #ifdef __AROS__
 /*
  * get_idle_time() returns the CPU time used by the idle task in EClock
- * ticks. AROS counts it for every task, and not all of its schedulers call
- * tc_Launch.
+ * ticks. AROS counts it for every task, so this needs no tc_Switch and
+ * tc_Launch hooks.
  */
 static uint
 get_idle_time(void)
