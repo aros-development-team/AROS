@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc: Find and mount partitions.
 */
@@ -23,15 +23,21 @@
 #include <proto/expansion.h>
 #include <proto/partition.h>
 #include <proto/bootloader.h>
+#include <proto/dos.h>
 
 #include <aros/debug.h>
 #include <aros/macros.h>
 
+#include "../../../expansion/expansion_intern.h"
 #include "massstorage.h"
 #include "massstorage.class.h"
 
 #define PartitionBase ncm->ncm_ClsBase->nh_PartitionBase
 #define ExpansionBase ncm->ncm_ClsBase->nh_ExpansionBase
+#define DOSBase ncm->ncm_ClsBase->nh_DOSBase
+
+/* Number of names tried for one partition: DH0, DH0.1 ... DH0.31 */
+#define MAX_NAMES 32
 
 #define uppercase(x) ((x >= 'a' && x <= 'z') ? (x & 0xdf) : x)
 
@@ -135,12 +141,130 @@ static ULONG GetOffset(struct NepClassMS *ncm,
     return offset;
 }
 
+/* Returns 0 if bname is name, n if it is name.n, -1 if it is another name. */
+static LONG NameSuffix(BSTR bname, CONST_STRPTR name, ULONG baselen)
+{
+    CONST_STRPTR str;
+    ULONG len, i;
+    LONG suffix = 0;
+
+    if (bname == BNULL)
+        return -1;
+    str = AROS_BSTR_ADDR(bname);
+    len = AROS_BSTR_strlen(bname);
+
+    if (len < baselen || strnicmp(str, name, baselen) != 0)
+        return -1;
+    if (len == baselen)
+        return 0;
+    if (len < baselen + 2 || len > baselen + 3 ||
+        str[baselen] != '.' || str[baselen + 1] == '0')
+        return -1;
+
+    for (i = baselen + 1; i < len; i++)
+    {
+        if (str[i] < '0' || str[i] > '9')
+            return -1;
+        suffix = suffix * 10 + str[i] - '0';
+    }
+    return suffix;
+}
+
+/* Does the node describe blocks of this unit that the partition covers too? */
+static BOOL SharesBlocks(struct NepClassMS *ncm, struct DeviceNode *dn,
+                         const struct DosEnvec *de)
+{
+    struct FileSysStartupMsg *fssm = BADDR(dn->dn_Startup);
+    struct DosEnvec *other;
+    UQUAD size, othersize;
+
+    /* dn_Startup may also be a number or a string */
+    if (fssm <= (struct FileSysStartupMsg *)0x1000 || !TypeOfMem(fssm))
+        return FALSE;
+    other = BADDR(fssm->fssm_Environ);
+    if (!TypeOfMem(other) || !TypeOfMem(BADDR(fssm->fssm_Device)) ||
+        other->de_TableSize < DE_UPPERCYL || other->de_TableSize >= 32)
+        return FALSE;
+    if (!MatchPartition(ncm, NULL, fssm))
+        return FALSE;
+
+    size = (UQUAD)de->de_Surfaces * de->de_BlocksPerTrack * de->de_SizeBlock;
+    othersize = (UQUAD)other->de_Surfaces * other->de_BlocksPerTrack *
+        other->de_SizeBlock;
+
+    return de->de_LowCyl * size < ((UQUAD)other->de_HighCyl + 1) * othersize &&
+        other->de_LowCyl * othersize < ((UQUAD)de->de_HighCyl + 1) * size;
+}
+
+/*
+ * Append .n to the name if another drive already uses it. Returns FALSE if
+ * there is nothing to add, because the partition has a node already or all
+ * names are taken. The caller holds BootSemaphore.
+ */
+static BOOL MakeUniqueName(struct NepClassMS *ncm, STRPTR name, ULONG size,
+                           const struct DosEnvec *de)
+{
+    BOOL used[MAX_NAMES] = { FALSE };
+    BOOL mounted = FALSE;
+    ULONG len = strnlen(name, size);
+    LONG suffix;
+
+    /* AddBootNode() uses the same flag to choose between the two lists */
+    if (!(IntExpBase(ExpansionBase)->Flags & EBF_DOSFLAG))
+    {
+        struct BootNode *bn;
+
+        ForeachNode(&IntExpBase(ExpansionBase)->MountList, bn)
+        {
+            struct DeviceNode *dn = bn->bn_DeviceNode;
+
+            if (dn == NULL)
+                continue;
+            suffix = NameSuffix(dn->dn_Name, name, len);
+            if (suffix < 0 || suffix >= MAX_NAMES)
+                continue;
+            used[suffix] = TRUE;
+            if (SharesBlocks(ncm, dn, de))
+                mounted = TRUE;
+        }
+    }
+    else if (GM_UNIQUENAME(nOpenDOS)(ncm->ncm_ClsBase))
+    {
+        struct DosList *dl = LockDosList(LDF_DEVICES | LDF_ASSIGNS | LDF_READ);
+
+        while ((dl = NextDosEntry(dl, LDF_DEVICES | LDF_ASSIGNS)) != NULL)
+        {
+            suffix = NameSuffix(dl->dol_Name, name, len);
+            if (suffix < 0 || suffix >= MAX_NAMES)
+                continue;
+            used[suffix] = TRUE;
+            if (dl->dol_Type == DLT_DEVICE &&
+                SharesBlocks(ncm, (struct DeviceNode *)dl, de))
+                mounted = TRUE;
+        }
+        UnLockDosList(LDF_DEVICES | LDF_ASSIGNS | LDF_READ);
+    }
+
+    if (mounted)
+        return FALSE;
+
+    for (suffix = 0; suffix < MAX_NAMES; suffix++)
+    {
+        if (!used[suffix])
+        {
+            if (suffix > 0)
+                snprintf(name + len, size - len, ".%d", (int)suffix);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static VOID AddPartitionVolume(struct NepClassMS *ncm,
                                struct FileSysStartupMsg *fssm,
                                struct PartitionHandle *table,
                                struct PartitionHandle *pn)
 {
-    UBYTE name[32];
     ULONG i, blockspercyl;
     const struct PartitionAttribute *attrs;
     IPTR tags[7];
@@ -156,6 +280,8 @@ static VOID AddPartitionVolume(struct NepClassMS *ncm,
         MEMF_PUBLIC | MEMF_CLEAR);
     if (pp)
     {
+        UBYTE name[32 + 3]; /* room for .n */
+
         attrs = QueryPartitionAttrs(table);
         while ((attrs->attribute != PTA_DONE) && (attrs->attribute != PTA_NAME))
             attrs++;  /* look for name attr */
@@ -262,6 +388,17 @@ static VOID AddPartitionVolume(struct NepClassMS *ncm,
         if (handler != NULL)
         {
             D(bug("[Boot] found handler: %s\n", handler));
+
+            /* Nobody may add a node between the choice of the name and ours */
+            ObtainSemaphore(&IntExpBase(ExpansionBase)->BootSemaphore);
+            if (!MakeUniqueName(ncm, name, sizeof(name),
+                (struct DosEnvec *)&pp[4]))
+            {
+                ReleaseSemaphore(&IntExpBase(ExpansionBase)->BootSemaphore);
+                FreeVec(pp);
+                return;
+            }
+
             devnode = MakeDosNode(pp);
             if (devnode != NULL)
             {
@@ -279,9 +416,11 @@ static VOID AddPartitionVolume(struct NepClassMS *ncm,
                     AddBootNode(bootable ? pp[4 + DE_BOOTPRI] : -128, ADNF_STARTPROC, devnode, NULL);
                     D(bug("[Boot] AddBootNode(%b, 0, 0x%p, NULL)\n",
                         devnode->dn_Name, pp[4 + DE_DOSTYPE]));
+                    ReleaseSemaphore(&IntExpBase(ExpansionBase)->BootSemaphore);
                     return;
                 }
             }
+            ReleaseSemaphore(&IntExpBase(ExpansionBase)->BootSemaphore);
         }
         FreeVec(pp);
     }

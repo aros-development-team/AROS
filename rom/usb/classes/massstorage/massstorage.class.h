@@ -93,11 +93,13 @@ LONG nStartStop(struct NepClassMS *ncm, struct IOStdReq *ioreq);
 BOOL nStartRemovableTask(struct Library *ps, struct NepMSBase *nh);
 struct NepMSBase * GM_UNIQUENAME(nAllocRT)(void);
 void GM_UNIQUENAME(nFreeRT)(struct NepMSBase *nh);
+BOOL GM_UNIQUENAME(nOpenDOS)(struct NepMSBase *nh);
 void nUnmountPartition(struct NepClassMS *ncm);
 LONG nIOCmdTunnel(struct NepClassMS *ncm, struct IOStdReq *ioreq);
 LONG nScsiDirectTunnel(struct NepClassMS *ncm, struct SCSICmd *scsicmd);
 
 BPTR CreateSegment(struct NepClassMS *ncm, const ULONG *MyData);
+BOOL MatchPartition(struct NepClassMS *ncm, struct DosEnvec *envec1, struct FileSysStartupMsg *fssm);
 struct DeviceNode * FindMatchingDevice(struct NepClassMS *ncm, struct DosEnvec *envec);
 BOOL CheckFATPartition(struct NepClassMS *ncm, ULONG startblock);
 void ProcessRDB(struct NepClassMS *ncm);
