@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
  
     Internal GadTools text class (NUMERIC_KIND and TEXT_KIND) .
 */
@@ -95,6 +95,8 @@ STATIC IPTR text_set(Class * cl, Object * o, struct opSet * msg)
                         data->flags &= ~TEXTF_COPYTEXT;
                     }
                     data->toprint = tidata;
+                    if (tidata && data->frame)
+                        SetAttrs(data->frame, IA_EdgesOnly, FALSE, TAG_DONE);
                     D(bug("GTTX_Text: %s\n", tidata));
                 }
                 retval = 1UL;
@@ -269,6 +271,10 @@ IPTR GTText__OM_NEW(Class * cl, Object * o, struct opSet *msg)
                                       GetTagData(GA_Height, 0, msg->ops_AttrList),
                                       (data->dri->dri_Resolution.X << 16) + data->dri->dri_Resolution.Y,
                                       FRAME_BUTTON, IA_Recessed);
+            /* As long as there is no text the gadget is just a border.
+               reqtools shows its own text inside such a gadget. */
+            if (data->frame && data->gadgetkind == TEXT_KIND && !data->toprint)
+                SetAttrs(data->frame, IA_EdgesOnly, TRUE, TAG_DONE);
         }
         
     }
