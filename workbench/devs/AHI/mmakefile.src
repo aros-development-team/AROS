@@ -52,6 +52,11 @@ AHI_OPTIONS+=--with-target-asflags="$(AFLAGS)"
 # values so the per-driver MODEFILE binaries (RPiPWM/RPiHDMI etc.)
 # get produced by llvm-objcopy.
 #
+# The same goes for sfdc: configure looks for "SFDC" in the whole PATH
+# before it looks for "sfdc". On a case-insensitive file system it finds
+# the sfdc of an m68k cross compiler that way, which writes gate stubs
+# that AROS cannot compile.
+#
 %build_with_configure mmake=workbench-devs-AHI-subsystem prefix=$(EXEDIR) \
     extraoptions="$(AHI_OPTIONS)" usecppflags=no gnuflags=no \
-    config_env_extra="OBJCOPY=$(OBJCOPY) STRIP=$(STRIP_PLAIN)"
+    config_env_extra="OBJCOPY=$(OBJCOPY) STRIP=$(STRIP_PLAIN) SFDC=$(SFDC)"
