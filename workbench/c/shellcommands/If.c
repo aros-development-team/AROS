@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2001, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 
     Desc:
 */
@@ -13,7 +13,7 @@
 
     SYNOPSIS
 
-        NOT/S,WARN/S,ERROR/S,FAIL/S,,EQ/K,GT/K,GE/K,VAL/S,EXISTS/K
+        NOT/S,WARN/S,ERROR/S,FAIL/S,,EQ/K,GT/K,GE/K,VAL/S,EXISTS/K,NOREQ/S
 
     LOCATION
 
@@ -45,6 +45,9 @@
                               strings as numerical values.
 
         EXISTS  <string>  --  True if the file or directory <string> exists.
+
+        NOREQ             --  With EXISTS: do not ask for a missing volume, the
+                              condition is false then.
 
 
     RESULT
@@ -98,7 +101,7 @@ static BOOL doeval(STRPTR arg1, STRPTR arg2, BYTE op, IPTR numeric, APTR DOSBase
 
 #undef NOT      /* In case <intuition/intuition.h> got included */
 
-AROS_SH10(If, 41.1,
+AROS_SH11(If, 41.2,
 AROS_SHA(BOOL, ,NOT,/S, FALSE),
 AROS_SHA(BOOL, ,WARN,/S,FALSE),
 AROS_SHA(BOOL, ,ERROR,/S, FALSE),
@@ -108,7 +111,8 @@ AROS_SHA(STRPTR, ,EQ,/K,NULL),
 AROS_SHA(STRPTR, ,GT,/K,NULL),
 AROS_SHA(STRPTR, ,GE,/K,NULL),
 AROS_SHA(BOOL, ,VAL,/S,FALSE),
-AROS_SHA(STRPTR, ,EXISTS,/K,NULL))
+AROS_SHA(STRPTR, ,EXISTS,/K,NULL),
+AROS_SHA(BOOL, ,NOREQ,/S,FALSE))
 {
 
     AROS_SHCOMMAND_INIT
@@ -156,7 +160,16 @@ AROS_SHA(STRPTR, ,EXISTS,/K,NULL))
         }
         else if(SHArg(EXISTS))
         {
-            BPTR lock = Lock(SHArg(EXISTS), SHARED_LOCK);
+            struct Process *me = (struct Process *)FindTask(NULL);
+            APTR oldwindowptr = me->pr_WindowPtr;
+            BPTR lock;
+
+            if(SHArg(NOREQ))
+                me->pr_WindowPtr = (APTR)-1;
+
+            lock = Lock(SHArg(EXISTS), SHARED_LOCK);
+
+            me->pr_WindowPtr = oldwindowptr;
 
             if((lock != BNULL) || (IoErr() == ERROR_OBJECT_IN_USE))
                 result = TRUE;
