@@ -3791,26 +3791,27 @@ D(bug("[Wanderer] %s: got FS notification ('%s' @ 0x%p) userdata = 0x%p!\n", __f
 
         if (notifyMessage_UserData != (IPTR)NULL)
         {
+            /* Suppress the refresh during a copy, but still reply to the notification. */
             if (!_isPerformingCopyOperation)
             {
-                /* Only IconWindowDrawerList, IconWindowVolumeList class at the moment */
                 D(bug("[Wanderer] %s: Icon Window contents changed .. Updating\n", __func__));
                 nodeFSHandler = (struct Wanderer_FSHandler *)notifyMessage_UserData;
                 nodeFSHandler->HandleFSUpdate(nodeFSHandler->target, notifyMessage);
             }
-            continue;
         }
-
-        ForeachNode(&_WandererIntern_FSHandlerList, nodeFSHandler)
+        else
         {
-            if ((notifyMessage_UserData == (IPTR)NULL) && (strcmp(notifyMessage->nm_NReq->nr_Name, nodeFSHandler->fshn_Node.ln_Name) == 0))
+            ForeachNode(&_WandererIntern_FSHandlerList, nodeFSHandler)
             {
-D(bug("[Wanderer] %s: Notification for special handler for '%s'\n", __func__, notifyMessage->nm_NReq->nr_Name));
-
-                nodeFSHandler->HandleFSUpdate(self, notifyMessage);
+                if (strcmp(notifyMessage->nm_NReq->nr_Name, nodeFSHandler->fshn_Node.ln_Name) == 0)
+                {
+                    D(bug("[Wanderer] %s: Notification for special handler for '%s'\n",
+                          __func__, notifyMessage->nm_NReq->nr_Name));
+                    nodeFSHandler->HandleFSUpdate(self, notifyMessage);
+                }
             }
         }
-        ReplyMsg((struct Message *)notifyMessage);
+        ReplyMsg(plainMessage);
     }
 
     return 0;
