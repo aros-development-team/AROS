@@ -1,0 +1,103 @@
+ListAR.mcc
+
+ListAR.mcc/MUIC_ListAR
+ListAR.mcc/MUIM_ListAR_RegisterImage
+ListAR.mcc/MUIM_ListAR_GetImage
+
+ListAR.mcc/MUIC_ListAR
+
+    NAME
+        MUIC_ListAR
+
+    SUPERCLASS
+        List.mui
+
+    DESCRIPTION
+        Display managed images in list entries. Register detached passive
+        Area objects while the list is not set up. Successful registration
+        transfers exclusive ownership to the list until disposal.
+        Registered images survive cleanup; their display handles do not.
+        Obtain a fresh handle during each setup cycle. An unavailable image
+        does not prevent the list or other images from being set up.
+
+    NOTES
+        Use the owning GUI task. Do not mutate or dispose the list from
+        image callbacks during lifecycle operations. Keep borrowed image
+        data valid until image disposal. Do not share registered objects
+        with another owner or register them through the legacy List API.
+        This AROS-specific subclass does not extend the List.mui API.
+
+    SEE ALSO
+        MUIM_ListAR_RegisterImage, MUIM_ListAR_GetImage
+
+ListAR.mcc/MUIM_ListAR_RegisterImage
+
+    NAME
+        MUIM_ListAR_RegisterImage
+
+    SYNOPSIS
+        result = DoMethod(obj, MUIM_ListAR_RegisterImage, (IPTR)image, index);
+
+    FUNCTION
+        Register a detached passive Area image before setup or after cleanup.
+        Transfer
+        exclusive ownership on success. Duplicate indices and objects
+        registered through this method are rejected.
+
+    INPUTS
+        obj - ListAR object.
+        image - Detached passive Area object, not used by another owner.
+        index - ULONG identifying the image within this ListAR.
+
+    RESULT
+        IPTR: TRUE on success, FALSE otherwise. Failure leaves ownership unchanged.
+        Registration fails during setup or lifecycle mutation, for a NULL
+        image, the list itself, an unavailable or nonzero parent attribute,
+        a duplicate index or object, or allocation or adapter creation failure.
+
+    NOTES
+        Use only from the owning GUI task. Do not mix legacy registrations
+        of the same image with managed registration. The caller must keep
+        borrowed source data valid until disposal. Image callbacks must not
+        mutate or dispose the list during lifecycle operations. Failed image
+        setup must unwind its own partial initialization.
+
+    SEE ALSO
+        MUIM_ListAR_GetImage
+
+ListAR.mcc/MUIM_ListAR_GetImage
+
+    NAME
+        MUIM_ListAR_GetImage
+
+    SYNOPSIS
+        handle = DoMethod(obj, MUIM_ListAR_GetImage, index);
+
+    FUNCTION
+        Obtain an opaque List image handle for display text.
+
+    INPUTS
+        obj - ListAR object.
+        index - Registered ULONG index.
+
+    RESULT
+        IPTR: Opaque handle while the registered image is available, otherwise
+        zero (including unknown indices, inactive list or lifecycle mutation).
+
+    NOTES
+        Use the owning GUI task. Obtain in the display hook. Do not retain
+        across cleanup or delete
+        the handle directly. An image whose setup fails remains unavailable
+        until the next setup cycle; other images remain usable.
+        The handle is borrowed, not an Object pointer.
+
+    EXAMPLE
+        handle = DoMethod(list, MUIM_ListAR_GetImage, (ULONG)0);
+        if (handle)
+            snprintf(text, sizeof(text), "\033O[%08lx] Item",
+                (unsigned long)handle);
+        else
+            snprintf(text, sizeof(text), "Item");
+
+    SEE ALSO
+        MUIM_ListAR_RegisterImage
