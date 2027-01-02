@@ -2317,13 +2317,10 @@ task exit skips requests on private queues and requests whose final reply
 port signals another task. On timeout it can disarm a reply port outside
 the Process that signals the departing task. Total cleanup time can be
 longer. Input handler commands can leave a reply type on an unlinked
-message. Automatic cleanup leaves a possible handler reply, its request and
-its destination in place. As before, a handler reply still queued on a 68k
-child's Process port stays there when the child returns to DOS. If DOS
-closes a packet-backed stream during exit, its default packet wait can
-dequeue the handler reply and interpret its node name as a packet pointer.
-`DoPkt()` raises `AN_AsyncPkt` if that pointer differs from the expected
-packet.
+message. Automatic cleanup leaves a possible handler reply and its request in
+place. Only the port of a departing Process is given up, as described below:
+a handler reply that is found on its list moves with its type. DOS could
+otherwise take it for a packet when it closes a stream during exit.
 
 Non-audio `CloseDevice()` polls within a shared 50 one-tick delay bound.
 When `waiting`, `waiters` or `draining` is nonzero at entry, it aborts under the
@@ -2419,10 +2416,17 @@ waiting and Exec-side abort also refuse that binding. The device
 vector can still reach native abort. When the context is freed, its
 mapping table is freed with it. The native request can remain with
 its reply destination still set, and any bridge-owned reply queue for
-it remains allocated. DOS owns the embedded Process port and can
-reclaim it before a late native reply. A lost copy can permanently defer
+it remains allocated. DOS frees the Process with its port, so the request
+must not reply there. Each native request is allocated with room for a port
+behind it. At the end of `m68k_devices_task_end()` `io_leave_port()` makes that
+port, which signals nobody, the reply port under `Disable()` and moves a reply
+that is already on the old list. If a link of that list does not match before
+the reply is found, the message keeps the old port. It does the same for the
+start message of an audio write. The request is marked as lost in every case.
+This covers the second of two Processes whose ports one request uses, and a
+request that a peer sends during the exit. A lost copy can permanently defer
 the last matching open's close and block submissions on that open and its
-other copies. Reassigning a live device's reply destination is unsafe.
+other copies.
 
 A request a child leaves outstanding (a timed-out drain, a binding retained
 on its Process port, or a queued submission task exit leaves in place, such
@@ -2475,18 +2479,41 @@ For asynchronous replies, `WaitIO` checks completion with the guest lock
 released, obtains the lock and calls native `WaitIO` to remove the
 completed reply. `DoIO()` does the same after `BeginIO()`. `GetMsg()` runs
 under the same lock and marks a reply that it takes from under a waiter as
-free, so a waiter returns the result without removing the node again. A
+free, so a waiter returns the result without removing the node again. It does
+so for a `draining` request too, because a waiter can still come in then. A
 waiter marks the reply that it collects in the same way for a second waiter,
-except on `audio.device`, see the limitations. A `timer.device` request is
-never marked free there. Its `queued` mark tells the waiter if the reply is
-still on the port. The native `AbortIO()` of a request that the timer has
-replied loops until the node has the type `NT_REPLYMSG`, and it can run
-without the program lock after another task has collected the reply. If
-the Process port is lost in between, the waiter leaves the reply there.
+except on `audio.device`, see the limitations. The result has then been
+copied out, or `result_pending` is set because that waiter was stopped. If
+a late waiter finds the free mark and no result left, it does not write to
+the program's request: the program can already have prepared the next
+command there. In three other cases it still writes the native fields there,
+except on `audio.device` and `timer.device`: if only `CheckIO()` has copied
+the result out and the reply was still on the port, if another task's new
+`DoIO()` is inside `BeginIO()` with the quick flag set, and if the Process
+port was lost during the wait. On `clipboard.device` a late `DoIO()` does so
+too, because it sets `result_pending` itself. A late `WaitIO()` there writes
+only if the request is refused, `pending` or `result_pending`.
+A device can also leave the node of a quick `DoIO()` free. Its result is
+copied out if `submitter` shows that no other task has sent a command since.
+A `timer.device` request is never marked free there. Its `queued` mark tells
+the waiter if the reply is still on the port, and its result is copied out
+only if it is still `pending` or from a quick `DoIO()`. The native
+`AbortIO()` of a request that the timer has replied loops until the node
+has the type `NT_REPLYMSG`, and it can run without the program lock after
+another task has collected the reply. If
+the Process port is lost in between, the waiter leaves the reply on the port
+behind the request.
 
 The first collector clears `waiting`. The separate count `waiters` keeps
 the slot, native request and child storage in place until the last
-`WaitIO()` or `DoIO()` caller leaves. The program can still send the same
+`WaitIO()` or `DoIO()` caller leaves. `submitter` stays set as long,
+also on `audio.device`, so a child that has taken its own result still
+takes the hold when it exits. The last caller clears it, see the limitations.
+At the end of a task no slot keeps its address. A child leaves only a hold:
+`departed` has the address from `m68k_devices_task_end()` until
+`m68k_devices_take_hold()`, which clears it and `submitter`. A task that takes
+no hold, such as one made with `AddTask()`, leaves nothing.
+The program can still send the same
 request again at that address, but not with another reply port: the late
 waiter still uses the first one, and the program could delete it. A waiter that finds a different program
 address returns `IOERR_NOCMD` without collecting the other request.
@@ -2688,7 +2715,11 @@ finishes, and submissions on it check the waiting and draining marks. An
 already-dequeued native reply can be returned by a collector while
 Paula work is still in progress. The program lock arbitrates between a
 program's `GetMsg()` and the `WaitIO()` of a single waiter removing the same
-reply, not between two waiters on an audio request.
+reply, not between two waiters on an audio request. It does not do so either
+for the reply of an `ADCMD_ALLOCATE` or `ADCMD_FREE`: Paula can release the
+lock during the copy-out, before the collector has marked the reply free.
+Another task's `WaitIO()`, or a `CloseDevice()` that was already waiting in
+Paula, can then remove the node a second time, which can damage memory.
 `WaitIO()` holds the binding across a release of the program lock so task
 exit, teardown and close can leave it in place. It does not serialize
 native collectors. Waiting for deferred native I/O can
@@ -2753,7 +2784,11 @@ m68k: DoIO / WaitIO                       DoIO retires a completed main reply an
                                           timer waits: service interrupts while pending
                                           lock released around the native wait,
                                           held again to collect the reply
-                                          io_out unless stopped during the wait
+                                          io_out unless stopped during the wait, the slot
+                                          changed, or io_collect left the request to a peer
+                                          (audio and timer: only if still pending, or after
+                                          a quick timer DoIO; clipboard WaitIO: only if
+                                          refused, pending or result_pending)
                                           WaitIO returns IOERR_NOCMD if unmapped, retained on
                                           a departed Process port or already waiting on a timer
                                           Idle open or copy returns the program's signed io_Error
@@ -3534,6 +3569,18 @@ Further limitations visible in the code:
   live reply port before it sends the request again. The old address can
   still lead to the freed native port.
   See [Device I/O Path](#device-io-path).
+- When a Process ends, the requests that still name its port get another reply
+  port. Code that has read the old address before that, and uses it afterwards
+  without the program lock, can still reach the freed Process. This can be a
+  device task, or an interrupt on another processor, in `ReplyMsg()`. The task
+  of `audio.device` also reads the flags of the port before it replies. In this
+  library it can be an `AbortIO()`, or a `BeginIO()` in `clip_begin()` or
+  `io_do_request()`, that runs without the program lock and replies, or a
+  waiter that looks at the port in `io_wait_done()` or `io_wait()`. An
+  interrupt on the same processor cannot. If a link of the old port's message
+  list does not match before the reply is found, the message keeps the old
+  port, whether or not the reply is on that list. The request is still marked
+  as lost.
 - `RawDoFmt` writes the formatted text (at most 1024 bytes) into the `PutChData`
   buffer and does not call the `PutChProc`.
 - `NewCreateTaskA` and `NewAddTask` return NULL. Neither the entry and
@@ -3550,6 +3597,12 @@ Further limitations visible in the code:
   it. Selected voices restart from their registers only if all four channels
   can be allocated together. If that allocation is refused, the channel
   stays silent with its bit set in `DMACONR`, as after a refused first start.
+- A child can lose the hold on its `audio.device` request while a quick
+  `ADCMD_ALLOCATE` or `ADCMD_FREE` of the child, or its `GetMsg()` for the
+  reply of one, is in the audio code with the program lock released. If the
+  last earlier waiter leaves then and another task begins to wait in the same
+  release, the child's exit takes no hold. That task writes into the child's
+  freed storage when it collects.
 - When two tasks wait at the same time in `WaitIO()` or `DoIO()` for the same
   request, opened or copied, `timer.device` refuses the second waiter. On
   `audio.device` both can collect the reply. The second then removes a node

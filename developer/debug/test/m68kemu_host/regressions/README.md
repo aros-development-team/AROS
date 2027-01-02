@@ -2342,7 +2342,8 @@ A peer opens an equal timer and closes the original while another
 close waits on a copy. The copy must accept a fresh command on the
 surviving open as soon as the waiter collects the abort.
 A copy that lost a child's Process port stays refused after the move.
-The fixture checks that submission leaves the old list untouched.
+The fixture checks that submission leaves the list of its port untouched and
+that the late reply does not go into the freed Process.
 
 With two waiters, the first collects while the other is still in
 `WaitIO()` or `DoIO()`. A full table refuses another copy until the
@@ -2351,6 +2352,34 @@ port detach, child storage, close during the wait, a resend collected
 by `GetMsg()`, a resend with another reply port, a private port armed for
 a newer call and refusal to wait for or collect a different program
 address.
+A child takes the result of its own request and exits while another task
+is still in `WaitIO()` on it. Its stack must stay until that task leaves,
+also after the child has sent another quick command and on `audio.device`.
+If a close that was already in Paula frees an audio request while
+`GetMsg()` takes its reply, `GetMsg()` must not touch it again.
+If a task that takes no hold ends instead, a later child at the same
+address must not be held for that request, also when a peer begins to
+wait while the exit drains it. A peer that begins to wait while Paula has
+the lock released, in a quick `BeginIO()` or in `GetMsg()`, must keep the
+child's storage too, if no earlier waiter leaves in the same release.
+If a peer's `GetMsg()` takes the reply while the exit drain is in Paula, the
+ended task must leave no address behind either.
+A peer also takes a reply with `GetMsg()` and then calls `WaitIO()` while a
+clipboard `SendIO()` or `BeginIO()`, a close or an exit drain still has the
+request marked as draining. The reply must not be removed twice.
+A peer also collects the reply of a console read, an `input.device` key
+period or a timer delay with `WaitIO()` or `GetMsg()` and prepares the
+request again, in some cases after a quick command of its own. The late
+caller must return the error and leave the new fields alone. If the peer is
+stopped before it copies the result out, the late `DoIO()` must do that. If
+the peer has sent a handler command that releases the lock, the late caller
+must keep that command's mark, so that the request cannot be sent again.
+A peer also waits for and resends a request between the lock release in
+`DoIO()` and the device's first read of it, after the device has returned
+a quick result, and while the device keeps it. The device must see the
+original command once, and the `DoIO()` must copy out its own result. The
+peer's `WaitIO()` must give up the lock, and the peer's `CheckIO()` must
+not wait for the `DoIO()`.
 
 A child Process also ends while another task is inside `WaitIO()` for a
 request that replies to the child's port. If the child collected the reply
@@ -2359,13 +2388,20 @@ with `WaitIO()`, `DoIO()` or `GetMsg()`, or completed it with a quick
 returns, by the program or at its end. An audio open can only be closed. The
 cases cover `timer.device`, `audio.device` and the other devices.
 `timer.device` refuses a second caller, so the child takes the reply there
-with `GetMsg()`. For the other ways the fixture counts a caller by hand. An
+with `GetMsg()`. For the other ways the fixture counts a caller by hand.
+If the child was stopped after it collected the reply of a `DoIO()`, that
+`DoIO()` must still copy the result out. An
 unread reply, a command in flight, a running `DoIO()` and a running handler
 control still make the request lost. So does an audio request whose write
 message goes to the port of a second child. Both children then end at the
-same time, and the storage of the first one must stay held. While a `DoIO()`
-is inside the device, another task's early `WaitIO()` returns but the request
-cannot be sent again.
+same time, and the storage of the first one must stay held. After each exit no
+native message may name the port of that Process or be on its list. The
+fixture then overwrites the Process and lets the device reply, and the
+overwritten memory must not change. A reply behind 5000 unread messages must
+leave the port as well. A list with a broken link, or with a link back to its
+header, must stay as it is, and a request sent during the exit is lost then too.
+While a `DoIO()` is inside the device, another task's early `WaitIO()` returns
+but the request cannot be sent again.
 
 The fixture's `timer.device` has the private flag that the native one sets
 with a reply. The test fails if `AbortIO()` finds that flag on a node without
@@ -3495,6 +3531,8 @@ They reopen `input.device` with `IND_ADDHANDLER` or `IND_REMHANDLER` still
 set, then submit that command to check that a posted reply remains
 collectible. The fixture uses `input_handler_complete()` to post the reply.
 It submits again after `CheckIO()` and collects just the new handler reply.
+A child that sends a handler command with a peer's reply port and exits
+must be held until the peer collects the reply with `WaitIO()` or `GetMsg()`.
 The fixture removes a middle reply, skips poisoned links on a removed
 node and stops on a cycle. It submits two audio writes with only `CheckIO()`
 between them and repeats the pair without polling. Each write leaves one
@@ -3554,9 +3592,10 @@ request stays allocated. The bridge also refuses submission, waiting,
 polling and Exec-side abort on that binding. The device-vector abort
 keeps its existing check. When the context is freed, its mapping table
 is freed with it. The native request can remain with its reply
-destination still set and any bridge-owned queue still allocated. DOS
-owns the embedded Process port and can reclaim it before a late native
-reply. A native sender can read a wakeup target before its port is
+destination still set and any bridge-owned queue still allocated. That
+destination is then a port behind the request, never the embedded Process
+port. A handler reply on the Process port must move there with its type,
+and one that is on no list must keep its links. A native sender can read a wakeup target before its port is
 disarmed. Native child exit clears its registry slot and
 releases its context reference. The last release can run cleanup.
 A request a child leaves outstanding holds only that child's storage until

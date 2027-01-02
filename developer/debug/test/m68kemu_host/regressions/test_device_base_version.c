@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026, The AROS Development Team. All rights reserved.
+ * Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
  *
  * Only library bases call OpenLibrary(). Device versions come from io_Device.
  */
@@ -178,6 +178,7 @@ static void m68k_paula_attach(struct M68KEmuContext *ctx, struct IORequest *io)
 static void io_port_task(struct MsgPort *p, struct Task *t) { (void)p; (void)t; }
 static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *slot)
 { (void)ctx; (void)slot; }
+static void io_init_request(struct IORequest *io, ULONG size) { io->io_Message.mn_Length = size; }
 static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG mp, BOOL *own)
 {
     (void)ctx; (void)mp;

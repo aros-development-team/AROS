@@ -190,7 +190,7 @@ static APTR AllocVec(size_t size, ULONG flags)
         return NULL;
     void *p;
     const unsigned next = !recycled_request[0];
-    if (recycled_request[next] && size == sizeof(struct IOStdReq))
+    if (recycled_request[next] && size == sizeof(struct IOStdReq) + sizeof(struct MsgPort))
     {
         p = recycled_request[next];
         recycled_request[next] = NULL;
@@ -415,7 +415,17 @@ static void m68k_exec_detach(const struct M68KEmuContext *ctx, const struct Task
 /* No running CPU: a timer wait takes the native path. */
 static BOOL m68k_wait_timer(const struct M68KEmuContext *ctx, const struct M68KIoMap *m) { return FALSE; }
 static void m68k_paula_attach(const struct M68KEmuContext *ctx, const struct IORequest *io) { abort(); }
-static BOOL m68k_paula_holder(const struct M68KEmuContext *ctx, const struct IORequest *io) { return FALSE; }
+/* Paula can release the program lock while it looks for the holder. */
+static void (*paula_hook)(void);
+static BOOL m68k_paula_holder(const struct M68KEmuContext *ctx, const struct IORequest *io)
+{
+    void (*hook)(void) = paula_hook;
+
+    paula_hook = NULL;
+    if (hook)
+        hook();
+    return FALSE;
+}
 static void m68k_paula_free(const struct M68KEmuContext *ctx) {}
 static void AddTime(const struct timeval *d, const struct timeval *s) {}
 static void SubTime(const struct timeval *d, const struct timeval *s) {}
@@ -777,7 +787,7 @@ static UWORD read_command(int dev)
 static struct timeval key_threshold, key_period;
 
 static BOOL typed_first;            /* the device sets the type early and links the node itself */
-static void (*begin_hook)(void);    /* runs once, inside the device */
+static void (*begin_hook)(void);    /* runs once, before the device reads the request */
 static void BeginIO(struct IORequest *io)
 {
     int dev = device_of(io);
@@ -805,7 +815,8 @@ static void BeginIO(struct IORequest *io)
         u->cu_FgPen = 5;
     }
     if ((dev == TIMER && io->io_Command == TR_ADDREQUEST) ||
-        (dev != TIMER && io->io_Command == read_command(dev) && reads_wait))
+        (dev != TIMER && reads_wait && (io->io_Command == read_command(dev) ||
+                                        (dev == INPUT && io->io_Command == IND_SETPERIOD))))
     {
         for (unsigned i = 0; i < sizeof(in_flight) / sizeof(in_flight[0]); i++)
             if (!in_flight[i])
@@ -837,7 +848,7 @@ static void BeginIO(struct IORequest *io)
     }
     else if (dev == KEYBOARD && io->io_Command != KBD_READMATRIX)
         io->io_Error = IOERR_NOCMD;
-    else
+    else if (dev != AUDIO)
         ((struct IOStdReq *)io)->io_Actual = io->io_Command == read_command(dev) ? device_actual[dev] : 0;
     if (!(io->io_Flags & IOF_QUICK))
         ReplyMsg(&io->io_Message);
@@ -1144,6 +1155,18 @@ static void test_delete_copy(void)
     finish(&ctx, "copy deletion leaves the open closable");
 }
 
+static BOOL filled_with(const void *p, UBYTE value, size_t size)
+{
+    const UBYTE *bytes = p;
+
+    while (size && *bytes == value)
+    {
+        bytes++;
+        size--;
+    }
+    return !size;
+}
+
 static void test_lost_copy_port(void)
 {
     struct M68KEmuContext ctx;
@@ -1169,7 +1192,11 @@ static void test_lost_copy_port(void)
     m68k_devices_task_end(&ctx, current_task, port);
     current_task = &task;
     CHECK(copy && copy->lost_process_port && copy->close_deferred, "task exit cannot drain the copy");
+    /* DOS frees the Process before the device replies. */
+    memset(&child, 0xa5, sizeof(child));
     complete(last_begin, IOERR_ABORTED);
+    CHECK(filled_with(&child, 0xa5, sizeof(child)), "a late reply leaves the freed Process alone");
+    port = copy->native->io_Message.mn_ReplyPort;
     struct Node *node = port->mp_MsgList.lh_Head;
     unsigned before = begins, locks = disables;
     close_device(&ctx, &cpu, REQ);
@@ -3880,6 +3907,395 @@ enum late_action { PRESSURE, CLOSE_LATE, RESEND_GETMSG, RESEND_PORT, REARM };
 static enum late_action late_action;
 static struct Task newer_task;
 
+enum { TAKES_MESSAGE, COLLECTS_FIRST, SENDS_QUICK, REFUSED_QUICK, LEAVES_DOIO, CHILD_CASES };
+enum { HELD, UNHELD, LOST_PORT };
+static unsigned child_case, leave_end;
+static struct Task child_task;
+static struct M68KChild exit_child;
+static BOOL exit_held;
+static UBYTE reused_frame[STD_SIZE];
+
+/* As in the child's exit. Without a hold its stack goes back to the heap,
+   where the next owner of the block writes its own data. */
+static void child_exits(void)
+{
+    struct M68KHoldWaiter leaving = { NULL, &child_task };
+    ULONG slots[2];
+
+    current_task = &child_task;
+    peer_ctx->hold_exiting = &leaving;
+    m68k_devices_task_end(peer_ctx, &child_task, NULL);
+    exit_held = m68k_devices_take_hold(peer_ctx, &child_task, slots);
+    peer_ctx->hold_exiting = NULL;
+    if (exit_held)
+    {
+        exit_child.slot = (ULONG)(io_find(peer_ctx, taken_addr) - peer_ctx->ioreqs);
+        CHECK(slots[0] == 1UL << exit_child.slot && !slots[1], "the child holds only its own request");
+        peer_ctx->held_children = &exit_child;
+    }
+    else if (leave_end == HELD)
+    {
+        memset(memory + taken_addr, 0xa5, STD_SIZE);
+        memcpy(reused_frame, memory + taken_addr, STD_SIZE);
+    }
+    current_task = &task;
+}
+
+/* The task in WaitIO() sleeps while the child takes the result and ends. */
+static void child_finishes(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    delay_hook = NULL;
+    current_task = &child_task;
+    lock_held = TRUE;
+    complete(m->native, 0);
+    if (child_case == TAKES_MESSAGE)
+    {
+        struct Message *reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+        CHECK(reply && m68k_ioreq_getmsg(peer_ctx, reply) == taken_addr, "the child takes its reply");
+    }
+    else
+        CHECK(!wait_io(peer_ctx, peer_cpu, taken_addr), "the child collects its own request");
+    if (child_case == SENDS_QUICK || child_case == REFUSED_QUICK)
+    {
+        const unsigned before = begins;
+
+        command(peer_ctx, taken_addr, child_case == SENDS_QUICK ? CMD_CLEAR : NSCMD_DEVICEQUERY);
+        memory[taken_addr + IO_FLAGS] = IOF_QUICK;
+        peer_cpu->a[1] = taken_addr;
+        dev_BeginIO(peer_ctx, peer_cpu);
+        CHECK(!m->queued && m->waiters && begins == before + (child_case == SENDS_QUICK) &&
+              m->refused == (child_case == REFUSED_QUICK), "the child's quick request gets through");
+    }
+    if (leave_end != HELD)
+    {
+        /* This one was made with AddTask(). A child gets its address later. */
+        m->lost_process_port = leave_end == LOST_PORT;
+        m68k_devices_task_end(peer_ctx, &child_task, NULL);
+        CHECK(!m->submitter, "a task that takes no hold leaves no address behind");
+    }
+    child_exits();
+    lock_held = FALSE;
+}
+
+/* The other task enters WaitIO() during the child's DoIO() and is still
+   there when the DoIO() returns. One stack cannot interleave the two
+   calls, so the fixture counts the waiter and later runs its copy-out. */
+static void late_wait_begins(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    m->waiters++;
+    complete(m->native, 0);
+}
+
+static void test_child_leaves_waiter(BOOL audio, ULONG addr, unsigned how, unsigned end)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, child_cpu = { 0 };
+    const ULONG size = audio ? IOA_SIZE : STD_SIZE;
+
+    reset(&ctx, &cpu);
+    child_case = how;
+    leave_end = end;
+    exit_child.released = exit_held = FALSE;
+    CHECK(!open_device(&ctx, &cpu, audio ? AUDIO : CONSOLE, REQ, audio ? 0 : (ULONG)-1, PORT),
+          "open for a child's read");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, size);
+    copy_request(&ctx, COPY, REQ, size);
+    peer_ctx = &ctx;
+    peer_cpu = &child_cpu;
+    taken_addr = addr;
+    reads_wait = TRUE;
+    command(&ctx, addr, CMD_READ);
+    current_task = &child_task;
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    if (how == LEAVES_DOIO)
+    {
+        wait_hook = late_wait_begins;
+        CHECK(!do_io(&ctx, &child_cpu, addr) && !wait_hook, "the child's DoIO returns first");
+        child_exits();
+        struct M68KIoMap *m = io_find(&ctx, addr);
+        if (!audio)
+            m68k_ioreq_out(&ctx, m->native);
+        io_waiter_done(&ctx, m, addr);
+    }
+    else
+    {
+        send_io(&ctx, &child_cpu, addr);
+        current_task = &task;
+        delay_hook = child_finishes;
+        CHECK(!wait_io(&ctx, &cpu, addr) || how == REFUSED_QUICK, "the late waiter returns");
+        CHECK(!delay_hook, "the child ran during the wait");
+    }
+    if (end == HELD)
+    {
+        CHECK(exit_held || !memcmp(reused_frame, memory + addr, STD_SIZE),
+              "a late waiter does not write into the freed stack of a child");
+        CHECK(exit_held && exit_child.released, "the child's stack stays until the last waiter leaves");
+    }
+    else
+        CHECK(!exit_held, "a child is not held for the request of an earlier task");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(m && !m->waiters && !m->submitter && !m->queued && !bad_unlinks, "the request is idle again");
+    ctx.held_children = NULL;
+    /* Only the fixture knows that the port is still there. */
+    if (m)
+        m->lost_process_port = FALSE;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a child's exit leaves nothing behind");
+}
+
+/* A peer enters WaitIO() while the lock is free. As above, the fixture only
+   counts it and later runs the end of its call. */
+static void peer_begins_wait(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    m->waiters++;
+    m->waiting = TRUE;
+}
+
+static void test_wait_during_exit_drain(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, child_cpu = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open for a wait during the drain");
+    peer_ctx = &ctx;
+    taken_addr = REQ;
+    leave_end = UNHELD;
+    reads_wait = TRUE;
+    command(&ctx, REQ, CMD_READ);
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    current_task = &child_task;
+    send_io(&ctx, &child_cpu, REQ);
+    obtain_hook = peer_begins_wait;
+    m68k_devices_task_end(&ctx, &child_task, NULL);
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    CHECK(!obtain_hook && m->waiters == 1 && m->queued, "the drain leaves the reply to the peer");
+    CHECK(!m->submitter && !m->departed, "a task without a hold leaves no address after the drain");
+    child_exits();
+    CHECK(!exit_held, "a later child is not held for the drained request");
+    port->mp_SigTask = &task;
+    CHECK(wait_io(&ctx, &cpu, REQ) == IOERR_ABORTED, "the reply is still there");
+    io_waiter_done(&ctx, m, REQ);
+    ctx.held_children = NULL;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a wait during the drain leaves nothing behind");
+}
+
+static void test_wait_during_paula(BOOL with_getmsg, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, child_cpu = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, AUDIO, REQ, 0, PORT), "open for a wait during a Paula call");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, IOA_SIZE);
+    copy_request(&ctx, COPY, REQ, IOA_SIZE);
+    peer_ctx = &ctx;
+    taken_addr = addr;
+    leave_end = HELD;
+    exit_child.released = FALSE;
+    command(&ctx, addr, ADCMD_FREE);
+    current_task = &child_task;
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    if (with_getmsg)
+    {
+        send_io(&ctx, &child_cpu, addr);
+        struct Message *reply = GetMsg(port);
+        paula_hook = peer_begins_wait;
+        CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == addr, "the child takes its audio reply");
+    }
+    else
+    {
+        memory[addr + IO_FLAGS] = IOF_QUICK;
+        child_cpu.a[1] = addr;
+        paula_hook = peer_begins_wait;
+        dev_BeginIO(&ctx, &child_cpu);
+    }
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(!paula_hook && m->waiters == 1 && !m->queued, "the peer came in during the Paula call");
+    child_exits();
+    CHECK(exit_held && !exit_child.released, "the peer keeps the child's audio request");
+    m->waiting = FALSE;
+    io_waiter_done(&ctx, m, addr);
+    CHECK(!m->submitter && (!exit_held || exit_child.released), "the peer releases the storage");
+    ctx.held_children = NULL;
+    port->mp_SigTask = &task;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a wait during a Paula call leaves nothing behind");
+}
+
+/* A peer's GetMsg() takes the reply while the exit drain is in Paula, and
+   then releases the lock there itself. One stack cannot interleave the two,
+   so this leaves the state of that moment and the test finishes the call. */
+static struct Message *taken_reply;
+static void getmsg_begins(void)
+{
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    CHECK(m->draining, "the exit drains the request");
+    taken_reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+    m->queued = FALSE;
+}
+
+static void test_getmsg_during_exit_drain(BOOL child, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, sender = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, AUDIO, REQ, 0, PORT), "open for GetMsg during the exit drain");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, IOA_SIZE);
+    copy_request(&ctx, COPY, REQ, IOA_SIZE);
+    peer_ctx = &ctx;
+    taken_addr = addr;
+    leave_end = UNHELD;
+    taken_reply = NULL;
+    command(&ctx, addr, ADCMD_FREE);
+    struct MsgPort *port = shadow_lookup(&ctx, PORT);
+    port->mp_SigTask = &child_task;
+    current_task = &child_task;
+    send_io(&ctx, &sender, addr);
+    paula_hook = getmsg_begins;
+    if (child)
+        child_exits();
+    else
+        m68k_devices_task_end(&ctx, &child_task, NULL);
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(!paula_hook && taken_reply && !m->queued, "the peer took the reply during the drain");
+    CHECK(!m->submitter && !m->departed, "the ended task leaves no address on the request");
+    current_task = &task;
+    peer_begins_wait();
+    CHECK(taken_reply && m68k_ioreq_getmsg(&ctx, taken_reply) == addr, "the peer's GetMsg returns");
+    child_exits();
+    CHECK(!exit_held, "a later child is not held for the request of the ended task");
+    m->waiting = FALSE;
+    io_waiter_done(&ctx, m, addr);
+    ctx.held_children = NULL;
+    port->mp_SigTask = &task;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "GetMsg during the exit drain leaves nothing behind");
+}
+
+/* The end of a close that was already in Paula, and then another open. The
+   close would remove the reply a second time, which is a stated limit, so
+   the fixture marks the reply free first. */
+static void close_ends_during_paula(void)
+{
+    struct Cpu cpu = { 0 };
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    CHECK(audio_close_finish(peer_ctx, m, FALSE) && !io_find(peer_ctx, taken_addr), "the close frees the request");
+    memory[taken_addr + IO_MSGTYPE] = 0x5a;
+    CHECK(!open_device(peer_ctx, &cpu, AUDIO, REQ2, 0, PORT) && io_find(peer_ctx, REQ2) == m,
+          "another open takes the slot");
+    m->submitter = &child_task;
+}
+
+static void test_close_during_getmsg(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, AUDIO, REQ, 0, PORT), "open for a close during GetMsg");
+    peer_ctx = &ctx;
+    taken_addr = REQ;
+    command(&ctx, REQ, ADCMD_FREE);
+    send_io(&ctx, &cpu, REQ);
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    struct Message *reply = GetMsg(shadow_lookup(&ctx, PORT));
+    m->draining = TRUE;
+    paula_hook = close_ends_during_paula;
+    CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == REQ && !paula_hook, "GetMsg returns the program's request");
+    CHECK(memory[REQ + IO_MSGTYPE] == 0x5a, "GetMsg leaves the freed request alone");
+    CHECK(m->submitter == &child_task, "GetMsg leaves the new open alone");
+    m->submitter = NULL;
+    close_device(&ctx, &cpu, REQ2);
+    finish(&ctx, "a close during GetMsg leaves nothing behind");
+}
+
+/* A peer takes the reply with GetMsg() and then calls WaitIO(), before the
+   task that marked the request as draining has the lock back. */
+static void reply_taken_then_awaited(void)
+{
+    struct Task other = { 0 };
+    struct Task *running = current_task;
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    current_task = &other;
+    lock_held = TRUE;
+    struct Message *reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+    CHECK(reply && m->draining, "the device has replied to the marked request");
+    CHECK(reply && m68k_ioreq_getmsg(peer_ctx, reply) == taken_addr, "the peer takes the reply");
+    const LONG err = (BYTE)memory[taken_addr + IO_ERROR];
+    const unsigned before = bad_unlinks;
+    CHECK(wait_io(peer_ctx, peer_cpu, taken_addr) == err && bad_unlinks == before,
+          "WaitIO does not remove a reply that GetMsg has taken");
+    CHECK(!m->waiting && !m->waiters && !m->queued, "WaitIO leaves no mark behind");
+    current_task = running;
+    lock_held = FALSE;
+}
+
+enum { DURING_SENDIO, DURING_BEGINIO, DURING_EXIT, DURING_CLOSE };
+
+static void test_reply_taken_while_draining(unsigned how, int dev, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    const ULONG size = dev == CLIPBOARD ? CLIP_SIZE : dev == TIMER ? TR_SIZE : STD_SIZE;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, dev, REQ, 0, PORT), "open for a reply taken early");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, size);
+    copy_request(&ctx, COPY, REQ, size);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    taken_addr = addr;
+    reads_wait = TRUE;
+    command(&ctx, addr, dev == CLIPBOARD ? CMD_WRITE : dev == TIMER ? TR_ADDREQUEST : KBD_READMATRIX);
+    if (dev == CLIPBOARD)
+    {
+        m68k_write32(&ctx, addr + IO_DATA, BUFFER);
+        m68k_write32(&ctx, addr + IO_LENGTH, 1);
+    }
+    if (how == DURING_SENDIO || how == DURING_BEGINIO)
+        obtain_hook = reply_taken_then_awaited;
+    cpu.a[1] = addr;
+    if (how == DURING_BEGINIO)
+        dev_BeginIO(&ctx, &cpu);
+    else
+        send_io(&ctx, &cpu, addr);
+    if (how == DURING_EXIT || how == DURING_CLOSE)
+    {
+        obtain_hook = reply_taken_then_awaited;
+        if (how == DURING_EXIT)
+            m68k_devices_task_end(&ctx, &task, NULL);
+        else
+            close_device(&ctx, &cpu, addr);
+    }
+    CHECK(!obtain_hook && !bad_waits, "the peer ran while the request was marked");
+    const struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(!m || (!m->draining && !m->queued && !m->waiting), "the request is idle after the early reply");
+    if (dev == CLIPBOARD)
+    {
+        command(&ctx, addr, CMD_UPDATE);
+        CHECK(!do_io(&ctx, &cpu, addr), "the request can be sent again");
+    }
+    if (io_find(&ctx, REQ))
+        close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a reply taken early leaves nothing behind");
+}
+
 static void resend_during_close(void)
 {
     const unsigned before = begins;
@@ -4032,6 +4448,226 @@ static void test_waiter_lifetime(BOOL synchronous, enum late_action peer_action,
     finish(&ctx, "shared request and all other slots released");
 }
 
+static BOOL takes_reply, sends_quick;
+
+/* The peer collects the reply, then prepares the request again before the
+   late caller has the program lock. */
+static void prepare_again(void)
+{
+    struct Task other = { 0 };
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+    const UWORD cmd = m->native->io_Command;
+
+    current_task = &other;
+    lock_held = TRUE;
+    complete(m->native, IOERR_UNITBUSY);
+    if (takes_reply)
+    {
+        struct Message *reply = GetMsg(m->native->io_Message.mn_ReplyPort);
+        CHECK(reply && m68k_ioreq_getmsg(peer_ctx, reply) == taken_addr, "the peer takes the reply");
+    }
+    else
+        CHECK(wait_io(peer_ctx, peer_cpu, taken_addr) == IOERR_UNITBUSY, "the peer collects the result");
+    if (sends_quick)
+    {
+        command(peer_ctx, taken_addr, CMD_START);
+        CHECK(!do_io(peer_ctx, peer_cpu, taken_addr), "the peer runs a quick command before it prepares another");
+        m68k_write16(peer_ctx, taken_addr + IO_COMMAND, cmd);
+    }
+    memory[taken_addr + IO_ERROR] = 0x5a;
+    memory[taken_addr + IO_FLAGS] = IOF_QUICK;
+    m68k_write32(peer_ctx, taken_addr + IO_ACTUAL, 7);
+    m68k_write32(peer_ctx, taken_addr + IO_LENGTH, 8);
+    current_task = &task;
+    lock_held = FALSE;
+}
+
+static void test_prepared_again(int dev, UWORD cmd, BOOL synchronous, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+    const ULONG size = dev == TIMER ? TR_SIZE : STD_SIZE;
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, dev, REQ, dev == CONSOLE ? (ULONG)-1 : 0, PORT),
+          "open for a request prepared again");
+    m68k_write16(&ctx, REQ + MSG_LENGTH, size);
+    copy_request(&ctx, COPY, REQ, size);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    taken_addr = addr;
+    reads_wait = TRUE;
+    command(&ctx, addr, cmd);
+    m68k_write32(&ctx, addr + IO_ACTUAL, 1);
+    m68k_write32(&ctx, addr + IO_LENGTH, 2);
+    if (!synchronous)
+        send_io(&ctx, &cpu, addr);
+    wait_hook = prepare_again;
+    const LONG err = synchronous ? do_io(&ctx, &cpu, addr) : wait_io(&ctx, &cpu, addr);
+    CHECK(err == (sends_quick ? 0 : IOERR_UNITBUSY) && !wait_hook && !bad_unlinks,
+          "the late caller returns the error of the last command");
+    CHECK(memory[addr + IO_ERROR] == 0x5a && memory[addr + IO_FLAGS] == IOF_QUICK &&
+          m68k_read32(&ctx, addr + IO_ACTUAL) == 7 && m68k_read32(&ctx, addr + IO_LENGTH) == 8,
+          "a late caller leaves a request prepared again alone");
+    const struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(m && !m->waiters && !m->waiting && !m->queued && !m->pending && !m->result_pending,
+          "the request is free after the late caller");
+    if (dev == INPUT)
+    {
+        reads_wait = FALSE;
+        CHECK(!do_io(&ctx, &cpu, addr) && key_period.tv_secs == 7 && key_period.tv_micro == 8,
+              "the device gets the new period");
+    }
+    wait_hook = NULL;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a request prepared again leaves nothing behind");
+}
+
+/* RemTask() stops the peer, which still collects the reply of the DoIO(). */
+static void stopped_peer_collects(void)
+{
+    struct Task other = { 0 };
+    const struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    complete(m->native, IOERR_UNITBUSY);
+    ((struct IOStdReq *)m->native)->io_Actual = 5;
+    current_task = &other;
+    lock_held = TRUE;
+    task_stopped = TRUE;
+    wait_io(peer_ctx, peer_cpu, taken_addr);
+    CHECK(m->native->io_Message.mn_Node.ln_Type == NT_FREEMSG && !memory[taken_addr + IO_ERROR],
+          "the stopped peer collects the reply without a copy-out");
+    task_stopped = FALSE;
+    current_task = &task;
+    lock_held = FALSE;
+}
+
+static void test_stopped_peer(ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, CONSOLE, REQ, (ULONG)-1, PORT), "open for a stopped peer");
+    copy_request(&ctx, COPY, REQ, STD_SIZE);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    taken_addr = addr;
+    reads_wait = TRUE;
+    command(&ctx, addr, CMD_READ);
+    wait_hook = stopped_peer_collects;
+    CHECK(do_io(&ctx, &cpu, addr) == IOERR_UNITBUSY && !wait_hook && !bad_unlinks,
+          "the DoIO returns its error after a stopped peer");
+    CHECK((BYTE)memory[addr + IO_ERROR] == IOERR_UNITBUSY && m68k_read32(&ctx, addr + IO_ACTUAL) == 5,
+          "the DoIO copies out the result that a stopped peer collected");
+    const struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(m && !m->waiters && !m->waiting && !m->result_pending, "the request is free after the DoIO");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a stopped peer leaves nothing behind");
+}
+
+static void finish_taken(void);
+
+/* One task waits for its own timer request. Its result is copied out once,
+   also if CheckIO() has done that before the wait. */
+static void test_timer_result_once(BOOL synchronous, BOOL checked, ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, TIMER, REQ, UNIT_VBLANK, PORT), "open for a timer result");
+    copy_request(&ctx, COPY, REQ, TR_SIZE);
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    taken_addr = addr;
+    command(&ctx, addr, TR_ADDREQUEST);
+    LONG err;
+    if (synchronous)
+    {
+        wait_hook = finish_taken;
+        err = do_io(&ctx, &cpu, addr);
+    }
+    else
+    {
+        send_io(&ctx, &cpu, addr);
+        finish_taken();
+        if (checked)
+        {
+            CHECK(check_io(&ctx, &cpu, addr) == addr && (BYTE)memory[addr + IO_ERROR] == IOERR_UNITBUSY,
+                  "CheckIO copies the timer result out");
+            memory[addr + IO_ERROR] = 0x5a;
+        }
+        err = wait_io(&ctx, &cpu, addr);
+    }
+    const struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(err == IOERR_UNITBUSY && !wait_hook && !bad_unlinks, "the timer wait returns the error");
+    CHECK(memory[addr + IO_ERROR] == (checked ? 0x5a : (UBYTE)IOERR_UNITBUSY), "the timer result is copied out once");
+    CHECK(m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG && !m->pending && !m->queued && !m->waiting &&
+          !m->result_pending, "the timer request is idle after the wait");
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "the timer request leaves nothing behind");
+}
+
+static BOOL quick_between;
+
+/* The peer collects the reply and sends a handler command. One stack cannot
+   leave that call open, so the fixture stops where input_request() has
+   marked the request and the control has released the lock. */
+static void handler_command_runs(void)
+{
+    struct Task other = { 0 };
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    current_task = &other;
+    lock_held = TRUE;
+    complete(m->native, 0);
+    CHECK(!wait_io(peer_ctx, peer_cpu, taken_addr), "the peer collects the period command");
+    if (quick_between)
+    {
+        command(peer_ctx, taken_addr, CMD_START);
+        CHECK(!do_io(peer_ctx, peer_cpu, taken_addr), "the peer runs a quick command");
+    }
+    command(peer_ctx, taken_addr, IND_ADDHANDLER);
+    CHECK(io_submit_map(peer_ctx, taken_addr) == m && io_prepare(peer_ctx, m, 0),
+          "the peer can send a handler command");
+    m->waiting = TRUE;
+    current_task = &task;
+    lock_held = FALSE;
+}
+
+static void test_late_waiter_meets_handler(BOOL synchronous, BOOL quick)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+
+    reset(&ctx, &cpu);
+    CHECK(!open_device(&ctx, &cpu, INPUT, REQ, 0, PORT), "open for a late handler command");
+    peer_ctx = &ctx;
+    peer_cpu = &peer;
+    taken_addr = REQ;
+    quick_between = quick;
+    reads_wait = TRUE;
+    command(&ctx, REQ, IND_SETPERIOD);
+    if (!synchronous)
+        send_io(&ctx, &cpu, REQ);
+    wait_hook = handler_command_runs;
+    const LONG err = synchronous ? do_io(&ctx, &cpu, REQ) : wait_io(&ctx, &cpu, REQ);
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    CHECK(err == IOERR_NOCMD && !wait_hook && !m->waiters, "the late caller leaves the handler command");
+    CHECK(m->waiting, "the handler command keeps its mark");
+    const unsigned before = begins;
+    command(&ctx, REQ, IND_SETPERIOD);
+    send_io(&ctx, &peer, REQ);
+    CHECK(begins == before && !m->queued && m->native->io_Command == IND_ADDHANDLER,
+          "a request with a running handler command cannot be sent again");
+    if (m->queued)
+        complete(m->native, 0);
+    m->waiting = FALSE;
+    close_device(&ctx, &cpu, REQ);
+    finish(&ctx, "a late handler command leaves nothing behind");
+}
+
 static void leave_wait(void)
 {
     struct M68KIoMap *m = io_find(peer_ctx, REQ);
@@ -4076,6 +4712,19 @@ static void finish_taken(void)
     complete(io, IOERR_UNITBUSY);
 }
 
+/* DOS frees the Process with its port. No native message may lead there. */
+static BOOL process_gone;
+static void process_goes(const struct M68KIoMap *m, struct child_process *child)
+{
+    const struct MsgPort *port = &child->pr_MsgPort;
+
+    CHECK(IsListEmpty(&port->mp_MsgList) && m->native->io_Message.mn_ReplyPort != port &&
+          (m->kind != DEV_AUDIO || ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort != port),
+          "no message stays on the port of an ended Process");
+    memset(child, 0xa5, sizeof(*child));
+    process_gone = TRUE;
+}
+
 static void end_child(void)
 {
     struct M68KHoldWaiter leaving = { NULL, &child_process->pr_Task };
@@ -4085,6 +4734,7 @@ static void end_child(void)
     peer_ctx->hold_exiting = &leaving;
     m68k_devices_task_end(peer_ctx, &child_process->pr_Task, &child_process->pr_MsgPort);
     peer_ctx->hold_exiting = NULL;
+    process_goes(m, child_process);
     CHECK(m68k_devices_take_hold(peer_ctx, &child_process->pr_Task, slots) &&
           slots[0] == 1U << (m - peer_ctx->ioreqs), "the other caller keeps the child's storage");
     peer_ctx->held_children->slot = (ULONG)(m - peer_ctx->ioreqs);
@@ -4164,6 +4814,7 @@ static void start_child(struct M68KEmuContext *ctx, struct Cpu *cpu, struct Cpu 
     peer_cpu = peer;
     taken_addr = addr;
     reads_wait = TRUE;
+    process_gone = FALSE;
     child_process = calloc(1, sizeof(*child_process));
     if (!child_process)
         abort();
@@ -4185,6 +4836,8 @@ static void forget_child(struct M68KEmuContext *ctx, struct Cpu *cpu, struct M68
         m->native->io_Message.mn_ReplyPort = NULL;
         close_device(ctx, cpu, REQ);
     }
+    CHECK(!process_gone || filled_with(child_process, 0xa5, sizeof(*child_process)),
+          "the device leaves the memory of an ended Process alone");
     shadow_destroy(ctx, NULL, PORT2);
     free(child_process);
 }
@@ -4381,6 +5034,47 @@ static void test_child_collected_doio(enum child_end how, int dev, ULONG addr)
     finish(&ctx, "a late DoIO leaves nothing behind");
 }
 
+/* RemTask() stops the child after it has collected the reply of the DoIO().
+   It copies nothing out, and its port goes with it. */
+static void stopped_child_ends(void)
+{
+    const struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    complete(m->native, IOERR_UNITBUSY);
+    ((struct IOStdReq *)m->native)->io_Actual = 5;
+    current_task = &child_process->pr_Task;
+    lock_held = TRUE;
+    task_stopped = TRUE;
+    wait_io(peer_ctx, peer_cpu, taken_addr);
+    task_stopped = FALSE;
+    end_child();
+    CHECK(!m->lost_process_port && !m->native->io_Message.mn_ReplyPort && m->result_pending,
+          "the stopped child leaves the port and a result to copy out");
+    current_task = &task;
+    lock_held = FALSE;
+}
+
+static void test_stopped_child_collected(ULONG addr)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer;
+    struct M68KChild held;
+
+    start_child(&ctx, &cpu, &peer, &held, CONSOLE, addr);
+    command(&ctx, addr, CMD_READ);
+    check_hook = stopped_child_ends;
+    CHECK(do_io(&ctx, &cpu, addr) == IOERR_UNITBUSY && !check_hook && !bad_unlinks && !bad_waits,
+          "the DoIO returns its error without the child's port");
+    CHECK((BYTE)memory[addr + IO_ERROR] == IOERR_UNITBUSY && m68k_read32(&ctx, addr + IO_ACTUAL) == 5,
+          "the DoIO copies out the result that the stopped child left");
+    CHECK(held.released && !m68k_devices_busy(&ctx), "the DoIO leaves the request idle after the child");
+    ctx.held_children = NULL;
+    close_device(&ctx, &cpu, REQ);
+    CHECK(closes[CONSOLE] == 1 && !io_find(&ctx, addr), "CloseDevice closes the request of the DoIO");
+    forget_child(&ctx, &cpu, io_find(&ctx, addr));
+    finish(&ctx, "the stopped child leaves nothing behind");
+}
+
 /* A reply that nobody collected, or a command still in the device. */
 static void test_child_uncollected(enum child_end how, int dev, ULONG addr)
 {
@@ -4393,12 +5087,17 @@ static void test_child_uncollected(enum child_end how, int dev, ULONG addr)
     command(&ctx, addr, slow_command(dev));
     send_io(&ctx, &cpu, addr);
     struct M68KIoMap *m = io_find(&ctx, addr);
+    write_port = dev == AUDIO ? &child_process->pr_MsgPort : NULL;
     delay_hook = child_collects_and_ends;
-    wait_io(&ctx, &cpu, addr);
+    const LONG err = wait_io(&ctx, &cpu, addr);
+    write_port = NULL;
+    CHECK(err == IOERR_UNITBUSY, "the late waiter returns after the child");
     CHECK(!delay_hook && !bad_unlinks && !bad_waits && m->lost_process_port && m->close_deferred,
           "the request is lost with the child's port");
-    CHECK(child_process->pr_MsgPort.mp_MsgList.lh_Head == &m->native->io_Message.mn_Node,
-          "the late waiter leaves the reply on the child's port");
+    const struct Message *reply = &m->native->io_Message;
+    CHECK(reply->mn_ReplyPort && reply->mn_ReplyPort->mp_MsgList.lh_Head == &reply->mn_Node &&
+          reply->mn_Node.ln_Type == (dev == AUDIO ? NT_FREEMSG : NT_REPLYMSG),
+          "the late waiter leaves the reply on the request's own port");
     const unsigned before = begins;
     m68k_write32(&ctx, addr + IO_REPLYPORT, PORT);
     command(&ctx, addr, quick_command(dev));
@@ -4410,7 +5109,10 @@ static void test_child_uncollected(enum child_end how, int dev, ULONG addr)
     finish(&ctx, "the lost request is released by the fixture");
 }
 
-static BOOL early_wait;
+/* A peer's WaitIO() during the device's BeginIO(): before the device has
+   dropped the quick flag, or between that and setting the message type. */
+enum early_wait { NO_WAIT, WAIT_QUICK, WAIT_UNTYPED };
+static enum early_wait early_wait;
 
 static void child_ends_during_doio(void)
 {
@@ -4418,6 +5120,8 @@ static void child_ends_during_doio(void)
 
     if (early_wait)
     {
+        if (early_wait == WAIT_UNTYPED)
+            m->native->io_Flags &= ~IOF_QUICK;
         wait_io(peer_ctx, peer_cpu, taken_addr);
         CHECK(m->waiting && m->waiters == 1, "an early WaitIO leaves the mark of a running DoIO");
         /* A quick command on the same request would make the node look free. */
@@ -4429,16 +5133,15 @@ static void child_ends_during_doio(void)
               "nobody can send a request that a DoIO still has inside the device");
     }
     end_child();
-    CHECK(m->lost_process_port && m->close_deferred &&
-          m->native->io_Message.mn_ReplyPort == &child_process->pr_MsgPort,
-          "a running DoIO keeps its reply port");
+    CHECK(m->lost_process_port && m->close_deferred && m->native->io_Message.mn_ReplyPort,
+          "a running DoIO is lost, but the device can still reply");
     lock_held = FALSE;
     if (!CheckIO(m->native))
         finish_taken();
 }
 
 /* Another task's DoIO() is inside the device, or waits for the reply. */
-static void test_child_ends_during_doio(int dev, UWORD cmd, BOOL early, ULONG addr)
+static void test_child_ends_during_doio(int dev, UWORD cmd, enum early_wait early, ULONG addr)
 {
     struct M68KEmuContext ctx;
     struct Cpu cpu, peer;
@@ -4498,22 +5201,31 @@ static void test_wait_without_port(void)
     finish(&ctx, "a wait without a port leaves nothing behind");
 }
 
+static BOOL drops_quick;            /* the device clears the quick flag before the wait */
+
 static void stopped_wait_during_doio(void)
 {
     struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
 
-    if (typed_first)
+    if (drops_quick)
+        m->native->io_Flags &= ~IOF_QUICK;
+    else if (typed_first)
         m->native->io_Message.mn_Node.ln_Type = NT_MESSAGE;
     task_stopped = TRUE;
     wait_io(peer_ctx, peer_cpu, taken_addr);
     task_stopped = FALSE;
+    CHECK(m->waiting && !m->result_pending, "a stopped WaitIO leaves no result of a running DoIO");
+    /* The device sets the type after the last test of WaitIO(). A free mark
+       that WaitIO() makes then would replace it. */
+    if (drops_quick && m->native->io_Message.mn_Node.ln_Type != NT_FREEMSG)
+        m->native->io_Message.mn_Node.ln_Type = NT_MESSAGE;
     end_child();
     lock_held = FALSE;
 }
 
 /* A stopped WaitIO() returns while another task's DoIO() is inside the
    device, and the child ends before the device queues the command. */
-static void test_stopped_wait_during_doio(ULONG addr, BOOL typed)
+static void test_stopped_wait_during_doio(ULONG addr, BOOL typed, BOOL drops)
 {
     struct M68KEmuContext ctx;
     struct Cpu cpu, peer;
@@ -4522,10 +5234,11 @@ static void test_stopped_wait_during_doio(ULONG addr, BOOL typed)
     start_child(&ctx, &cpu, &peer, &held, TRACKDISK, addr);
     command(&ctx, addr, CMD_READ);
     typed_first = typed;
+    drops_quick = drops;
     begin_hook = stopped_wait_during_doio;
     wait_hook = delay_hook = finish_taken;
     do_io(&ctx, &cpu, addr);
-    CHECK(!begin_hook && !wait_hook && !bad_unlinks && !bad_waits, "the DoIO waits for the device");
+    CHECK(!begin_hook && !delay_hook && !bad_unlinks && !bad_waits, "the DoIO waits for the device");
     typed_first = FALSE;
     wait_hook = delay_hook = NULL;
     struct M68KIoMap *m = io_find(&ctx, addr);
@@ -4569,7 +5282,7 @@ static void test_child_ends_during_control(BOOL running)
     control_hook = end_child_during_control;
     do_io(&ctx, &cpu, REQ);
     if (running)
-        CHECK(m->lost_process_port && m->close_deferred, "a running handler control keeps its reply port");
+        CHECK(m->lost_process_port && m->close_deferred, "a running handler control is lost");
     else
     {
         end_child();
@@ -4632,10 +5345,16 @@ static void two_children_end(void)
     current_task = &child_process->pr_Task;
     complete(m->native, IOERR_UNITBUSY);
     CHECK(wait_io(peer_ctx, peer_cpu, taken_addr) == IOERR_UNITBUSY, "the child collects the audio reply");
-    ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort = &second_child.pr_MsgPort;
+    /* The start of the write is already on the second child's port. */
+    struct Message *start = &((struct IOAudio *)m->native)->ioa_WriteMsg;
+    start->mn_ReplyPort = &second_child.pr_MsgPort;
+    ReplyMsg(start);
     peer_ctx->hold_exiting = leaving;
     for (unsigned i = 0; i < 2; i++)
+    {
         m68k_devices_task_end(peer_ctx, &ending[i]->pr_Task, &ending[i]->pr_MsgPort);
+        process_goes(m, ending[i]);
+    }
     peer_ctx->hold_exiting = NULL;
     m68k_devices_take_hold(peer_ctx, &ending[1]->pr_Task, slots);
     CHECK(m68k_devices_take_hold(peer_ctx, &ending[0]->pr_Task, slots) && slots[0] == 1U << slot,
@@ -4643,6 +5362,108 @@ static void two_children_end(void)
     CHECK(m->lost_process_port && m->close_deferred, "an audio request with two owners is lost");
     current_task = &task;
     lock_held = FALSE;
+}
+
+/* A peer sends a request on the child's port after the exit has passed its
+   slot and while it drains another request. */
+static void peer_sends_late(void)
+{
+    struct Task *running = current_task;
+
+    delay_hook = NULL;
+    current_task = &task;
+    lock_held = TRUE;
+    command(peer_ctx, REQ, CMD_READ);
+    send_io(peer_ctx, peer_cpu, REQ);
+    lock_held = FALSE;
+    current_task = running;
+}
+
+/* More unread messages than any fixed count come before the reply. A list
+   with a broken link, or one that leads back to its header, is not
+   followed, and the request keeps the port. */
+enum { SOUND, BROKEN_LINK, HEADER_CYCLE };
+static void test_reply_behind_messages(int damaged)
+{
+    enum { UNREAD = 5000 };
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer;
+    struct M68KChild held;
+    struct Message *unread = calloc(UNREAD, sizeof(*unread));
+
+    if (!unread)
+        abort();
+    start_child(&ctx, &cpu, &peer, &held, CONSOLE, REQ);
+    struct MsgPort *port = &child_process->pr_MsgPort;
+    command(&ctx, REQ, CMD_READ);
+    send_io(&ctx, &cpu, REQ);
+    for (unsigned i = 0; i < UNREAD; i++)
+        AddTail(&port->mp_MsgList, &unread[i].mn_Node);
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    struct Message *reply = &m->native->io_Message;
+    complete(m->native, 0);
+    m->waiters = 1;
+    if (damaged == BROKEN_LINK)
+        unread[UNREAD / 2].mn_Node.ln_Succ = &unread[1].mn_Node;
+    if (damaged == HEADER_CYCLE)
+    {
+        unread[0].mn_Node.ln_Succ = (struct Node *)&port->mp_MsgList.lh_Head;
+        port->mp_MsgList.lh_Tail = &unread[0].mn_Node;
+    }
+    m68k_devices_task_end(&ctx, &child_process->pr_Task, port);
+    CHECK(m->lost_process_port && m->close_deferred && reply->mn_Node.ln_Type == NT_REPLYMSG,
+          "the unread reply is lost with the child");
+    if (damaged)
+        CHECK(reply->mn_ReplyPort == port && port->mp_MsgList.lh_TailPred == &reply->mn_Node &&
+              reply->mn_Node.ln_Pred == &unread[UNREAD - 1].mn_Node, "a damaged list is left as it is");
+    else
+        CHECK(reply->mn_ReplyPort != port && reply->mn_ReplyPort->mp_MsgList.lh_Head == &reply->mn_Node &&
+              port->mp_MsgList.lh_TailPred == &unread[UNREAD - 1].mn_Node,
+              "a reply behind many messages moves too");
+    m->waiters = 0;
+    ctx.held_children = NULL;
+    forget_child(&ctx, &cpu, m);
+    free(unread);
+    finish(&ctx, "the reply behind the messages leaves nothing behind");
+}
+
+static void test_send_during_exit(BOOL damaged)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer;
+    struct M68KChild held;
+    struct Message unread = { .mn_ReplyPort = NULL };
+
+    start_child(&ctx, &cpu, &peer, &held, CONSOLE, COPY);
+    struct MsgPort *port = &child_process->pr_MsgPort;
+    command(&ctx, COPY, CMD_READ);
+    current_task = &child_process->pr_Task;
+    send_io(&ctx, &cpu, COPY);
+    if (damaged)
+    {
+        AddTail(&port->mp_MsgList, &unread.mn_Node);
+        unread.mn_Node.ln_Succ = &unread.mn_Node;
+    }
+    ignore_abort = TRUE;
+    delay_hook = peer_sends_late;
+    m68k_devices_task_end(&ctx, current_task, &child_process->pr_MsgPort);
+    current_task = &task;
+    struct M68KIoMap *m = io_find(&ctx, REQ);
+    CHECK(!delay_hook && m->queued && m->lost_process_port && m->close_deferred,
+          "a request sent during the exit is lost too");
+    if (damaged)
+        CHECK(m->native->io_Message.mn_ReplyPort == port, "it keeps a port with a damaged list");
+    else
+    {
+        process_goes(io_find(&ctx, COPY), child_process);
+        CHECK(m->native->io_Message.mn_ReplyPort != port, "it does not keep the port");
+    }
+    complete(m->native, 0);
+    complete(io_find(&ctx, COPY)->native, 0);
+    ctx.held_children = NULL;
+    io_find(&ctx, COPY)->lost_process_port = FALSE;
+    forget_child(&ctx, &cpu, m);
+    finish(&ctx, "a request sent during the exit leaves nothing behind");
 }
 
 static void test_two_children_end(BOOL second, ULONG addr)
@@ -4666,6 +5487,8 @@ static void test_two_children_end(BOOL second, ULONG addr)
     CHECK(!delay_hook && !bad_unlinks && !bad_waits, "the late audio waiter returns after both children");
     ctx.held_children = NULL;
     struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(filled_with(&second_child, 0xa5, sizeof(second_child)), "the second Process is left alone too");
+    audio_discard_write_msg(&((struct IOAudio *)m->native)->ioa_WriteMsg);
     ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort = NULL;
     forget_child(&ctx, &cpu, m);
     finish(&ctx, "the two children leave nothing behind");
@@ -4736,6 +5559,151 @@ static void test_wait_on_quick_doio(void)
     m->waiting = FALSE;
     close_device(&ctx, &cpu, REQ);
     finish(&ctx, "the peer's wait leaves nothing behind");
+}
+
+enum { AS_SENDIO, AS_DOIO, AS_BEGINIO };
+static unsigned resend_call, late_turns;
+static BOOL clears_quick;
+
+static void resend_as(unsigned call)
+{
+    memory[taken_addr + IO_FLAGS] = call == AS_BEGINIO ? IOF_QUICK : 0;
+    peer_cpu->a[1] = taken_addr;
+    if (call == AS_SENDIO)
+        m68k_SendIO(peer_ctx, peer_cpu);
+    else if (call == AS_DOIO)
+        m68k_DoIO(peer_ctx, peer_cpu);
+    else
+        dev_BeginIO(peer_ctx, peer_cpu);
+}
+
+/* The device has returned. The peer takes every later turn that DoIO()
+   gives away before it has copied out the result. */
+static void reuse_after_begin(void)
+{
+    struct Task other = { 0 };
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+
+    late_turns++;
+    current_task = &other;
+    lock_held = TRUE;
+    memory[taken_addr + IO_ERROR] = 0x5a;
+    CHECK(!wait_io(peer_ctx, peer_cpu, taken_addr) && memory[taken_addr + IO_ERROR] == 0x5a,
+          "the peer's WaitIO leaves the result to the DoIO");
+    resend_as(resend_call);
+    CHECK(m->native->io_Command == CMD_WRITE && m->waiting && !m->refused && !m->queued && begins == 1,
+          "a request cannot be sent again before its result is copied out");
+    obtain_hook = reuse_after_begin;
+    current_task = &task;
+    lock_held = FALSE;
+}
+
+/* While the peer's WaitIO() has given up the lock, the DoIO() finishes and
+   its task ends. The next owner of the request's memory writes there. */
+static void storage_reused(void)
+{
+    memory[taken_addr + IO_ERROR] = 0xa5;
+}
+
+/* A peer runs after DoIO() let go of the program lock, before the device
+   reads the command. Its WaitIO() sees the quick flag. */
+static void reuse_before_begin(void)
+{
+    struct Task other = { 0 };
+    struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+    const UWORD cmd = m->native->io_Command;
+    const APTR data = ((struct IOStdReq *)m->native)->io_Data;
+
+    CHECK(!lock_held, "the device call runs without the program lock");
+    current_task = &other;
+    lock_held = TRUE;
+    if (clears_quick)
+        m->native->io_Flags = 0;
+    else
+    {
+        CHECK(check_io(peer_ctx, peer_cpu, taken_addr) == taken_addr && m->waiting,
+              "CheckIO does not wait for another task's quick DoIO");
+        obtain_hook = storage_reused;
+    }
+    const unsigned drops = lock_drops;
+    const LONG err = wait_io(peer_ctx, peer_cpu, taken_addr);
+    CHECK(lock_drops > drops && lock_held, "a poll lets the DoIO have the lock");
+    CHECK(m->waiting, "an early WaitIO leaves the mark of a running DoIO");
+    CHECK(clears_quick || (!err && !obtain_hook && memory[taken_addr + IO_ERROR] == 0xa5),
+          "WaitIO does not write the request of a quick DoIO");
+    if (!clears_quick)
+    {
+        m68k_write16(peer_ctx, taken_addr + IO_COMMAND, CBD_CHANGEHOOK);
+        resend_as(resend_call);
+        CHECK(m->native->io_Command == cmd && ((struct IOStdReq *)m->native)->io_Data == data &&
+              m->native->io_Flags == IOF_QUICK && !m->refused && !m->queued,
+              "a request cannot be sent again before the device has read it");
+        obtain_hook = reuse_after_begin;
+    }
+    current_task = &task;
+    lock_held = FALSE;
+}
+
+/* The device kept the request, so the DoIO() sleeps. */
+static void reuse_in_flight(void)
+{
+    struct Task other = { 0 };
+    const struct M68KIoMap *m = io_find(peer_ctx, taken_addr);
+    const unsigned before = begins;
+
+    current_task = &other;
+    lock_held = TRUE;
+    resend_as(resend_call);
+    CHECK(begins == before && !m->queued && m->waiting, "a request the device keeps cannot be sent again");
+    current_task = &task;
+    lock_held = FALSE;
+    complete(m->native, 0);
+    take_in_flight(m->native);
+}
+
+static void test_reuse_inside_doio(void)
+{
+    struct M68KEmuContext ctx;
+    struct Cpu cpu, peer = { 0 };
+
+    for (unsigned i = 0; i < 12; i++)
+    {
+        clears_quick = i >= 6;
+        resend_call = i % 3;
+        /* A second DoIO() on a kept request would sleep like the first. */
+        if (clears_quick && resend_call == AS_DOIO)
+            continue;
+        reset(&ctx, &cpu);
+        taken_addr = (i % 6 >= 3) ? COPY : REQ;
+        CHECK(!open_device(&ctx, &cpu, clears_quick ? KEYBOARD : CLIPBOARD, REQ, 0, PORT),
+              "open for a peer inside DoIO");
+        m68k_write16(&ctx, REQ + MSG_LENGTH, clears_quick ? STD_SIZE : CLIP_SIZE);
+        copy_request(&ctx, COPY, REQ, CLIP_SIZE);
+        peer_ctx = &ctx;
+        peer_cpu = &peer;
+        command(&ctx, taken_addr, clears_quick ? KBD_READMATRIX : CMD_WRITE);
+        m68k_write32(&ctx, taken_addr + IO_DATA, BUFFER);
+        m68k_write32(&ctx, taken_addr + IO_LENGTH, 1);
+        reads_wait = clears_quick;
+        late_turns = 0;
+        begin_hook = reuse_before_begin;
+        wait_hook = clears_quick ? reuse_in_flight : NULL;
+        CHECK(!do_io(&ctx, &cpu, taken_addr) && !begin_hook && !wait_hook && begins == 1 && !bad_unlinks,
+              "the device runs the command of the DoIO once");
+        CHECK(clears_quick || (late_turns && obtain_hook && !memory[taken_addr + IO_ERROR] &&
+              m68k_read32(&ctx, taken_addr + IO_ACTUAL) == 1), "the DoIO copies out its own result");
+        obtain_hook = NULL;
+        const struct M68KIoMap *m = io_find(&ctx, taken_addr);
+        CHECK(m && !m->waiters && !m->waiting && !m->draining, "the request is free after the DoIO");
+        if (!clears_quick)
+        {
+            command(&ctx, taken_addr, CMD_UPDATE);
+            CHECK(!do_io(&ctx, &cpu, taken_addr), "the request can be sent again after the DoIO");
+        }
+        wait_hook = NULL;
+        m68k_devices_cleanup(&ctx);
+        finish(&ctx, "a peer inside DoIO leaves nothing behind");
+    }
 }
 
 static void test_other_kinds(void)
@@ -5063,6 +6031,34 @@ int main(void)
     test_peer_takes_awaited_reply();
     test_two_waiters();
     test_late_waiter();
+    for (unsigned how = 0; how < CHILD_CASES; how++)
+        for (unsigned audio = 0; audio < 2; audio++)
+        {
+            test_child_leaves_waiter(audio, REQ, how, HELD);
+            test_child_leaves_waiter(audio, COPY, how, HELD);
+        }
+    test_child_leaves_waiter(FALSE, COPY, COLLECTS_FIRST, UNHELD);
+    test_child_leaves_waiter(FALSE, COPY, COLLECTS_FIRST, LOST_PORT);
+    test_wait_during_exit_drain();
+    for (unsigned copy = 0; copy < 2; copy++)
+    {
+        const ULONG addr = copy ? COPY : REQ;
+
+        test_reply_taken_while_draining(DURING_SENDIO, CLIPBOARD, addr);
+        test_reply_taken_while_draining(DURING_BEGINIO, CLIPBOARD, addr);
+        test_reply_taken_while_draining(DURING_EXIT, KEYBOARD, addr);
+        test_reply_taken_while_draining(DURING_EXIT, TIMER, addr);
+        test_reply_taken_while_draining(DURING_CLOSE, KEYBOARD, REQ);
+        test_reply_taken_while_draining(DURING_CLOSE, TIMER, REQ);
+    }
+    test_close_during_getmsg();
+    for (unsigned with_getmsg = 0; with_getmsg < 2; with_getmsg++)
+    {
+        test_wait_during_paula(with_getmsg, REQ);
+        test_wait_during_paula(with_getmsg, COPY);
+        test_getmsg_during_exit_drain(with_getmsg, REQ);
+        test_getmsg_during_exit_drain(with_getmsg, COPY);
+    }
     for (unsigned synchronous = 0; synchronous < 2; synchronous++)
     {
         test_waiter_lifetime(synchronous, PRESSURE, COPY, FALSE);
@@ -5075,6 +6071,30 @@ int main(void)
     /* WaitIO polls a private port. DoIO sleeps on it. */
     test_waiter_lifetime(TRUE, RESEND_PORT, COPY, TRUE);
     test_waiter_lifetime(TRUE, REARM, COPY, TRUE);
+    for (unsigned i = 0; i < 12; i++)
+    {
+        const BOOL synchronous = i & 1;
+        const ULONG addr = (i & 2) ? COPY : REQ;
+
+        takes_reply = (i & 4) != 0;
+        /* A taken reply leaves the waiting mark, which refuses a command. */
+        sends_quick = i >= 8;
+        test_prepared_again(CONSOLE, CMD_READ, synchronous, addr);
+        test_prepared_again(INPUT, IND_SETPERIOD, synchronous, addr);
+        /* timer.device refuses a second waiter. */
+        if (takes_reply)
+            test_prepared_again(TIMER, TR_ADDREQUEST, synchronous, addr);
+    }
+    test_stopped_peer(REQ);
+    test_stopped_peer(COPY);
+    for (unsigned copy = 0; copy < 2; copy++)
+    {
+        test_timer_result_once(TRUE, FALSE, copy ? COPY : REQ);
+        test_timer_result_once(FALSE, FALSE, copy ? COPY : REQ);
+        test_timer_result_once(FALSE, TRUE, copy ? COPY : REQ);
+    }
+    for (unsigned i = 0; i < 4; i++)
+        test_late_waiter_meets_handler(i & 1, i >= 2);
     test_close_after_waiter();
     for (unsigned copy = 0; copy < 2; copy++)
     {
@@ -5098,21 +6118,28 @@ int main(void)
         test_child_collected_doio(END_WAIT, CONSOLE, addr);
         test_child_collected_doio(END_GETMSG, TIMER, addr);
         test_child_collected_doio(END_GETMSG, AUDIO, addr);
+        test_stopped_child_collected(addr);
         test_child_uncollected(END_UNREAD, CONSOLE, addr);
         test_child_uncollected(END_IN_FLIGHT, CONSOLE, addr);
         test_child_uncollected(END_UNREAD, TIMER, addr);
         test_child_uncollected(END_IN_FLIGHT, TIMER, addr);
-        test_child_ends_during_doio(CONSOLE, CMD_READ, FALSE, addr);
-        test_child_ends_during_doio(CONSOLE, CMD_START, FALSE, addr);
-        test_child_ends_during_doio(CONSOLE, CMD_START, TRUE, addr);
-        test_child_ends_during_doio(TIMER, TR_ADDREQUEST, FALSE, addr);
+        test_child_uncollected(END_UNREAD, AUDIO, addr);
+        test_child_uncollected(END_IN_FLIGHT, AUDIO, addr);
+        test_child_ends_during_doio(CONSOLE, CMD_READ, NO_WAIT, addr);
+        test_child_ends_during_doio(CONSOLE, CMD_START, NO_WAIT, addr);
+        test_child_ends_during_doio(CONSOLE, CMD_START, WAIT_QUICK, addr);
+        test_child_ends_during_doio(CONSOLE, CMD_START, WAIT_UNTYPED, addr);
+        test_child_ends_during_doio(TIMER, TR_ADDREQUEST, NO_WAIT, addr);
     }
     test_child_collected(END_GETMSG, AUDIO, COPY, TRUE);
     test_wait_without_port();
     for (unsigned typed = 0; typed < 2; typed++)
     {
-        test_stopped_wait_during_doio(REQ, typed);
-        test_stopped_wait_during_doio(COPY, typed);
+        for (unsigned drops = 0; drops < 2; drops++)
+        {
+            test_stopped_wait_during_doio(REQ, typed, drops);
+            test_stopped_wait_during_doio(COPY, typed, drops);
+        }
     }
     test_child_ends_during_control(TRUE);
     test_child_ends_during_control(FALSE);
@@ -5120,11 +6147,16 @@ int main(void)
     {
         test_child_collected_audio(END_WAIT, second);
         test_child_collected_audio(END_GETMSG, second);
+        test_send_during_exit(second);
+        test_reply_behind_messages(second ? BROKEN_LINK : SOUND);
+        if (second)
+            test_reply_behind_messages(HEADER_CYCLE);
         test_two_children_end(second, REQ);
         test_two_children_end(second, COPY);
     }
     test_wrong_wait_address();
     test_wait_on_quick_doio();
+    test_reuse_inside_doio();
     test_other_kinds();
     test_console_open();
     test_console_close(FALSE);

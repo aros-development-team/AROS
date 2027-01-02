@@ -800,6 +800,16 @@ static void Remove(struct Node *n)
     s->on_reply_queue = FALSE;
     s->waits++; /* include direct collection in the dequeue tally */
 }
+/* Task exit moves a reply to another port. That does not collect it. */
+static void AddTail(struct List *list, struct Node *n)
+{
+    DevReqState *s = req_state((struct IORequest *)n);
+
+    assert(s && !s->on_reply_queue);
+    list_addtail(list, n);
+    s->on_reply_queue = TRUE;
+    s->waits--;
+}
 static void FreeMem(APTR p, size_t sz) { (void)sz; free(p); }
 static BOOL input_handler_command(const struct M68KIoMap *m);
 static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
@@ -1290,20 +1300,27 @@ static void test_input_reply_cleanup(enum InputReplyState scenario, BOOL process
     CHECK(slot->queued == (scenario != INPUT_REPLY_REOPENED) && !m68k_devices_busy(&ctx),
           "only a posted handler reply awaits collection and it does not pin the arena");
 
-    struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
-    struct List before = reply->mp_MsgList;
     if (process_port)
     {
+        const struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
+
         g_cur_task = &owner.pr_Task;
         m68k_ts_drop(&ctx);
-        CHECK(io->io_Message.mn_ReplyPort == reply && node->ln_Type == NT_REPLYMSG &&
-              state->waits == 0 && state->double_removes == 0 &&
-              node->ln_Succ == succ && node->ln_Pred == pred,
-              "task exit leaves the Process port and handler reply untouched");
+        CHECK(list_is_empty(&reply->mp_MsgList) && io->io_Message.mn_ReplyPort != reply &&
+              node->ln_Type == NT_REPLYMSG && state->waits == 0 && state->double_removes == 0,
+              "task exit takes the handler reply off the Process port");
+        reply = io->io_Message.mn_ReplyPort;
+        if (scenario == INPUT_REPLY_LINKED)
+            CHECK(reply->mp_MsgList.lh_Head == node, "the handler reply moves to the request's own port");
+        else
+            CHECK(node->ln_Succ == succ && node->ln_Pred == pred && list_is_empty(&reply->mp_MsgList),
+                  "task exit leaves an unlinked handler reply untouched");
         CHECK(slot->lost_process_port && slot->close_deferred,
               "task exit quarantines the retained Process binding");
     }
 
+    const struct Node *succ = node->ln_Succ, *pred = node->ln_Pred;
+    const struct List before = reply->mp_MsgList;
     m68k_devices_cleanup(&ctx);
     CHECK(io_find(&ctx, addr) == slot && slot->native == io && !is_freed(io) &&
           io->io_Message.mn_ReplyPort == reply && !is_freed(reply) && state->closes == 0,
@@ -1314,6 +1331,53 @@ static void test_input_reply_cleanup(enum InputReplyState scenario, BOOL process
           reply->mp_MsgList.lh_Head == before.lh_Head && reply->mp_MsgList.lh_Tail == before.lh_Tail &&
           reply->mp_MsgList.lh_TailPred == before.lh_TailPred,
           "cleanup leaves the handler message and queue links untouched");
+    free_remaining_allocs();
+    g_cur_task = NULL;
+}
+
+/* A task sends a handler command with a peer's reply port and exits before
+   the peer collects the reply. */
+static void test_input_reply_hold(BOOL child, BOOL with_getmsg)
+{
+    struct M68KEmuContext ctx;
+    struct Process sender, peer;
+    const ULONG addr = 0x2000;
+    ULONG slots[2] = { 0, 0 };
+
+    setup_ctx(&ctx, &sender, &peer);
+    g_cur_task = &peer.pr_Task;
+    ULONG port = make_68k_port(&ctx, 0x1000, 17);
+    CHECK(open_dev(&ctx, addr, port, "input.device") == 0, "open for a child's handler command");
+    m68k_write16(&ctx, addr + IO_COMMAND, IND_REMHANDLER);
+    g_cur_task = &sender.pr_Task;
+    send_io(&ctx, addr);
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    const ULONG i = (ULONG)(m - ctx.ioreqs);
+    struct M68KHoldWaiter hw = { NULL, &sender.pr_Task };
+    ctx.hold_exiting = child ? &hw : NULL;
+    g_gil_held = TRUE;
+    m68k_ts_drop(&ctx);
+    ctx.hold_exiting = NULL;
+    const BOOL held = m68k_devices_take_hold(&ctx, &sender.pr_Task, slots);
+    CHECK(held == child && slots[i / 32] == (child ? 1UL << (i & 31) : 0) && m->queued,
+          "a child's storage stays while its handler reply waits on a peer's port");
+    CHECK(!m->submitter && !m->departed, "the exit leaves no task address on the request");
+
+    ctx.held_children = (struct M68KChild *)(IPTR)1;
+    g_cur_task = &peer.pr_Task;
+    const int before = g_child_hold_clears;
+    if (with_getmsg)
+    {
+        struct Message *reply = native_getmsg(m->native->io_Message.mn_ReplyPort);
+        req_state(m->native)->on_reply_queue = FALSE;
+        CHECK(reply && m68k_ioreq_getmsg(&ctx, reply) == addr, "the peer takes the handler reply");
+    }
+    else
+        CHECK(!wait_io(&ctx, addr), "the peer waits for the handler reply");
+    CHECK(!m->queued && g_child_hold_clears == before + 1, "collecting the reply releases the storage");
+    ctx.held_children = NULL;
+    close_dev(&ctx, addr);
+    CHECK(!io_find(&ctx, addr), "the open closes after the reply");
     free_remaining_allocs();
     g_cur_task = NULL;
 }
@@ -3982,6 +4046,8 @@ int main(void)
     test_input_reply_cleanup(INPUT_REPLY_REOPENED, TRUE);
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, FALSE);
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, TRUE);
+    for (int i = 0; i < 4; i++)
+        test_input_reply_hold(i & 1, i >= 2);
     test_audio_start_only();
     test_idle_request();
     test_peer_takes_awaited_reply("console.device", FALSE);

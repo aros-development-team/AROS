@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the focused audio-open-key regression against an AROS source tree."""
-# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 # Author: Michele Dipace (@kaffeine1)
 
 import argparse
@@ -35,7 +35,7 @@ def prepare(root, output):
     constants += device_commands(root)
     constants += re.search(r'^#define SIGB_M68KEMU [^\n]+', intern, re.M)[0] + '\n'
     names = ['io_find', 'input_handler_command', 'io_takes_time', 'io_in', 'm68k_port_twin',
-             'io_port_task', 'io_reply_port',
+             'io_port_task', 'io_reply_port', 'io_init_request',
              'm68k_OpenDevice']
     (output / 'audio_bridge.inc').write_text(
         constants + '\n'.join(function(source, name) for name in names) + '\n')
