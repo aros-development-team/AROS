@@ -2,7 +2,7 @@
 #define LISTBROWSER_INTERN_H
 
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
     
     Desc: Reaction listbrowser.gadget internal definitions
 */
@@ -40,7 +40,8 @@ struct LBColumnEntry
     UBYTE   lbce_HorizJustify;
     UBYTE   lbce_Editable;
     UWORD   lbce_MaxChars;
-    BOOL    lbce_CopyText;      /* TRUE if text was copied (needs freeing) */
+    BOOL    lbce_CopyText;      /* TRUE if texts set from now on are copied */
+    BOOL    lbce_OwnText;       /* TRUE if lbce_Text is a copy (needs freeing) */
     BOOL    lbce_HasInteger;    /* TRUE if lbce_Integer holds a value */
 };
 
@@ -59,6 +60,9 @@ struct ListBrowserNode
     struct MinList      lbn_Children;       /* Child nodes for hierarchical */
     struct LBColumnEntry lbn_ColumnData[1]; /* Variable length column data */
 };
+
+/* Columns LISTBROWSER_AutoFit works for; further ones keep their ci_Width */
+#define LB_FIT_COLUMNS 32
 
 /* Gadget instance data */
 struct ListBrowserData
@@ -92,6 +96,9 @@ struct ListBrowserData
     BOOL                lbd_HProp;          /* LISTBROWSER_HorizontalProp */
     BOOL                lbd_TitleClickable; /* LISTBROWSER_TitleClickable */
     LONG                lbd_RelColumn;      /* LISTBROWSER_RelColumn */
+    BOOL                lbd_FitValid;       /* lbd_FitWidth is up to date */
+    WORD                lbd_FitAvail;       /* ... for a content area this wide */
+    WORD                lbd_FitWidth[LB_FIT_COLUMNS]; /* widths found for LISTBROWSER_AutoFit */
 };
 
 #endif /* LISTBROWSER_INTERN_H */

@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Reaction listbrowser.gadget - Exported node/column management functions
 */
@@ -22,6 +22,30 @@
 
 #include "listbrowser_intern.h"
 
+/* Set the text of a column. A copy is made if LBNCA_CopyText was given before;
+   the old text is only freed if it was such a copy, and after the new one was
+   made from it. */
+static void lb_set_text(struct LBColumnEntry *entry, STRPTR text)
+{
+    STRPTR old = entry->lbce_OwnText ? entry->lbce_Text : NULL;
+
+    entry->lbce_OwnText = FALSE;
+    if (entry->lbce_CopyText && text)
+    {
+        ULONG len = strlen(text) + 1;
+        STRPTR copy = AllocVec(len, MEMF_PUBLIC);
+
+        if (copy)
+        {
+            CopyMem(text, copy, len);
+            entry->lbce_OwnText = TRUE;
+        }
+        text = copy;
+    }
+    entry->lbce_Text = text;
+    FreeVec(old);
+}
+
 /* Static helper for recursive list freeing (can't self-call AROS_LH functions) */
 static void lb_free_list_internal(struct List *list)
 {
@@ -40,7 +64,7 @@ static void lb_free_list_internal(struct List *list)
                 UWORD i;
                 for (i = 0; i < lbn->lbn_Columns; i++)
                 {
-                    if (lbn->lbn_ColumnData[i].lbce_CopyText && lbn->lbn_ColumnData[i].lbce_Text)
+                    if (lbn->lbn_ColumnData[i].lbce_OwnText && lbn->lbn_ColumnData[i].lbce_Text)
                         FreeVec(lbn->lbn_ColumnData[i].lbce_Text);
                 }
             }
@@ -111,20 +135,7 @@ AROS_LH2(struct Node *, AllocListBrowserNodeA,
                     break;
                 case LBNCA_Text:
                     if (cur_column < columns)
-                    {
-                        STRPTR text = (STRPTR)tag->ti_Data;
-                        if (lbn->lbn_ColumnData[cur_column].lbce_CopyText && text)
-                        {
-                            ULONG len = strlen(text) + 1;
-                            lbn->lbn_ColumnData[cur_column].lbce_Text = AllocVec(len, MEMF_PUBLIC);
-                            if (lbn->lbn_ColumnData[cur_column].lbce_Text)
-                                CopyMem(text, lbn->lbn_ColumnData[cur_column].lbce_Text, len);
-                        }
-                        else
-                        {
-                            lbn->lbn_ColumnData[cur_column].lbce_Text = text;
-                        }
-                    }
+                        lb_set_text(&lbn->lbn_ColumnData[cur_column], (STRPTR)tag->ti_Data);
                     break;
                 case LBNCA_Integer:
                     if (cur_column < columns && tag->ti_Data)
@@ -190,7 +201,7 @@ AROS_LH1(void, FreeListBrowserNode,
             UWORD i;
             for (i = 0; i < lbn->lbn_Columns; i++)
             {
-                if (lbn->lbn_ColumnData[i].lbce_CopyText && lbn->lbn_ColumnData[i].lbce_Text)
+                if (lbn->lbn_ColumnData[i].lbce_OwnText && lbn->lbn_ColumnData[i].lbce_Text)
                     FreeVec(lbn->lbn_ColumnData[i].lbce_Text);
             }
         }
@@ -243,26 +254,13 @@ AROS_LH2(void, SetListBrowserNodeAttrsA,
             case LBNA_CheckBox:
                 lbn->lbn_HasCheckBox = (BOOL)tag->ti_Data;
                 break;
+            case LBNCA_CopyText:
+                if (cur_column < lbn->lbn_Columns)
+                    lbn->lbn_ColumnData[cur_column].lbce_CopyText = (BOOL)tag->ti_Data;
+                break;
             case LBNCA_Text:
                 if (cur_column < lbn->lbn_Columns)
-                {
-                    if (lbn->lbn_ColumnData[cur_column].lbce_CopyText &&
-                        lbn->lbn_ColumnData[cur_column].lbce_Text)
-                        FreeVec(lbn->lbn_ColumnData[cur_column].lbce_Text);
-
-                    STRPTR text = (STRPTR)tag->ti_Data;
-                    if (lbn->lbn_ColumnData[cur_column].lbce_CopyText && text)
-                    {
-                        ULONG len = strlen(text) + 1;
-                        lbn->lbn_ColumnData[cur_column].lbce_Text = AllocVec(len, MEMF_PUBLIC);
-                        if (lbn->lbn_ColumnData[cur_column].lbce_Text)
-                            CopyMem(text, lbn->lbn_ColumnData[cur_column].lbce_Text, len);
-                    }
-                    else
-                    {
-                        lbn->lbn_ColumnData[cur_column].lbce_Text = text;
-                    }
-                }
+                    lb_set_text(&lbn->lbn_ColumnData[cur_column], (STRPTR)tag->ti_Data);
                 break;
             case LBNCA_Integer:
                 if (cur_column < lbn->lbn_Columns && tag->ti_Data)
