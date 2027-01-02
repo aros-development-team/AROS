@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2017, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <asm/cpu.h>
@@ -84,6 +84,10 @@ void core_InitMMU(struct CPUMMUConfig *MMU)
         PDE[i].base_high = (base >> 32) & 0x000FFFFF;
     }
 
+    /* The rest of the last page directory maps nothing */
+    for (i = MMU->mmu_PDEPageCount; i % 512; i++)
+        memset(&PDE[i], 0, sizeof(PDE[i]));
+
 #if 0
     /* PDP Entries. There are four of them used in order to define 2048 pages of 2MB each. */
     for (i = 0; i < 4; i++)
@@ -146,8 +150,10 @@ void core_SetupMMU(struct CPUMMUConfig *MMU, IPTR memtop, IPTR maptop)
          * First (cold) start: decide how large the identity map is and
          * allocate the paging structures for it. Both survive a warm
          * reboot in KernBootPrivate, so the size must not be recomputed
-         * afterwards: core_InitMMU() fills exactly mmu_PDEPageCount
-         * entries of the PDE table allocated here.
+         * afterwards. The PDE table allocated here holds whole page
+         * directories: core_InitMMU() fills mmu_PDEPageCount entries
+         * and clears the rest of the last page directory, which is
+         * reachable through its PDP entry but maps nothing.
          */
         IPTR top = memtop;
         IPTR needed, fixed, avail, room;
@@ -183,6 +189,7 @@ void core_SetupMMU(struct CPUMMUConfig *MMU, IPTR memtop, IPTR maptop)
               + 8 * PAGE_SIZE;
         avail = (IPTR)BootMemLimit - AROS_ROUNDUP2((IPTR)BootMemPtr, PAGE_SIZE);
         room  = (avail > fixed) ? (avail - fixed) / sizeof(struct PDE2M) : 0;
+        room &= ~(IPTR)511;                     /* whole page directories */
 
         if (MMU->mmu_PDEPageCount > room)
         {
@@ -208,7 +215,7 @@ void core_SetupMMU(struct CPUMMUConfig *MMU, IPTR memtop, IPTR maptop)
          */
         MMU->mmu_PML4 = krnAllocBootMemAligned(sizeof(struct PML4E) * 512, PAGE_SIZE);
         MMU->mmu_PDP  = krnAllocBootMemAligned(sizeof(struct PDPE)  * 512, PAGE_SIZE);
-        MMU->mmu_PDE  = krnAllocBootMemAligned(sizeof(struct PDE2M) * MMU->mmu_PDEPageCount, PAGE_SIZE);
+        MMU->mmu_PDE  = krnAllocBootMemAligned(sizeof(struct PDE2M) * AROS_ROUNDUP2(MMU->mmu_PDEPageCount, 512), PAGE_SIZE);
         MMU->mmu_PTE  = krnAllocBootMemAligned(sizeof(struct PTE)   * 512 * 32, PAGE_SIZE);
 
         D(bug("[Kernel] Allocated PML4 0x%p, PDP 0x%p, PDE 0x%p PTE 0x%p\n", MMU->mmu_PML4, MMU->mmu_PDP, MMU->mmu_PDE, MMU->mmu_PTE));
