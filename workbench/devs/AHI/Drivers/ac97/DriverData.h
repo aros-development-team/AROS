@@ -26,7 +26,6 @@ struct ac97Base {
     OOP_Object		*pcidevice;	/* claimed with HIDD_PCIDevice_Obtain() */
     APTR		mixerbase;
     APTR		dmabase;
-    ULONG		irq_num;
 
     /* card specific data */
     ULONG       off_po_sr;
