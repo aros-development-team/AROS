@@ -11,7 +11,11 @@ USER_CFLAGS :=
     files=$(FILES) \
     targetdir=$(EXEDIR) uselibs="c_iff"
 
-FILES := FORMAT
+#MM tools-dtdesc : tools-dtdesc-probe
+#MM tools-dtdesc-probe : includes linklibs
+%build_prog mmake=tools-dtdesc-probe progname=dtprobe targetdir=$(EXEDIR)
+
+FILES := FORMAT PROBE
 %copy_files_q mmake=tools-dtdesc dst=$(EXEDIR)/Docs
 
 %common

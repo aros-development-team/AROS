@@ -1,0 +1,39 @@
+dtprobe - Inspect native DataType recognition
+
+Usage:
+    dtprobe [-g fourcc] [-l | [--] file ...]
+
+    dtprobe sample.mpg
+    dtprobe -g movi sample.mpg
+    dtprobe -l
+    dtprobe -g pict -l
+
+This program runs on AROS, using datatypes.library v45. The active DataType
+registry (normally populated by AddDataTypes) determines the results.
+It neither loads datatype objects nor changes the registry. Recognition
+can invoke registered native comparison routines as normal.
+
+For files and directories, the first row is the result of the ordinary
+ObtainDataTypeA(DTST_FILE) call with the selected group. Later rows are
+obtained using DTA_DataType to continue after the prior result. For -l,
+DTST_RAM enumerates registered descriptors in the library's order. An
+optional four-character DTA_GroupID restricts each call. Group and ID
+are printed in hexadecimal; priority is the signed descriptor field,
+not the internal list priority of the built-in types.
+
+Generic binary, ascii and iff entries are identified separately. A file
+with more than one non-generic result has an observed collision. A
+non-observed collision is not proof of disjoint recognition predicates.
+In particular, the native ASCII/binary fallback can omit generic or
+other matches, and installed checkers and list order affect results.
+The report is not an exhaustive static collision solver or a snapshot;
+keep the file and registry unchanged during a run. Repeated descriptors
+or group mismatches are reported as incomplete, including on libraries
+that do not implement continuation or group filtering correctly.
+
+Return codes: 0 nonempty native sequence, 5 empty native sequence with
+no reported DOS error, 10 invalid arguments, inaccessible source,
+incomplete traversal, or output error. A native NULL result with zero
+IoErr() does not guarantee that recognition succeeded. Collisions are
+reported without changing the return code. For several input paths the
+most severe return code is returned. Use -h for a usage summary.
