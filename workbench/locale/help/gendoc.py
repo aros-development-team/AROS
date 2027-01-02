@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: iso-8859-1 -*-
-# Copyright (C) 2013-2022, The AROS Development Team. All rights reserved.
+# Copyright (C) 2013-2027, The AROS Development Team. All rights reserved.
 # $Id$
 
 """Documentation to guide.
@@ -40,6 +40,16 @@ TITLES_REGX = re.compile(r"""
 """, re.VERBOSE)
 
 
+def build_date():
+    """Return the date for the version strings."""
+    # SOURCE_DATE_EPOCH, if set, replaces the current date so that builds are
+    # reproducible. It contains seconds since 1970-01-01 UTC.
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc).date()
+    return datetime.date.today()
+
+
 def parsedoc(filename, targetdir):
     # print "reading " + filename
     blocks = {}
@@ -77,7 +87,7 @@ def parsedoc(filename, targetdir):
             raise ValueError("docname is empty")
 
         docfilename = docname + ".guide"
-        today = datetime.date.today()
+        today = build_date()
         filehandle = open(os.path.join(targetdir, docfilename), "w", encoding="ISO-8859-15")
 
         # The titles we want to printed

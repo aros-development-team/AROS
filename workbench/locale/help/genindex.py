@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: iso-8859-1 -*-
-# Copyright (C) 2013-2022, The AROS Development Team. All rights reserved.
+# Copyright (C) 2013-2027, The AROS Development Team. All rights reserved.
 # $Id$
 
 """Generate Index.guide.
@@ -16,6 +16,16 @@ for help guides.
 import os
 import sys
 import datetime
+
+def build_date():
+    """Return the date for the version strings."""
+    # SOURCE_DATE_EPOCH, if set, replaces the current date so that builds are
+    # reproducible. It contains seconds since 1970-01-01 UTC.
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc).date()
+    return datetime.date.today()
+
 
 def write_section(helpdir, filehandle, section):
     files = os.listdir(os.path.join(helpdir, section))
@@ -38,7 +48,7 @@ def main():
         ("System", "SYS:System, SYS:Tools, SYS:Utilities and SYS:Rexxc"),
     )
 
-    today = datetime.date.today()
+    today = build_date()
 
     filehandle = open(os.path.join(helpdir, "Index.guide"), "w", encoding="ISO-8859-15")
     filehandle.write("@DATABASE Index.guide\n\n")
