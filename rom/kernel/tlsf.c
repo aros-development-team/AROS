@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <exec/types.h>
@@ -43,6 +43,12 @@
 #define SMALL_BLOCK     (2 << FLI_OFFSET)
 
 #define REAL_FLI        (MAX_FLI - FLI_OFFSET)
+
+/*
+ * Largest size with a list of its own. MAPPING_SEARCH() rounds a size up to the
+ * next list, for a larger one that is behind the end of the matrix.
+ */
+#define MAX_ALLOC_SIZE  ((IPTR)(2 * MAX_SLI - 1) << (MAX_FLI - 1 - MAX_LOG2_SLI))
 
 #define ROUNDUP(x)      (((x) + SIZE_ALIGN - 1) & ~(SIZE_ALIGN - 1))
 #define ROUNDDOWN(x)    ((x) & ~(SIZE_ALIGN - 1))
@@ -524,9 +530,10 @@ void * tlsf_malloc(struct MemHeaderExt *mhe, IPTR size, ULONG *flags)
     int fl, sl;
     bhdr_t *b = NULL;
 
-    size = ROUNDUP(size);
+    if (unlikely(!size || size > MAX_ALLOC_SIZE))
+        return NULL;
 
-    if (unlikely(!size)) return NULL;
+    size = ROUNDUP(size);
 
     D(nbug("[Kernel:TLSF] %s(%p, %ld)\n", __PRETTY_FUNCTION__, tlsf, size));
 
