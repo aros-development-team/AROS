@@ -179,6 +179,31 @@ void testARC4RANDOM_BUF(void)
     arc4random_buf(buf, 0);
 }
 
+/* What begins one call must not look like what began another: of 32 bits some
+   16 differ, not a few, and no two are alike. */
+void testARC4RANDOM_CALLS(void)
+{
+    static uint32_t first[256];
+    unsigned char buf[256];
+    long bits = 0, same = 0;
+    int i, j;
+
+    for (i = 0; i < 256; i++) {
+        arc4random_buf(buf, sizeof(buf));
+        memcpy(&first[i], buf, sizeof(first[i]));
+        for (j = 0; j < i; j++)
+            same += first[i] == first[j];
+        if (i > 0) {
+            uint32_t d = first[i] ^ first[i - 1];
+
+            for (; d != 0; d &= d - 1)
+                bits++;
+        }
+    }
+    CU_ASSERT_TRUE(same == 0);
+    CU_ASSERT_TRUE(bits > 255 * 14 && bits < 255 * 18);
+}
+
 void testARC4RANDOM_UNIFORM(void)
 {
     int seen[6] = { 0 };
@@ -222,6 +247,7 @@ int main(void)
         (NULL == CU_add_test(pSuite, "qsort_r() edge cases", testQSORT_R_edge)) ||
         (NULL == CU_add_test(pSuite, "arc4random()", testARC4RANDOM)) ||
         (NULL == CU_add_test(pSuite, "arc4random_buf()", testARC4RANDOM_BUF)) ||
+        (NULL == CU_add_test(pSuite, "arc4random_buf() calls differ", testARC4RANDOM_CALLS)) ||
         (NULL == CU_add_test(pSuite, "arc4random_uniform()", testARC4RANDOM_UNIFORM)))
     {
         CU_cleanup_registry();
