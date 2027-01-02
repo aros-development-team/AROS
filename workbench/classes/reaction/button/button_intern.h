@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Reaction button.gadget - Internal definitions
 */
@@ -36,6 +36,8 @@ struct ButtonData
     Object          *bd_Glyph;          /* Glyph image object */
     Object          *bd_BevelImage;     /* Private bevel.image for frame */
     STRPTR          bd_DomainString;    /* Domain sizing string */
+    APTR            bd_VarArgs;         /* Arguments for the format in GA_Text */
+    STRPTR          bd_FormattedText;   /* GA_Text with bd_VarArgs filled in */
 
     ULONG           bd_AutoButton;      /* Auto-button glyph type */
     ULONG           bd_BevelStyle;      /* Bevel style */
