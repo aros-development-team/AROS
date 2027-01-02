@@ -9,14 +9,19 @@
 /*
  * A condition the optimiser can prove false costs nothing; one it cannot
  * prove leaves an undefined reference behind, which is where the build then
- * fails - the same contract as the kernel's own version.
+ * fails - the same contract as the kernel's own version. Without the
+ * optimiser no condition is proven, so there is nothing to check then.
  */
+#ifdef __OPTIMIZE__
 #define __compiletime_assert(condition, msg, prefix, suffix)            \
     do {                                                                \
         extern void prefix ## suffix(void) __attribute__((__error__(msg))); \
         if (!(condition))                                               \
             prefix ## suffix();                                         \
     } while (0)
+#else
+#define __compiletime_assert(condition, msg, prefix, suffix) do { } while (0)
+#endif
 #define _compiletime_assert(condition, msg, prefix, suffix) __compiletime_assert(condition, msg, prefix, suffix)
 #define compiletime_assert(condition, msg) _compiletime_assert(condition, msg, __compiletime_assert_, __COUNTER__)
 #define BUILD_BUG_ON_MSG(cond, msg) compiletime_assert(!(cond), msg)
