@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Reaction listbrowser.gadget - BOOPSI class implementation
 */
@@ -47,6 +47,23 @@ static LONG CountNodes(struct List *list)
     return count;
 }
 
+/* The row number of a node, -1 if it is not in the list or hidden */
+static LONG IndexOfNode(struct List *list, struct Node *wanted)
+{
+    struct Node *node;
+    LONG i = 0;
+
+    if (!list || !wanted) return -1;
+    for (node = list->lh_Head; node->ln_Succ; node = node->ln_Succ)
+    {
+        BOOL hidden = ((struct ListBrowserNode *)node)->lbn_Hidden;
+
+        if (node == wanted) return hidden ? -1 : i;
+        if (!hidden) i++;
+    }
+    return -1;
+}
+
 /* Find a node by index */
 static struct Node *FindNodeByIndex(struct List *list, LONG index)
 {
@@ -80,6 +97,12 @@ static void lb_set_attrs(struct ListBrowserData *data, struct TagItem *tags)
                     data->lbd_TotalNodes = CountNodes(data->lbd_Labels);
                 else
                     data->lbd_TotalNodes = 0;
+                data->lbd_FitValid = FALSE;
+                break;
+            case LISTBROWSER_SelectedNode:
+                data->lbd_Selected = IndexOfNode(data->lbd_Labels, (struct Node *)tag->ti_Data);
+                data->lbd_SelectedNode = data->lbd_Selected < 0 ? NULL :
+                    (struct ListBrowserNode *)tag->ti_Data;
                 break;
             case LISTBROWSER_Selected:
                 data->lbd_Selected = (LONG)tag->ti_Data;
@@ -89,14 +112,18 @@ static void lb_set_attrs(struct ListBrowserData *data, struct TagItem *tags)
                 break;
             case LISTBROWSER_ColumnInfo:
                 data->lbd_ColumnInfo = (struct ColumnInfo *)tag->ti_Data;
+                data->lbd_FitValid = FALSE;
                 break;
             case LISTBROWSER_MakeVisible:
                 /* Scroll to make this row visible */
                 {
                     LONG row = (LONG)tag->ti_Data;
+                    if (row < 0)
+                        break;
                     if (row < data->lbd_Position)
                         data->lbd_Position = row;
-                    else if (row >= data->lbd_Position + data->lbd_VisibleRows)
+                    else if (data->lbd_VisibleRows > 0 &&
+                             row >= data->lbd_Position + data->lbd_VisibleRows)
                         data->lbd_Position = row - data->lbd_VisibleRows + 1;
                 }
                 break;
@@ -118,11 +145,15 @@ static void lb_set_attrs(struct ListBrowserData *data, struct TagItem *tags)
             case LISTBROWSER_Editable:
                 data->lbd_Editable = (BOOL)tag->ti_Data;
                 break;
+            case LISTBROWSER_Top:
             case LISTBROWSER_Position:
                 data->lbd_Position = (LONG)tag->ti_Data;
+                if (data->lbd_Position < 0)
+                    data->lbd_Position = 0;
                 break;
             case LISTBROWSER_AutoFit:
                 data->lbd_AutoFit = (BOOL)tag->ti_Data;
+                data->lbd_FitValid = FALSE;
                 break;
             case LISTBROWSER_Borderless:
                 data->lbd_Borderless = (BOOL)tag->ti_Data;
@@ -216,6 +247,7 @@ IPTR ListBrowser__OM_GET(Class *cl, Object *obj, struct opGet *msg)
         case LISTBROWSER_RelEvent:
             *msg->opg_Storage = (IPTR)data->lbd_RelEvent;
             return TRUE;
+        case LISTBROWSER_Top:
         case LISTBROWSER_Position:
             *msg->opg_Storage = (IPTR)data->lbd_Position;
             return TRUE;
@@ -244,6 +276,7 @@ static void lb_list_changed(Class *cl, Object *obj, struct GadgetInfo *gi)
     LONG i = 0;
 
     data->lbd_TotalNodes = CountNodes(data->lbd_Labels);
+    data->lbd_FitValid = FALSE;
     data->lbd_Selected = -1;
     if (data->lbd_SelectedNode)
     {
@@ -374,8 +407,73 @@ static void lb_get_metrics(struct ListBrowserData *data, struct Gadget *g,
     m->vp_h = m->height - 4 - m->title_h - (m->hprop ? LB_HPROP_H : 0);
 }
 
+static void lb_ltoa(LONG v, char *buf, int bufsize);
+
+/* LISTBROWSER_AutoFit: make each column as wide as its title and its widest
+   entry; the last one gets the room that is left */
+static void lb_fit_columns(struct ListBrowserData *data, struct RastPort *rp, WORD avail)
+{
+    UWORD col;
+    WORD used = 0;
+
+    if (!data->lbd_AutoFit || !data->lbd_ColumnInfo ||
+        (data->lbd_FitValid && data->lbd_FitAvail == avail))
+        return;
+
+    for (col = 0; col < LB_FIT_COLUMNS && data->lbd_ColumnInfo[col].ci_Width != -1; col++)
+    {
+        STRPTR title = data->lbd_ColumnInfo[col].ci_Title;
+        struct Node *node;
+        LONG widest = 0;
+
+        if (data->lbd_ColumnTitles && title && title != (STRPTR)~0)
+            widest = TextLength(rp, title, strlen(title)) + 14;
+
+        if (data->lbd_Labels)
+        {
+            for (node = data->lbd_Labels->lh_Head; node->ln_Succ; node = node->ln_Succ)
+            {
+                struct ListBrowserNode *lbn = (struct ListBrowserNode *)node;
+                struct LBColumnEntry *entry;
+                LONG w = 0;
+
+                if (lbn->lbn_Hidden || col >= lbn->lbn_Columns)
+                    continue;
+                entry = &lbn->lbn_ColumnData[col];
+                if (entry->lbce_Text)
+                    w = TextLength(rp, entry->lbce_Text, strlen(entry->lbce_Text));
+                else if (entry->lbce_Image)
+                    w = ((struct Image *)entry->lbce_Image)->Width;
+                else if (entry->lbce_HasInteger)
+                {
+                    char nbuf[16];
+
+                    lb_ltoa(entry->lbce_Integer, nbuf, sizeof(nbuf));
+                    w = TextLength(rp, nbuf, strlen(nbuf));
+                }
+                if (col == 0)
+                    w += lbn->lbn_Generation * 16 + (lbn->lbn_HasCheckBox ? 15 : 0);
+                if (w > widest)
+                    widest = w;
+            }
+        }
+        /* the entries are drawn two pixels in, and keep a gap to the next */
+        widest += 8;
+        data->lbd_FitWidth[col] = widest > 16000 ? 16000 : widest;
+        if (used < 16000)
+            used += data->lbd_FitWidth[col];
+    }
+    if (col && col < LB_FIT_COLUMNS && used < avail)
+        data->lbd_FitWidth[col - 1] += avail - used;
+
+    data->lbd_FitAvail = avail;
+    data->lbd_FitValid = TRUE;
+}
+
 static WORD lb_col_width(struct ListBrowserData *data, UWORD col, WORD avail)
 {
+    if (data->lbd_AutoFit && data->lbd_FitValid && col < LB_FIT_COLUMNS)
+        return data->lbd_FitWidth[col];
     if (data->lbd_ColumnInfo[col].ci_Flags & CIF_WEIGHTED)
         return avail * data->lbd_ColumnInfo[col].ci_Width / 100;
     return data->lbd_ColumnInfo[col].ci_Width;
@@ -527,6 +625,8 @@ IPTR ListBrowser__GM_RENDER(Class *cl, Object *obj, struct gpRender *msg)
         Draw(rp, m.left, m.top + m.height - 1);
     }
 
+    lb_fit_columns(data, rp, m.c_width);
+
     /* Column title cells: raised bevels with black text and a sort arrow */
     row_y = m.top + 2;
     if (m.title_h)
@@ -638,6 +738,7 @@ IPTR ListBrowser__GM_RENDER(Class *cl, Object *obj, struct gpRender *msg)
                     WORD inset = 2;
 
                     if (col_x > row_x2) break;
+                    if (col_x + col_w - 1 > row_x2) col_w = row_x2 - col_x + 1;
 
                     if (col == 0)
                     {

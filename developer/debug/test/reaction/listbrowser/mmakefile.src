@@ -1,0 +1,15 @@
+# Copyright (C) 2027, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/reaction
+
+#MM- test : test-reaction-listbrowser
+#MM- test-quick : test-reaction-listbrowser-quick
+
+#MM test-reaction-listbrowser : includes linklibs
+
+%build_progs mmake=test-reaction-listbrowser \
+    files=listbrowser targetdir=$(EXEDIR)
+
+%common
