@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Reaction button.gadget - BOOPSI class implementation
 */
@@ -23,6 +23,7 @@
 #include <utility/tagitem.h>
 #include <reaction/reaction_prefs.h>
 #include <exec/semaphores.h>
+#include <exec/rawfmt.h>
 
 #include <string.h>
 
@@ -33,11 +34,41 @@
 
 /******************************************************************************/
 
-static void button_set(Class *cl, Object *o, struct opSet *msg)
+/* Fill bd_VarArgs into the format string in GA_Text. The result is a copy,
+ * so the arguments are only read while the attributes are being set. */
+static void button_format_text(struct ButtonData *data, struct Gadget *gad)
+{
+    ULONG len = 0;
+
+    FreeVec(data->bd_FormattedText);
+    data->bd_FormattedText = NULL;
+
+    if (!data->bd_VarArgs || !gad->GadgetText)
+        return;
+
+    RawDoFmt((STRPTR)gad->GadgetText, (RAWARG)data->bd_VarArgs,
+        (VOID_FUNC)RAWFMTFUNC_COUNT, &len);
+    data->bd_FormattedText = AllocVec(len + 1, MEMF_ANY);
+    if (data->bd_FormattedText)
+        RawDoFmt((STRPTR)gad->GadgetText, (RAWARG)data->bd_VarArgs,
+            (VOID_FUNC)RAWFMTFUNC_STRING, data->bd_FormattedText);
+}
+
+/* BOOPSI gadgetclass stores GA_Text as STRPTR directly in GadgetText */
+static STRPTR button_text(struct ButtonData *data, struct Gadget *gad)
+{
+    if (data->bd_FormattedText)
+        return data->bd_FormattedText;
+    return (STRPTR)gad->GadgetText;
+}
+
+/* Returns TRUE if the shown text changed */
+static BOOL button_set(Class *cl, Object *o, struct opSet *msg)
 {
     struct ButtonData *data = INST_DATA(cl, o);
     struct TagItem *tags = msg->ops_AttrList;
     struct TagItem *tag;
+    BOOL format = FALSE;
 
     while ((tag = NextTagItem(&tags)))
     {
@@ -87,11 +118,23 @@ static void button_set(Class *cl, Object *o, struct opSet *msg)
             case BUTTON_DomainString:
                 data->bd_DomainString = (STRPTR)tag->ti_Data;
                 break;
+            case GA_Text:
+                format = TRUE;
+                break;
+            case BUTTON_VarArgs:
+                data->bd_VarArgs = (APTR)tag->ti_Data;
+                format = TRUE;
+                break;
             case GA_Underscore:
                 data->bd_Underscore = (UBYTE)tag->ti_Data;
                 break;
         }
     }
+
+    if (format)
+        button_format_text(data, G(o));
+
+    return format;
 }
 
 /******************************************************************************/
@@ -231,6 +274,9 @@ IPTR Button__OM_DISPOSE(Class *cl, Object *o, Msg msg)
 
     struct ButtonData *data = INST_DATA(cl, o);
 
+    FreeVec(data->bd_FormattedText);
+    data->bd_FormattedText = NULL;
+
     if (data->bd_Glyph)
     {
         DisposeObject(data->bd_Glyph);
@@ -251,8 +297,35 @@ IPTR Button__OM_SET(Class *cl, Object *o, struct opSet *msg)
 {
     D(bug("[Button] OM_SET: obj=%p\n", (void *)o));
 
+    WORD width = G(o)->Width, height = G(o)->Height;
+    struct TagItem *tags = msg->ops_AttrList;
     IPTR retval = DoSuperMethodA(cl, o, (Msg)msg);
-    button_set(cl, o, msg);
+
+    /* buttongclass shrinks the gadget to a new image; here the image is only
+     * the glyph in the middle of the button */
+    if (FindTagItem(GA_Image, tags))
+    {
+        G(o)->Width  = GetTagData(GA_Width, width, tags);
+        G(o)->Height = GetTagData(GA_Height, height, tags);
+    }
+
+    if (button_set(cl, o, msg))
+    {
+        /* ReAction gadgets show a change themselves: programs do not look at
+         * the result of SetGadgetAttrs() */
+        if (msg->ops_GInfo && OCLASS(o) == cl)
+        {
+            struct RastPort *rp = ObtainGIRPort(msg->ops_GInfo);
+
+            if (rp)
+            {
+                DoMethod(o, GM_RENDER, (IPTR)msg->ops_GInfo, (IPTR)rp, GREDRAW_REDRAW);
+                ReleaseGIRPort(rp);
+            }
+        }
+        else if (!retval)
+            retval = 1;
+    }
     return retval;
 }
 
@@ -325,6 +398,10 @@ IPTR Button__GM_RENDER(Class *cl, Object *o, struct gpRender *msg)
             TAG_END);
     }
 
+    /* Without a filled bevel the old text or glyph has to go */
+    if ((data->bd_Transparent || data->bd_BevelStyle == BVS_NONE) && rp->Layer)
+        EraseRect(rp, x, y, x + w - 1, y + h - 1);
+
     /* Draw bevel frame (which also handles interior fill when not transparent) */
     if (data->bd_BevelImage && dri)
     {
@@ -340,11 +417,8 @@ IPTR Button__GM_RENDER(Class *cl, Object *o, struct gpRender *msg)
         DoMethodA(data->bd_BevelImage, (Msg)&idmsg);
     }
 
-    /* Determine text content (BOOPSI gadgetclass stores GA_Text as STRPTR
-     * directly in GadgetText). */
-    text = data->bd_DomainString
-         ? data->bd_DomainString
-         : (gad->GadgetText ? (STRPTR)gad->GadgetText : NULL);
+    /* BUTTON_DomainString is for the size only, it is never shown */
+    text = button_text(data, gad);
 
     if (text && dri)
     {
@@ -444,6 +518,12 @@ IPTR Button__GM_RENDER(Class *cl, Object *o, struct gpRender *msg)
 
 /******************************************************************************/
 
+/* The whole button can be clicked, not just the glyph buttongclass looks at */
+IPTR Button__GM_HITTEST(Class *cl, Object *o, struct gpHitTest *msg)
+{
+    return GMR_GADGETHIT;
+}
+
 IPTR Button__GM_GOACTIVE(Class *cl, Object *o, struct gpInput *msg)
 {
     D(bug("[Button] GM_GOACTIVE: obj=%p\n", (void *)o));
@@ -477,11 +557,10 @@ IPTR Button__GM_DOMAIN(Class *cl, Object *o, struct gpDomain *msg)
     UWORD minW = 40, minH = 14;
     struct TextFont *font = NULL;
 
-    /* BOOPSI gadgetclass stores GA_Text directly as STRPTR. */
     if (data->bd_DomainString)
         text = data->bd_DomainString;
-    else if (gad->GadgetText)
-        text = (STRPTR)gad->GadgetText;
+    else
+        text = button_text(data, gad);
 
     /* Prefer the UI font from DrawInfo - the screen RastPort's Font may
      * point at GfxBase->DefaultFont (huge) rather than the screen font. */

@@ -1,0 +1,15 @@
+# Copyright (C) 2027, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/reaction
+
+#MM- test : test-reaction-button
+#MM- test-quick : test-reaction-button-quick
+
+#MM test-reaction-button : includes linklibs
+
+%build_progs mmake=test-reaction-button \
+    files=button targetdir=$(EXEDIR)
+
+%common
