@@ -28,6 +28,7 @@
 #include   <libraries/dosextens.h>
 #include   <libraries/filehandler.h>
 #include   <exec/exec.h>
+#include   <devices/timer.h>
 
 #include   <proto/exec.h>
 #include   <proto/dos.h>
@@ -99,6 +100,7 @@
 ** Local Functions
 ** ---------------
 **	struct DosPacket  *QuickGetPkt (port)
+**	struct DosPacket  *NextClientPkt (pipekeyp)
 */
 
 
@@ -117,11 +119,22 @@
 ** pipelist	: the list of currently existing pipes.  PIPEDATA nodes are
 **		linked into this list.
 **
+** pipekeylist	: the list of open filehandles.  PIPEKEY nodes are linked into
+**		this list.  Each has a port for the packets of its client.
+**
 ** tapwaitlist	: the list of requests waiting on tap opens/closes/writes.
 **		WAITINGDATA nodes are linked into this list.  See pipesched.c
 **		and pipecreate.c.
 **
 ** TapReplyPort	: this is the MsgPort to which tap I/O replys are returned.
+**
+** waitcharlist	: the list of WaitForChar() requests that wait for data or for
+**		their time to be over.  WAITCHARDATA nodes are linked into
+**		this list.  See pipesched.c.
+**
+** TimerPort,
+** TimerReq	: the MsgPort to which timer requests are returned, and the
+**		request that holds the timer open.  Others are copied from it.
 **
 ** SysBase,
 ** DOSBase	: Standard system library pointers.  Since we don't have the
@@ -139,9 +152,14 @@ struct DeviceNode  *DevNode   =  NULL;
 struct MsgPort     *PipePort  =  NULL;
 
 PIPELISTHEADER     pipelist;
+PIPELISTHEADER     pipekeylist;
 
 PIPELISTHEADER     tapwaitlist;
 struct MsgPort     *TapReplyPort  =  NULL;
+
+PIPELISTHEADER      waitcharlist;
+static struct MsgPort *TimerPort  =  NULL;
+struct timerequest  *TimerReq     =  NULL;
 
 #ifndef __AROS__
 struct Library     *SysBase  =  NULL;
@@ -153,13 +171,15 @@ struct DosLibrary  *DOSBase  =  NULL;
 #endif /* PIPEDIR */
 
 static struct DosPacket *QuickGetPkt (register struct MsgPort  *port);
+static struct DosPacket *NextClientPkt (PIPEKEY **pipekeyp);
 
 
 /*---------------------------------------------------------------------------
 ** Performs initialization, replies to startup packet, and dispatches
 ** incoming request packets to the apropriate functions.  The TapReplyPort is
 ** also monitored for returning requests which were sent out by the handler.
-** These returned requests are routed to HandleTapReply().
+** These returned requests are routed to HandleTapReply().  Timer requests
+** that return to the TimerPort are routed to HandleWaitCharTimeout().
 **      Our DeviceNode Task field is patched with our process ID so that this
 ** process is used for subsequent handler requests.  The function exits only
 ** if there is some initialization error.
@@ -173,6 +193,8 @@ struct DosPacket  *StartPkt;
   struct Task       *Task;
   ULONG             PipeMask, TapReplyMask, WakeupMask, SigMask;
   struct DosPacket  *pkt;
+  PIPEKEY           *pipekey;
+  struct Message    *msg;
 
 #ifndef __AROS__
   SysBase= AbsExecBase;
@@ -201,6 +223,16 @@ struct DosPacket  *StartPkt;
   if ((TapReplyPort= CreatePort (NULL, PipePort->mp_Node.ln_Pri)) == NULL)
     goto QUIT;
 
+  if ( ((TimerPort= CreateMsgPort ()) == NULL) ||
+       ((TimerReq= (struct timerequest *) CreateIORequest (TimerPort, sizeof (struct timerequest))) == NULL) )
+    goto QUIT;
+
+  if (OpenDevice (TIMERNAME, UNIT_MICROHZ, (struct IORequest *) TimerReq, 0) != 0)
+    { TimerReq->tr_node.io_Device= NULL;
+      StartPkt->dp_Res2= ERROR_DEVICE_NOT_MOUNTED;
+      goto QUIT;
+    }
+
 #ifdef DEBUG
   if (! InitDebugIO (PipePort->mp_Node.ln_Pri))
     goto QUIT;
@@ -209,10 +241,12 @@ struct DosPacket  *StartPkt;
 
   PipeMask=     (1L << PipePort->mp_SigBit);
   TapReplyMask= (1L << TapReplyPort->mp_SigBit);
-  WakeupMask=   (PipeMask | TapReplyMask);
+  WakeupMask=   (PipeMask | TapReplyMask | (1L << TimerPort->mp_SigBit));
 
   InitList (&pipelist);
+  InitList (&pipekeylist);
   InitList (&tapwaitlist);
+  InitList (&waitcharlist);
 
 #if PIPEDIR
   (void) DateStamp (&PipeDate);
@@ -231,7 +265,7 @@ LOOP:
       HandleTapReply (pkt);
 
   if (SigMask & PipeMask)
-    while ((pkt= QuickGetPkt (PipePort)) != NULL)
+    while ((pkt= NextClientPkt (&pipekey)) != NULL)
       switch (pkt->dp_Type)
         { case MODE_READWRITE:
 #ifdef DEBUG
@@ -273,6 +307,13 @@ LOOP:
   OS (">>> Write packet received\n");
 #endif /* DEBUG */
             StartPipeIO (pkt, PIPEWRITE);
+            break;
+
+          case ACTION_WAIT_CHAR:
+#ifdef DEBUG
+  OS ("WaitChar packet received\n");
+#endif /* DEBUG */
+            StartWaitChar (pkt, pipekey);
             break;
 
 #if PIPEDIR
@@ -356,6 +397,12 @@ LOOP:
             QuickReplyPkt (pkt);
         }
 
+  /* Not only when TimerMask was signalled: the WaitIO() for one request may
+  ** have taken the signal of another one that has returned as well.
+  */
+  while ((msg= GetMsg (TimerPort)) != NULL)
+    HandleWaitCharTimeout ((struct timerequest *) msg);
+
   goto LOOP;
 
 
@@ -364,6 +411,15 @@ QUIT:
 
   if (TapReplyPort != NULL)
     DeletePort (TapReplyPort);
+
+  if (TimerReq != NULL)
+    { if (TimerReq->tr_node.io_Device != NULL)
+        CloseDevice ((struct IORequest *) TimerReq);
+      DeleteIORequest ((struct IORequest *) TimerReq);
+    }
+
+  if (TimerPort != NULL)
+    DeleteMsgPort (TimerPort);
 
 #ifdef DEBUG
   CleanupDebugIO ();
@@ -391,6 +447,40 @@ register struct MsgPort  *port;
   return  ((msg= GetMsg (port)) == NULL)
             ? NULL
             : (struct DosPacket *) msg->mn_Node.ln_Name;
+}
+
+
+
+/*---------------------------------------------------------------------------
+** Returns the next packet of a client, or NULL if there is none.  "pipekeyp"
+** receives the PIPEKEY whose port it was sent to, or NULL if it was sent to
+** PipePort.  The PIPEKEY goes to the end of the list, so that a busy client
+** does not hold back the others.
+*/
+
+static struct DosPacket  *NextClientPkt (pipekeyp)
+
+PIPEKEY  **pipekeyp;
+
+{ struct DosPacket  *pkt;
+  PIPEKEY           *key;
+
+
+  *pipekeyp= NULL;
+
+  if ((pkt= QuickGetPkt (PipePort)) != NULL)
+    return pkt;
+
+  for (key= (PIPEKEY *) FirstItem (&pipekeylist); key != NULL; key= (PIPEKEY *) NextItem (key))
+    if ((pkt= QuickGetPkt (&key->port)) != NULL)
+      { Delete (&pipekeylist, (PIPELISTNODE *)key);
+        InsertTail (&pipekeylist, (PIPELISTNODE *)key);
+
+        *pipekeyp= key;
+        return pkt;
+      }
+
+  return NULL;
 }
 
 

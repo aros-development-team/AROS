@@ -48,6 +48,7 @@
 **	void  OpenPipe    (pkt, tapfh)
 **	void  ClosePipe   (pkt)
 **	void  DiscardPipe (pipe)
+**	void  AttachPipekey (pipekey, handle)
 **
 ** Macros (in pipecreate.h)
 ** ------------------------
@@ -150,7 +151,7 @@ BPTR              tapfh;
 
   handle= (struct FileHandle *) BPTRtoCptr (pkt->dp_Arg1);
 
-  if ((pipekey= (PIPEKEY *) AllocMem (sizeof (PIPEKEY), ALLOCMEM_FLAGS)) == NULL)
+  if ((pipekey= (PIPEKEY *) AllocMem (sizeof (PIPEKEY), (ALLOCMEM_FLAGS | MEMF_CLEAR))) == NULL)
     { pkt->dp_Res2= ERROR_NO_FREE_STORE;
       goto OPENREPLY;
     }
@@ -256,7 +257,7 @@ OPENMEMERR1:
     }
 
 
-  handle->fh_Arg1= (IPTR) pipekey;     /* for identification on Read, Write, Close */
+  AttachPipekey (pipekey, handle);     /* for identification on Read, Write, Close */
 
   /* A pipe is a stream, so it wants a stream's line buffering rather than the
      full buffering dos gives a file. */
@@ -285,6 +286,35 @@ OPENREPLY:
 
 
 /*---------------------------------------------------------------------------
+** The cleared PIPEKEY of a successful open is given its port and is stored
+** in the client's filehandle.  Open() keeps a port that the handler has
+** stored there.  The port has the signal of PipePort, so the number of open
+** pipes is not limited by the number of signals.
+*/
+
+void  AttachPipekey (pipekey, handle)
+
+PIPEKEY            *pipekey;
+struct FileHandle  *handle;
+
+{ struct MsgPort  *port= &pipekey->port;
+
+
+  port->mp_Node.ln_Type= NT_MSGPORT;
+  port->mp_Flags=        PA_SIGNAL;
+  port->mp_SigBit=       PipePort->mp_SigBit;
+  port->mp_SigTask=      PipePort->mp_SigTask;
+  NEWLIST (&port->mp_MsgList);
+
+  InsertTail (&pipekeylist, (PIPELISTNODE *)pipekey);
+
+  handle->fh_Arg1= (SIPTR) pipekey;
+  handle->fh_Type= port;
+}
+
+
+
+/*---------------------------------------------------------------------------
 ** This routine checks for "the old loop in the pipe trick" (86).  If the
 ** handler has a loop through its tap, the handler will endlessly pass
 ** packets to itself.  This would be disastrous if the handler is running at
@@ -305,7 +335,8 @@ PIPEDATA  *pipe;
   for (numchecks= 0; ((tapfh != 0) && (numchecks < 10000)); ++numchecks)
     { handle= (struct FileHandle *) BPTRtoCptr (tapfh);
 
-      if (handle->fh_Type == PipePort)     /* then the tap is a pipe, too */
+      /* The port of a pipe's filehandle signals this process, too */
+      if (handle->fh_Type->mp_SigTask == PipePort->mp_SigTask)     /* then the tap is a pipe, too */
         { if ( ((tapkey= (PIPEKEY *) handle->fh_Arg1) == NULL) ||
                ((tappipe= tapkey->pipe) == NULL)                  )
             return FALSE;
@@ -351,6 +382,8 @@ struct DosPacket  *pkt;
   if ((pipekey->iotype == PIPEWRITE) || (pipekey->iotype == PIPERW))
     pipe->flags &= ~OPEN_FOR_WRITE;
 
+  CancelWaitChar (pipekey);
+  Delete (&pipekeylist, (PIPELISTNODE *)pipekey);
   FreeMem (pipekey, sizeof (PIPEKEY));
 
   CheckWaiting (pipe);     /* will discard if empty */
