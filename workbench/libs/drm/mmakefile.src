@@ -14,7 +14,8 @@ include $(SRCDIR)/config/aros.cfg
 #MM- workbench-libs-drm-i386 : workbench-libs-drm
 #MM- workbench-libs-drm-x86_64 : workbench-libs-drm
 #MM- workbench-libs-drm-riscv64 : workbench-libs-drm
-#MM workbench-libs-drm : workbench-libs-drm-includes hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU)
+#MM workbench-libs-drm : workbench-libs-drm-includes hidd-i2c hidd-agp-$(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU) \
+#MM     linklibs-libatomic linklibs-pthread
 #MM workbench-libs-drm-includes : includes
 
 ###############################################
@@ -163,8 +164,11 @@ endif
 NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISSING_BRACES)
 USER_CFLAGS := $(NOWARN_FLAGS) $(CFLAGS_GNU11) -fno-strict-aliasing
 
+# 64-bit atomic operations are calls into libatomic where the CPU the
+# target is built for has no instruction for them; gcc's libatomic then
+# takes a pthread mutex around each.
 %build_module mmake=workbench-libs-drm modname=drm modtype=library \
     files="$(DRM_CORE_SOURCES) $(DRM_COMPAT_SOURCES) $(DRM_AROS_SOURCES) $(DRM_LIBDRM_SOURCES)" \
-    uselibs="oop hiddstubs stdcio stdc"
+    uselibs="oop hiddstubs atomic pthread stdcio stdc"
 
 %common
