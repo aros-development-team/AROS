@@ -50,6 +50,7 @@ struct CDVDBase
 
     char    g_device[80];    /* SCSI device name	          */
     IPTR    g_unit;          /* SCSI unit		      */
+    ULONG   g_start_sector;  /* First 2048-byte sector of the volume */
 
     int	g_inhibited;     /* Number of active INHIBIT(TRUE) packets    */
 

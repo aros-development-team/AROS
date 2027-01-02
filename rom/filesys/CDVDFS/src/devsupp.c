@@ -6,7 +6,7 @@
  *
  * ----------------------------------------------------------------------
  * This code is (C) Copyright 1993,1994 by Frank Munkert.
- *              (C) Copyright 2002-2011 The AROS Development Team
+ *              (C) Copyright 2002-2027 The AROS Development Team
  * All rights reserved.
  * This software may be freely distributed and redistributed for
  * non-commercial purposes, provided this notice is included.
@@ -145,6 +145,19 @@ static void Set_Fork_Extension(char *p_dest, size_t p_size, char *p_arg)
         p_dest[len] = '\0';
 }
 
+/*
+ * Sector numbers in ISO 9660 are relative to the volume. Convert the first
+ * block of the partition to 2048-byte sectors. Whole drives start at 0.
+ */
+static BOOL Get_Start_Sector(struct DosEnvec *de, ULONG *sector)
+{
+        UQUAD start = (UQUAD)de->de_LowCyl * de->de_Surfaces *
+                de->de_BlocksPerTrack * (de->de_SizeBlock << 2);
+
+        *sector = start >> 11;
+        return (start & 2047) == 0 && (start >> 11) <= 0xFFFFFFFFULL;
+}
+
 int Get_Startup(struct CDVDBase *global,struct FileSysStartupMsg *fssm) {
         enum {
           ARG_RETRY,
@@ -179,6 +192,8 @@ int Get_Startup(struct CDVDBase *global,struct FileSysStartupMsg *fssm) {
                 if (len<sizeof(global->g_device))
                 {
                         de = (struct DosEnvec *)BADDR(fssm->fssm_Environ);
+                        if (!Get_Start_Sector(de, &global->g_start_sector))
+                                return FALSE;
                         CopyMem(AROS_BSTR_ADDR(fssm->fssm_Device), global->g_device, len);
                         global->g_device[len] = 0;
                         global->g_unit = fssm->fssm_Unit;
@@ -196,7 +211,7 @@ int Get_Startup(struct CDVDBase *global,struct FileSysStartupMsg *fssm) {
                         global->g_xpos = NO_ICON_POSITION;
                         global->g_ypos = NO_ICON_POSITION;
 
-                        if (de->de_Control) {
+                        if (de->de_TableSize >= DE_CONTROL && de->de_Control) {
                           /* Get the contents of the control field. */
                           len = AROS_BSTR_strlen(de->de_Control);
                           if (len > sizeof (LocalBuffer) - 1)
