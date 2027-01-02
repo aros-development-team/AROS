@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Internal header for scroller.gadget
 */
@@ -32,12 +32,11 @@ struct ScrollerBase_intern
 
 struct ScrollerData
 {
-    ULONG total;        /* Total number of units in the scrollable content  */
-    ULONG visible;      /* Number of units visible at once                  */
-    ULONG top;          /* Index of the first visible unit                  */
-    ULONG orientation;  /* SORIENT_VERT or SORIENT_HORIZ                   */
+    /* total, visible, top and orientation are kept by propgclass */
     BOOL  arrows;       /* Whether to display arrow buttons at the ends     */
     ULONG arrowdelta;   /* Units to scroll when an arrow button is pressed  */
+    BOOL  dragging;     /* The user holds the knob                          */
+    ULONG notified;     /* Top position last sent to the target             */
 };
 
 #endif /* SCROLLER_INTERN_H */
