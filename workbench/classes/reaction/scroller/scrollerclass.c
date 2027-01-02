@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Scroller gadget class implementation
 */
@@ -28,29 +28,55 @@
 
 /* ======================================================================== */
 
-static void scroller_set(Class *cl, Object *o, struct opSet *msg)
+static IPTR prop_get(Class *cl, Object *o, ULONG attr)
 {
-    struct ScrollerData *data = INST_DATA(cl, o);
-    struct TagItem *tag, *taglist = msg->ops_AttrList;
+    IPTR value = 0;
+    struct opGet get = { OM_GET, attr, &value };
+
+    DoSuperMethodA(cl, o, (Msg)&get);
+    return value;
+}
+
+/*
+ * propgclass draws and moves the knob, so it holds the range. Pass it the
+ * SCROLLER_ attributes under the names it knows.
+ *
+ * Returns the number of attributes in prop, which has room for four and the
+ * end of the list.
+ */
+static ULONG scroller_set(struct ScrollerData *data, struct TagItem *taglist,
+    struct TagItem *prop)
+{
+    struct TagItem *tag;
+    IPTR value[4];
+    BOOL given[4] = { FALSE, FALSE, FALSE, FALSE };
+    static const Tag names[4] = { PGA_Freedom, PGA_Total, PGA_Visible, PGA_Top };
+    ULONG i, n = 0;
 
     while ((tag = NextTagItem(&taglist)) != NULL)
     {
         switch (tag->ti_Tag)
         {
+        case SCROLLER_Orientation:
+            value[0] = (tag->ti_Data & SORIENT_HORIZ) ? FREEHORIZ : FREEVERT;
+            given[0] = TRUE;
+            break;
+
         case SCROLLER_Total:
-            data->total = (ULONG)tag->ti_Data;
+            value[1] = tag->ti_Data;
+            given[1] = TRUE;
             break;
 
         case SCROLLER_Visible:
-            data->visible = (ULONG)tag->ti_Data;
+            value[2] = tag->ti_Data;
+            given[2] = TRUE;
             break;
 
         case SCROLLER_Top:
-            data->top = (ULONG)tag->ti_Data;
-            break;
-
-        case SCROLLER_Orientation:
-            data->orientation = (ULONG)tag->ti_Data;
+            /* a player that shows its position here must not pull the knob
+             * out of the user's hand */
+            value[3] = tag->ti_Data;
+            given[3] = !data->dragging;
             break;
 
         case SCROLLER_Arrows:
@@ -63,15 +89,42 @@ static void scroller_set(Class *cl, Object *o, struct opSet *msg)
         }
     }
 
-    /* Clamp top so it never exceeds the scrollable range */
-    if (data->total > data->visible)
+    for (i = 0; i < 4; i++)
     {
-        if (data->top > data->total - data->visible)
-            data->top = data->total - data->visible;
+        if (given[i])
+        {
+            prop[n].ti_Tag  = names[i];
+            prop[n].ti_Data = value[i];
+            n++;
+        }
     }
-    else
+    prop[n].ti_Tag  = TAG_DONE;
+    prop[n].ti_Data = 0;
+
+    return n;
+}
+
+/* propgclass tells the target about PGA_Top; send SCROLLER_Top as well */
+static void scroller_notify(Class *cl, Object *o, struct GadgetInfo *gi, BOOL final)
+{
+    struct ScrollerData *data = INST_DATA(cl, o);
+    ULONG top = prop_get(cl, o, PGA_Top);
+
+    if (final || top != data->notified)
     {
-        data->top = 0;
+        struct TagItem attrs[] =
+        {
+            { SCROLLER_Top, top             },
+            { GA_ID,        G(o)->GadgetID  },
+            { TAG_DONE,     0               }
+        };
+        struct opUpdate notify =
+        {
+            OM_NOTIFY, attrs, gi, final ? 0 : OPUF_INTERIM
+        };
+
+        data->notified = top;
+        DoSuperMethodA(cl, o, (Msg)&notify);
     }
 }
 
@@ -80,6 +133,7 @@ static void scroller_set(Class *cl, Object *o, struct opSet *msg)
 IPTR Scroller__OM_NEW(Class *cl, Object *o, struct opSet *msg)
 {
     IPTR retval;
+    struct TagItem prop[5];
 
     D(bug("[Scroller] OM_NEW: enter\n"));
 
@@ -93,15 +147,17 @@ IPTR Scroller__OM_NEW(Class *cl, Object *o, struct opSet *msg)
     struct ScrollerData *data = INST_DATA(cl, o);
     memset(data, 0, sizeof(struct ScrollerData));
 
-    /* Sensible defaults */
-    data->total       = 1;
-    data->visible     = 1;
-    data->top         = 0;
-    data->orientation = SORIENT_VERT;
+    /* propgclass starts with a vertical knob that fills the gadget */
     data->arrows      = TRUE;
     data->arrowdelta  = 1;
 
-    scroller_set(cl, o, msg);
+    if (scroller_set(data, msg->ops_AttrList, prop))
+    {
+        struct opSet set = { OM_SET, prop, NULL };
+
+        DoSuperMethodA(cl, o, (Msg)&set);
+    }
+    data->notified = prop_get(cl, o, PGA_Top);
 
     return retval;
 }
@@ -120,12 +176,43 @@ IPTR Scroller__OM_DISPOSE(Class *cl, Object *o, Msg msg)
 IPTR Scroller__OM_SET(Class *cl, Object *o, struct opSet *msg)
 {
     IPTR retval;
+    struct TagItem prop[5];
+    ULONG n;
 
     D(bug("[Scroller] OM_SET: obj=%p\n", (void *)o));
 
-    retval = DoSuperMethodA(cl, o, (Msg)msg);
+    if ((n = scroller_set(INST_DATA(cl, o), msg->ops_AttrList, prop)) > 0)
+    {
+        /* OM_UPDATE comes here too, with flags after the common part */
+        struct opUpdate set;
 
-    scroller_set(cl, o, msg);
+        set.MethodID     = msg->MethodID;
+        set.opu_AttrList = prop;
+        set.opu_GInfo    = msg->ops_GInfo;
+        set.opu_Flags    = msg->MethodID == OM_UPDATE ? ((struct opUpdate *)msg)->opu_Flags : 0;
+
+        /* one call, so that the gadget is only drawn once */
+        prop[n].ti_Tag  = TAG_MORE;
+        prop[n].ti_Data = (IPTR)msg->ops_AttrList;
+
+        retval = DoSuperMethodA(cl, o, (Msg)&set);
+    }
+    else
+        retval = DoSuperMethodA(cl, o, (Msg)msg);
+
+    /* propgclass leaves the drawing to a subclass, and programs do not look
+     * at the result of SetGadgetAttrs() */
+    if (retval && msg->ops_GInfo && OCLASS(o) == cl)
+    {
+        struct RastPort *rp = ObtainGIRPort(msg->ops_GInfo);
+
+        if (rp)
+        {
+            DoMethod(o, GM_RENDER, (IPTR)msg->ops_GInfo, (IPTR)rp, GREDRAW_REDRAW);
+            ReleaseGIRPort(rp);
+            retval = 0;
+        }
+    }
 
     return retval;
 }
@@ -139,19 +226,19 @@ IPTR Scroller__OM_GET(Class *cl, Object *o, struct opGet *msg)
     switch (msg->opg_AttrID)
     {
     case SCROLLER_Total:
-        *msg->opg_Storage = (IPTR)data->total;
+        *msg->opg_Storage = prop_get(cl, o, PGA_Total);
         return (IPTR)TRUE;
 
     case SCROLLER_Visible:
-        *msg->opg_Storage = (IPTR)data->visible;
+        *msg->opg_Storage = prop_get(cl, o, PGA_Visible);
         return (IPTR)TRUE;
 
     case SCROLLER_Top:
-        *msg->opg_Storage = (IPTR)data->top;
+        *msg->opg_Storage = prop_get(cl, o, PGA_Top);
         return (IPTR)TRUE;
 
     case SCROLLER_Orientation:
-        *msg->opg_Storage = (IPTR)data->orientation;
+        *msg->opg_Storage = prop_get(cl, o, PGA_Freedom);
         return (IPTR)TRUE;
 
     case SCROLLER_Arrows:
@@ -193,7 +280,7 @@ IPTR Scroller__GM_RENDER(Class *cl, Object *o, struct gpRender *msg)
          */
         SetAPen(rp, gi->gi_DrInfo ? gi->gi_DrInfo->dri_Pens[SHINEPEN] : 2);
 
-        if (data->orientation == SORIENT_VERT)
+        if (prop_get(cl, o, PGA_Freedom) == FREEVERT)
         {
             /* Top arrow region frame */
             Move(rp, x, y);
@@ -226,6 +313,45 @@ IPTR Scroller__GM_RENDER(Class *cl, Object *o, struct gpRender *msg)
             Draw(rp, x + w - h, y);
         }
     }
+
+    return retval;
+}
+
+/* ======================================================================== */
+
+IPTR Scroller__GM_GOACTIVE(Class *cl, Object *o, struct gpInput *msg)
+{
+    IPTR retval = DoSuperMethodA(cl, o, (Msg)msg);
+
+    ((struct ScrollerData *)INST_DATA(cl, o))->dragging = (retval == GMR_MEACTIVE);
+
+    /* a click beside the knob moves it at once and ends the input */
+    if (msg->gpi_IEvent)
+        scroller_notify(cl, o, msg->gpi_GInfo, retval != GMR_MEACTIVE);
+
+    return retval;
+}
+
+/* ======================================================================== */
+
+IPTR Scroller__GM_HANDLEINPUT(Class *cl, Object *o, struct gpInput *msg)
+{
+    IPTR retval = DoSuperMethodA(cl, o, (Msg)msg);
+
+    scroller_notify(cl, o, msg->gpi_GInfo, retval != GMR_MEACTIVE);
+
+    return retval;
+}
+
+/* ======================================================================== */
+
+IPTR Scroller__GM_GOINACTIVE(Class *cl, Object *o, struct gpGoInactive *msg)
+{
+    IPTR retval = DoSuperMethodA(cl, o, (Msg)msg);
+
+    ((struct ScrollerData *)INST_DATA(cl, o))->dragging = FALSE;
+    if (msg->gpgi_Abort == 1)
+        scroller_notify(cl, o, msg->gpgi_GInfo, TRUE);
 
     return retval;
 }
