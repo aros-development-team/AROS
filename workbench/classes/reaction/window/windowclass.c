@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026-2027, The AROS Development Team. All rights reserved.
 
     Desc: Reaction window.class - BOOPSI class implementation
 */
@@ -679,6 +679,9 @@ IPTR Window__WM_HANDLEINPUT(Class *cl, Object *o, Msg msg)
 
     D(bug("[Window] WM_HANDLEINPUT: obj 0x%p IDCMP class=0x%08lx code=0x%04lx\n",
         o, (ULONG)imsg->Class, (ULONG)imsg->Code));
+
+    /* there may be more: only an empty queue is WMHI_LASTMSG */
+    result = WMHI_IGNORE;
 
     if (code)
         *code = imsg->Code;
