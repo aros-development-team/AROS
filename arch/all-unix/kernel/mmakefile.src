@@ -46,7 +46,7 @@ endif
 
 FUNCS := cause cli issuper kernel_debug maygetchar sti setprotection \
 	 obtaininput releaseinput getpagesize allockernelbase \
-	 allocpages freepages
+	 allocpages freepages getcpuattr
 FILES := kernel_startup kernel kernel_cpu kernel_intr cpu_$(CPU)
 SUPPORTFILES := kernel_cpusupport
 

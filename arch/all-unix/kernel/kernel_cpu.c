@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include <exec/alerts.h>
@@ -24,7 +24,48 @@
 extern struct HostInterface *HostIFace;
 extern UQUAD getIETPriv1(struct Task *);
 extern void setIETPriv1(struct Task *, UQUAD);
-extern void setIETPrivTime(struct Task *, ULONG, ULONG, ULONG);
+extern void setIETPrivTime(struct Task *, UQUAD, ULONG, ULONG);
+extern ULONG cpu_LoadFraction(UQUAD, UQUAD);
+extern void cpu_UsageSweep(struct ExecBase *, struct Task *, UQUAD, UQUAD);
+
+static UQUAD cpu_GetTime(int clock)
+{
+    uint64_t seconds = 0, ns = 0;
+
+    HostIFace->host_GetTime(clock, &seconds, &ns);
+    AROS_HOST_BARRIER
+
+    return seconds * BILLION + ns;
+}
+
+/*
+ * Called on every timer tick. Once a second works out the load of the CPU and
+ * of every task: the CPU time the host gave to AROS, against the time passed.
+ */
+void cpu_LoadTick(struct PlatformData *pd)
+{
+    UQUAD now = cpu_GetTime(CLOCK_MONOTONIC);
+    UQUAD cpu, running = 0;
+
+    if (pd->load_wall && (now - pd->load_wall < BILLION))
+        return;
+
+    cpu = cpu_GetTime(CLOCK_PROCESS_CPUTIME_ID);
+
+    if (pd->running)
+    {
+        UQUAD start = getIETPriv1(pd->running);
+
+        running = cpu - ((start >> 32) * BILLION + (start & 0xFFFFFFFF));
+    }
+
+    if (pd->load_wall)
+        pd->load = cpu_LoadFraction(cpu - pd->load_cpu, now - pd->load_wall);
+    pd->load_wall = now;
+    pd->load_cpu = cpu;
+
+    cpu_UsageSweep(SysBase, pd->running, running, now);
+}
 
 /*
  * Task exception handler.
@@ -94,6 +135,7 @@ void cpu_Switch(regs_t *regs)
     tp1 = getIETPriv1(task);
     diff = BILLION * (seconds - (tp1 >> 32)) + ns - (tp1 & 0xFFFFFFFF);
 
+    KernelBase->kb_PlatformData->running = NULL;
     setIETPrivTime(task, diff, diff / BILLION, diff % BILLION);
 
     core_Switch();
@@ -110,6 +152,9 @@ void cpu_Dispatch(regs_t *regs)
     /* This macro relies on 'pd' being present */
     SIGEMPTYSET(&sigs);
 
+    /* A removed task comes here without cpu_Switch() */
+    pd->running = NULL;
+
     while (!(task = core_Dispatch()))
     {
         /* Sleep almost forever ;) */
@@ -124,6 +169,7 @@ void cpu_Dispatch(regs_t *regs)
 
     HostIFace->host_GetTime(CLOCK_PROCESS_CPUTIME_ID, &seconds, &ns);
     setIETPriv1(task, ((seconds << 32) | ns));
+    pd->running = task;
 
     cpu_DispatchContext(task, regs, pd);
 }
