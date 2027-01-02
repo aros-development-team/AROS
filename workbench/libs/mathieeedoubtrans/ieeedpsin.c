@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2003, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2027, The AROS Development Team. All rights reserved.
 */
 
 #include "mathieeedoubtrans_intern.h"
@@ -74,7 +74,7 @@
     yabs = IEEEDPAdd(yabs, Qtmp);
     if (is_greaterC(yabs, pio2_Hi, pio2_Lo))
     {
-        OR64QC(Qtmp, IEEEDPSign_Mask_Hi, IEEEDPSign_Mask_Lo) /* Qtmp=-Qtmp */
+        OR64QC(yabs, IEEEDPSign_Mask_Hi, IEEEDPSign_Mask_Lo) /* yabs=-yabs */
         yabs  =IEEEDPAdd(pi, yabs);
     }
     ysquared = IEEEDPMul(yabs,yabs);
